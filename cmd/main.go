@@ -63,6 +63,7 @@ import (
 	"github.com/openchoreo/openchoreo/internal/controller/resourcereleasebinding"
 	"github.com/openchoreo/openchoreo/internal/controller/resourcetype"
 	"github.com/openchoreo/openchoreo/internal/controller/secretreference"
+	"github.com/openchoreo/openchoreo/internal/validation/cost"
 	"github.com/openchoreo/openchoreo/internal/controller/trait"
 	"github.com/openchoreo/openchoreo/internal/controller/workflow"
 	"github.com/openchoreo/openchoreo/internal/controller/workflowplane"
@@ -347,6 +348,7 @@ func main() {
 	var deploymentPlane string
 	var maxConcurrentReconciles int
 	var celCostLimit uint64
+	var celCostMode string
 	var renderTimeout time.Duration
 	var secretRemoteKeyPrefix string
 	var secretRemoteKeySeparator string
@@ -358,6 +360,7 @@ func main() {
 	// A bad environment value fails startup even when the matching flag is also passed: the
 	// operator's intent is ambiguous, and guessing is what this rejects.
 	celCostLimitDefault, celCostLimitEnvErr := getEnvUint("CEL_COST_LIMIT", 0)
+	celCostModeDefault, celCostModeEnvErr := getEnvCostMode("CEL_COST_MODE", cost.ModeWarn)
 	renderTimeoutDefault, renderTimeoutEnvErr := getEnvDuration("RENDER_TIMEOUT", 0)
 	referencedConfigRolloutDefault, referencedConfigRolloutEnvErr := getEnvBoolStrict("REFERENCED_CONFIG_ROLLOUT", false)
 	rrStableIntervalDefault, rrStableIntervalEnvErr := getEnvDuration(
@@ -397,6 +400,9 @@ func main() {
 	flag.Uint64Var(&celCostLimit, "cel-cost-limit", celCostLimitDefault,
 		"Maximum accumulated cost for a single CEL template expression. 0 uses the built-in safe default. "+
 			"Defaults to the CEL_COST_LIMIT environment variable when set.")
+	flag.StringVar(&celCostMode, "cel-cost-mode", celCostModeDefault,
+		"Admission enforcement mode for static CEL template cost validation (warn, enforce, off). "+
+			"Defaults to the CEL_COST_MODE environment variable when set.")
 	flag.DurationVar(&renderTimeout, "render-timeout", renderTimeoutDefault,
 		"Deadline for each rendering step of a reconcile, applied to every step separately. "+
 			"A reconcile that renders more than once (manifests, outputs, each readyWhen) may spend it at each. "+
@@ -436,6 +442,15 @@ func main() {
 
 	if celCostLimitEnvErr != nil {
 		setupLog.Error(celCostLimitEnvErr, "invalid CEL_COST_LIMIT")
+		os.Exit(1)
+	}
+	if celCostModeEnvErr != nil {
+		setupLog.Error(celCostModeEnvErr, "invalid CEL_COST_MODE")
+		os.Exit(1)
+	}
+	parsedCostMode, err := cost.ParseMode(celCostMode)
+	if err != nil {
+		setupLog.Error(err, "invalid cel cost mode")
 		os.Exit(1)
 	}
 	if renderTimeoutEnvErr != nil {
@@ -600,27 +615,51 @@ func main() {
 	// -----------------------------------------------------------------------------
 
 	if os.Getenv("ENABLE_WEBHOOKS") != "false" {
+		costOpts := []cost.Option{
+			cost.WithExpressionLimit(celCostLimit),
+			cost.WithMode(parsedCostMode),
+		}
 		webhookSetups := []struct {
 			name  string
 			setup func(ctrl.Manager) error
 		}{
 			{"Project", projectwebhook.SetupProjectWebhookWithManager},
-			{"ComponentType", componenttypewebhook.SetupComponentTypeWebhookWithManager},
-			{"ClusterComponentType", clustercomponenttypewebhook.SetupClusterComponentTypeWebhookWithManager},
+			{"ComponentType", func(m ctrl.Manager) error {
+				return componenttypewebhook.SetupComponentTypeWebhookWithManager(m, costOpts...)
+			}},
+			{"ClusterComponentType", func(m ctrl.Manager) error {
+				return clustercomponenttypewebhook.SetupClusterComponentTypeWebhookWithManager(m, costOpts...)
+			}},
 			{"Component", componentwebhook.SetupComponentWebhookWithManager},
 			{"Workload", workloadwebhook.SetupWorkloadWebhookWithManager},
-			{"Trait", traitwebhook.SetupTraitWebhookWithManager},
-			{"ClusterTrait", clustertraitwebhook.SetupClusterTraitWebhookWithManager},
+			{"Trait", func(m ctrl.Manager) error {
+				return traitwebhook.SetupTraitWebhookWithManager(m, costOpts...)
+			}},
+			{"ClusterTrait", func(m ctrl.Manager) error {
+				return clustertraitwebhook.SetupClusterTraitWebhookWithManager(m, costOpts...)
+			}},
 			{"ComponentRelease", componentreleasewebhook.SetupComponentReleaseWebhookWithManager},
 			{"ReleaseBinding", releasebindingwebhook.SetupReleaseBindingWebhookWithManager},
-			{"ResourceType", resourcetypewebhook.SetupResourceTypeWebhookWithManager},
-			{"ClusterResourceType", clusterresourcetypewebhook.SetupClusterResourceTypeWebhookWithManager},
+			{"ResourceType", func(m ctrl.Manager) error {
+				return resourcetypewebhook.SetupResourceTypeWebhookWithManager(m, costOpts...)
+			}},
+			{"ClusterResourceType", func(m ctrl.Manager) error {
+				return clusterresourcetypewebhook.SetupClusterResourceTypeWebhookWithManager(m, costOpts...)
+			}},
 			{"ResourceRelease", resourcereleasewebhook.SetupResourceReleaseWebhookWithManager},
-			{"EndpointType", endpointtypewebhook.SetupEndpointTypeWebhookWithManager},
-			{"ClusterEndpointType", clusterendpointtypewebhook.SetupClusterEndpointTypeWebhookWithManager},
+			{"EndpointType", func(m ctrl.Manager) error {
+				return endpointtypewebhook.SetupEndpointTypeWebhookWithManager(m, costOpts...)
+			}},
+			{"ClusterEndpointType", func(m ctrl.Manager) error {
+				return clusterendpointtypewebhook.SetupClusterEndpointTypeWebhookWithManager(m, costOpts...)
+			}},
 			{"EndpointRelease", endpointreleasewebhook.SetupEndpointReleaseWebhookWithManager},
-			{"Workflow", workflowwebhook.SetupWorkflowWebhookWithManager},
-			{"ClusterWorkflow", clusterworkflowwebhook.SetupClusterWorkflowWebhookWithManager},
+			{"Workflow", func(m ctrl.Manager) error {
+				return workflowwebhook.SetupWorkflowWebhookWithManager(m, costOpts...)
+			}},
+			{"ClusterWorkflow", func(m ctrl.Manager) error {
+				return clusterworkflowwebhook.SetupClusterWorkflowWebhookWithManager(m, costOpts...)
+			}},
 			{"AuthzRoleBinding", authzrolebindingwebhook.SetupAuthzRoleBindingWebhookWithManager},
 			{"ClusterAuthzRoleBinding", clusterauthzrolebindingwebhook.SetupClusterAuthzRoleBindingWebhookWithManager},
 		}
@@ -682,6 +721,20 @@ func getEnvBoolStrict(key string, defaultValue bool) (bool, error) {
 		return false, fmt.Errorf("parse %s=%q: %w", key, value, err)
 	}
 	return parsed, nil
+}
+
+// getEnvCostMode retrieves a CEL admission cost enforcement mode environment variable,
+// returning defaultValue if unset and an error if malformed.
+func getEnvCostMode(key string, defaultValue cost.Mode) (string, error) {
+	value := os.Getenv(key)
+	if value == "" {
+		return string(defaultValue), nil
+	}
+	mode, err := cost.ParseMode(value)
+	if err != nil {
+		return "", fmt.Errorf("parse %s=%q: %w", key, value, err)
+	}
+	return string(mode), nil
 }
 
 // getEnvUint retrieves an unsigned integer environment variable, returning a default if

@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -17,6 +18,7 @@ import (
 
 	openchoreodevv1alpha1 "github.com/openchoreo/openchoreo/api/v1alpha1"
 	"github.com/openchoreo/openchoreo/internal/validation/component"
+	"github.com/openchoreo/openchoreo/internal/validation/cost"
 	"github.com/openchoreo/openchoreo/internal/validation/schemautil"
 )
 
@@ -25,9 +27,9 @@ import (
 var traitlog = logf.Log.WithName("trait-resource")
 
 // SetupTraitWebhookWithManager registers the webhook for Trait in the manager.
-func SetupTraitWebhookWithManager(mgr ctrl.Manager) error {
+func SetupTraitWebhookWithManager(mgr ctrl.Manager, opts ...cost.Option) error {
 	return ctrl.NewWebhookManagedBy(mgr, &openchoreodevv1alpha1.Trait{}).
-		WithCustomValidator(&Validator{}).
+		WithCustomValidator(NewValidator("", opts...)).
 		Complete()
 }
 
@@ -35,12 +37,21 @@ func SetupTraitWebhookWithManager(mgr ctrl.Manager) error {
 
 // Validator validates Trait resources
 // +kubebuilder:object:generate=false
-type Validator struct{}
+type Validator struct {
+	costChecker *cost.WebhookCostChecker
+}
+
+// NewValidator constructs a Validator configured with the given cost enforcement mode and options.
+func NewValidator(mode cost.Mode, opts ...cost.Option) *Validator {
+	return &Validator{
+		costChecker: cost.NewWebhookCostChecker(append([]cost.Option{cost.WithMode(mode)}, opts...)...),
+	}
+}
 
 var _ webhook.CustomValidator = &Validator{}
 
 // ValidateCreate implements webhook.CustomValidator so a webhook will be registered for the type Trait.
-func (v *Validator) ValidateCreate(_ context.Context, obj runtime.Object) (admission.Warnings, error) {
+func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (admission.Warnings, error) {
 	trait, ok := obj.(*openchoreodevv1alpha1.Trait)
 	if !ok {
 		return nil, fmt.Errorf("expected a Trait object but got %T", obj)
@@ -66,11 +77,15 @@ func (v *Validator) ValidateCreate(_ context.Context, obj runtime.Object) (admis
 		return nil, apierrors.NewInvalid(trait.GroupVersionKind().GroupKind(), trait.GetName(), allErrs)
 	}
 
-	return nil, nil
+	schemas := cost.SchemaPair{Parameters: parametersSchema, EnvironmentConfigs: envConfigsSchema}
+	return v.costChecker.CheckCreate(ctx, "Trait", trait.GetName(), schemas,
+		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
+			return component.EstimateTrait(trait.Spec, schemas.Parameters, schemas.EnvironmentConfigs, opts...)
+		})
 }
 
 // ValidateUpdate implements webhook.CustomValidator so a webhook will be registered for the type Trait.
-func (v *Validator) ValidateUpdate(_ context.Context, oldObj, newObj runtime.Object) (admission.Warnings, error) {
+func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.Object) (admission.Warnings, error) {
 	newTrait, ok := newObj.(*openchoreodevv1alpha1.Trait)
 	if !ok {
 		return nil, fmt.Errorf("expected a Trait object for the newObj but got %T", newObj)
@@ -96,7 +111,29 @@ func (v *Validator) ValidateUpdate(_ context.Context, oldObj, newObj runtime.Obj
 		return nil, apierrors.NewInvalid(newTrait.GroupVersionKind().GroupKind(), newTrait.GetName(), allErrs)
 	}
 
-	return nil, nil
+	var oldSchemas cost.SchemaPair
+	oldTrait, hasOld := oldObj.(*openchoreodevv1alpha1.Trait)
+	if hasOld {
+		if equality.Semantic.DeepEqual(oldTrait.Spec, newTrait.Spec) && cost.MetadataChanged(oldTrait, newTrait) {
+			return nil, nil
+		}
+		oldSchemas.Parameters, oldSchemas.EnvironmentConfigs = schemautil.ExtractSchemasBestEffort(
+			oldTrait.Spec.Parameters, oldTrait.Spec.EnvironmentConfigs,
+		)
+	}
+	newSchemas := cost.SchemaPair{Parameters: parametersSchema, EnvironmentConfigs: envConfigsSchema}
+
+	return v.costChecker.CheckUpdate(ctx, "Trait", newTrait.GetName(), newSchemas,
+		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
+			if !hasOld {
+				return cost.TemplateEstimate{}, fmt.Errorf("expected a Trait object for the oldObj but got %T", oldObj)
+			}
+			return component.EstimateTrait(oldTrait.Spec, oldSchemas.Parameters, oldSchemas.EnvironmentConfigs, opts...)
+		},
+		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
+			return component.EstimateTrait(newTrait.Spec, newSchemas.Parameters, newSchemas.EnvironmentConfigs, opts...)
+		},
+	)
 }
 
 // ValidateDelete implements webhook.CustomValidator so a webhook will be registered for the type Trait.

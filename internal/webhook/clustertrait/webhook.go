@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -17,6 +18,7 @@ import (
 
 	openchoreodevv1alpha1 "github.com/openchoreo/openchoreo/api/v1alpha1"
 	"github.com/openchoreo/openchoreo/internal/validation/component"
+	"github.com/openchoreo/openchoreo/internal/validation/cost"
 	"github.com/openchoreo/openchoreo/internal/validation/schemautil"
 )
 
@@ -25,9 +27,9 @@ import (
 var clustertraitlog = logf.Log.WithName("clustertrait-resource")
 
 // SetupClusterTraitWebhookWithManager registers the webhook for ClusterTrait in the manager.
-func SetupClusterTraitWebhookWithManager(mgr ctrl.Manager) error {
+func SetupClusterTraitWebhookWithManager(mgr ctrl.Manager, opts ...cost.Option) error {
 	return ctrl.NewWebhookManagedBy(mgr, &openchoreodevv1alpha1.ClusterTrait{}).
-		WithCustomValidator(&Validator{}).
+		WithCustomValidator(NewValidator("", opts...)).
 		Complete()
 }
 
@@ -35,12 +37,21 @@ func SetupClusterTraitWebhookWithManager(mgr ctrl.Manager) error {
 
 // Validator validates ClusterTrait resources
 // +kubebuilder:object:generate=false
-type Validator struct{}
+type Validator struct {
+	costChecker *cost.WebhookCostChecker
+}
+
+// NewValidator constructs a Validator configured with the given cost enforcement mode and options.
+func NewValidator(mode cost.Mode, opts ...cost.Option) *Validator {
+	return &Validator{
+		costChecker: cost.NewWebhookCostChecker(append([]cost.Option{cost.WithMode(mode)}, opts...)...),
+	}
+}
 
 var _ webhook.CustomValidator = &Validator{}
 
 // ValidateCreate implements webhook.CustomValidator so a webhook will be registered for the type ClusterTrait.
-func (v *Validator) ValidateCreate(_ context.Context, obj runtime.Object) (admission.Warnings, error) {
+func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (admission.Warnings, error) {
 	ct, ok := obj.(*openchoreodevv1alpha1.ClusterTrait)
 	if !ok {
 		return nil, fmt.Errorf("expected a ClusterTrait object but got %T", obj)
@@ -66,11 +77,15 @@ func (v *Validator) ValidateCreate(_ context.Context, obj runtime.Object) (admis
 		return nil, apierrors.NewInvalid(ct.GroupVersionKind().GroupKind(), ct.GetName(), allErrs)
 	}
 
-	return nil, nil
+	schemas := cost.SchemaPair{Parameters: parametersSchema, EnvironmentConfigs: envConfigsSchema}
+	return v.costChecker.CheckCreate(ctx, "Trait", ct.GetName(), schemas,
+		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
+			return component.EstimateTrait(ct.Spec.ToTraitSpec(), schemas.Parameters, schemas.EnvironmentConfigs, opts...)
+		})
 }
 
 // ValidateUpdate implements webhook.CustomValidator so a webhook will be registered for the type ClusterTrait.
-func (v *Validator) ValidateUpdate(_ context.Context, oldObj, newObj runtime.Object) (admission.Warnings, error) {
+func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.Object) (admission.Warnings, error) {
 	newClusterTrait, ok := newObj.(*openchoreodevv1alpha1.ClusterTrait)
 	if !ok {
 		return nil, fmt.Errorf("expected a ClusterTrait object for the newObj but got %T", newObj)
@@ -96,7 +111,29 @@ func (v *Validator) ValidateUpdate(_ context.Context, oldObj, newObj runtime.Obj
 		return nil, apierrors.NewInvalid(newClusterTrait.GroupVersionKind().GroupKind(), newClusterTrait.GetName(), allErrs)
 	}
 
-	return nil, nil
+	var oldSchemas cost.SchemaPair
+	oldCT, hasOld := oldObj.(*openchoreodevv1alpha1.ClusterTrait)
+	if hasOld {
+		if equality.Semantic.DeepEqual(oldCT.Spec, newClusterTrait.Spec) && cost.MetadataChanged(oldCT, newClusterTrait) {
+			return nil, nil
+		}
+		oldSchemas.Parameters, oldSchemas.EnvironmentConfigs = schemautil.ExtractSchemasBestEffort(
+			oldCT.Spec.Parameters, oldCT.Spec.EnvironmentConfigs,
+		)
+	}
+	newSchemas := cost.SchemaPair{Parameters: parametersSchema, EnvironmentConfigs: envConfigsSchema}
+
+	return v.costChecker.CheckUpdate(ctx, "Trait", newClusterTrait.GetName(), newSchemas,
+		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
+			if !hasOld {
+				return cost.TemplateEstimate{}, fmt.Errorf("expected a ClusterTrait object for the oldObj but got %T", oldObj)
+			}
+			return component.EstimateTrait(oldCT.Spec.ToTraitSpec(), oldSchemas.Parameters, oldSchemas.EnvironmentConfigs, opts...)
+		},
+		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
+			return component.EstimateTrait(newClusterTrait.Spec.ToTraitSpec(), newSchemas.Parameters, newSchemas.EnvironmentConfigs, opts...)
+		},
+	)
 }
 
 // ValidateDelete implements webhook.CustomValidator so a webhook will be registered for the type ClusterTrait.
