@@ -90,9 +90,9 @@ func TestTraitPatchesRejectOversizedCrossProduct(t *testing.T) {
 		t.Fatalf("expected the error to name the cap, got: %v", err)
 	}
 	// The running total tells an operator how far over the cap the component is, and it is
-	// deterministic for fixed inputs: 200 targets divide 10,000 exactly, so the 50th item
-	// charges the counter to the cap and the 51st batch of 200 is the one refused.
-	breachTotal := maxPatchOperations + targets
+	// deterministic for fixed inputs: the first batch of targets that crosses maxPatchOperations
+	// is refused.
+	breachTotal := ((maxPatchOperations / targets) + 1) * targets
 	if !strings.Contains(err.Error(), fmt.Sprintf("apply %d operations", breachTotal)) {
 		t.Fatalf("expected the error to name the running total %d, got: %v", breachTotal, err)
 	}
@@ -148,10 +148,12 @@ func TestTraitPatchesWithinCapStillApply(t *testing.T) {
 // RenderComponent call, so a component that spreads the same fan-out across several traits
 // must not slip past it.
 func TestPatchOperationsAccumulateAcrossTraits(t *testing.T) {
-	// Each pass is 100 x 60 = 6,000 applications: under the cap alone, over it together.
+	// With maxPatchOperations = 2,000:
+	// Each pass is 50 targets x 30 items = 1,500 applications:
+	// Under the cap alone (1,500 <= 2,000), but over it together (3,000 > 2,000).
 	const (
-		targets = 100
-		items   = 60
+		targets = 50
+		items   = 30
 	)
 
 	processor := NewProcessor(template.NewEngine())
