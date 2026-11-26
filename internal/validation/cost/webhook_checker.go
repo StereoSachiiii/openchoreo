@@ -99,6 +99,10 @@ func (c *WebhookCostChecker) resolve() *WebhookCostChecker {
 // runBounded executes fn in a goroutine guarded by the concurrency semaphore, ctx cancellation,
 // watchdog timeout, and panic recovery.
 func runBounded(ctx context.Context, timeout time.Duration, sem chan struct{}, fn func() error) (validationOutcome, error) {
+	if err := ctx.Err(); err != nil {
+		return outcomeTimeout, fmt.Errorf("CEL cost analysis cancelled: %w", err)
+	}
+
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 
@@ -106,7 +110,7 @@ func runBounded(ctx context.Context, timeout time.Duration, sem chan struct{}, f
 		select {
 		case sem <- struct{}{}:
 		case <-ctx.Done():
-			return outcomeSaturated, fmt.Errorf("CEL cost analysis cancelled: %w", ctx.Err())
+			return outcomeTimeout, fmt.Errorf("CEL cost analysis cancelled: %w", ctx.Err())
 		case <-timer.C:
 			return outcomeSaturated, fmt.Errorf("CEL cost analysis failed: evaluation deadline of %v exceeded", timeout)
 		}

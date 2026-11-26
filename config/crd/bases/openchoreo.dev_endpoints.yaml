@@ -281,7 +281,7 @@ spec:
                   - internal
                   - external
                   type: string
-                maxItems: 3
+                maxItems: 4
                 minItems: 1
                 type: array
                 x-kubernetes-list-type: set
