@@ -256,7 +256,7 @@ func collectExpressionViolations(
 		}
 		if res.LoopBound > MaxForEachItemsPerLoop {
 			details = append(details, fmt.Sprintf(
-				"  * Resource %q: forEach loop has no maxItems/maxProperties bound (assumed %d iterations / per-loop cap %d); declare maxItems <= %d in openAPIV3Schema",
+				"  * Resource %q: forEach loop can expand up to %d items (per-loop cap %d); declare maxItems/maxProperties <= %d in openAPIV3Schema",
 				res.ID, res.LoopBound, MaxForEachItemsPerLoop, MaxForEachItemsPerLoop,
 			))
 		}

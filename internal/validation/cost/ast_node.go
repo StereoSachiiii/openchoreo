@@ -17,9 +17,9 @@ type pathAstNode struct {
 
 var _ checker.AstNode = pathAstNode{}
 
-func (p pathAstNode) Path() []string                  { return p.pathParts }
-func (p pathAstNode) Type() *types.Type               { return p.nodeType }
-func (p pathAstNode) Expr() celast.Expr               { return nil }
+func (p pathAstNode) Path() []string                      { return p.pathParts }
+func (p pathAstNode) Type() *types.Type                   { return p.nodeType }
+func (p pathAstNode) Expr() celast.Expr                   { return nil }
 func (p pathAstNode) ComputedSize() *checker.SizeEstimate { return nil }
 
 func newPathAstNode(path ...string) checker.AstNode {

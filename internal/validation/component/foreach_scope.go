@@ -65,9 +65,8 @@ func resolveForEachLoop(
 	}
 
 	// Number of times the body runs.
-	bound, capExceeded, boundUnknown := estimateLoopIterations(est.EstimateSize, est.HasDeclaredBound, inner, baseEnv)
+	bound, boundUnknown := estimateLoopIterations(est.EstimateSize, inner, baseEnv)
 	loop.Bound = bound
-	loop.CapExceeded = capExceeded
 	if boundUnknown {
 		loop.Unknown = true
 	}
@@ -88,40 +87,29 @@ func resolveForEachLoop(
 }
 
 // estimateLoopIterations resolves the worst-case iteration count M for a forEach loop:
-//   - If the collection has an explicit schema or platform bound > MaxForEachItemsPerLoop (500),
-//     it clamps M to 500 with capExceeded = true so filtered loops (e.g. items.filter(...)) are
-//     not falsely rejected while WebhookCostChecker emits a non-blocking cap warning.
-//   - If an author parameter/environmentConfigs collection has NO declared bound (falling back
-//     to the 1.5 MiB physical ceiling), it does NOT clamp M to 500, ensuring unbounded forEach
-//     loops are rejected in ModeEnforce with missing-schema-bound remediation guidance.
+//   - If the collection expression has a resolvable size bound, it returns that bound.
+//     If the bound exceeds MaxForEachItemsPerLoop (500), SpecEstimator marks the resource OVER BUDGET.
 //   - A non-nil sizeEst with Max == 0 represents a statically known empty collection (0 iterations).
 func estimateLoopIterations(
 	estimateSize func(...string) *checker.SizeEstimate,
-	hasDeclaredBound func(...string) bool,
 	inner string,
 	baseEnv *cel.Env,
-) (loopBound uint64, capExceeded bool, unknown bool) {
+) (loopBound uint64, unknown bool) {
 	parsed, issues := baseEnv.Parse(inner)
 	if parsed == nil || (issues != nil && issues.Err() != nil) {
-		return cost.MaxForEachItemsPerLoop, false, true
+		return cost.MaxForEachItemsPerLoop, true
 	}
 
 	path, ok := extractForEachCollectionPath(parsed.NativeRep().Expr())
 	if !ok {
-		return cost.MaxForEachItemsPerLoop, false, true
+		return cost.MaxForEachItemsPerLoop, true
 	}
 
 	sizeEst := estimateSize(path...)
 	if sizeEst == nil {
-		return cost.MaxForEachItemsPerLoop, false, true
+		return cost.MaxForEachItemsPerLoop, true
 	}
-	if sizeEst.Max > cost.MaxForEachItemsPerLoop {
-		if hasDeclaredBound != nil && !hasDeclaredBound(path...) {
-			return sizeEst.Max, false, false
-		}
-		return cost.MaxForEachItemsPerLoop, true, false
-	}
-	return sizeEst.Max, false, false
+	return sizeEst.Max, false
 }
 
 // extractForEachCollectionPath unwraps any comprehension (.filter, .map, .transformList,

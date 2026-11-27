@@ -199,7 +199,7 @@ func TestAllDomainCostEstimators_Contract(t *testing.T) {
 			Kind: "EndpointType",
 			Estimate: func(obj runtime.Object, schemas cost.SchemaPair, opts ...cost.Option) (cost.TemplateEstimate, error) {
 				s := obj.(*v1alpha1.ClusterEndpointType).Spec
-				spec := v1alpha1.EndpointTypeSpec{Parameters: s.Parameters, EnvironmentConfigs: s.EnvironmentConfigs, Validations: s.Validations, URLs: s.URLs, Resources: s.Resources}
+				spec := v1alpha1.EndpointTypeSpec(s)
 				return endpoint.Estimate(spec, schemas.Parameters, schemas.EnvironmentConfigs, opts...)
 			},
 			WithinBudget:      costtest.ObjectWithSchemas{Object: mk(secSmall), Schemas: pairSmall},

@@ -27,6 +27,7 @@ func TestWebhookCostChecker(t *testing.T) {
 	ctx := t.Context()
 
 	t.Run("ParseMode accepts valid modes and rejects typos", func(t *testing.T) {
+		//nolint:gocritic // testing whitespace trimming
 		for raw, want := range map[string]cost.Mode{
 			"":          cost.ModeWarn,
 			"warn":      cost.ModeWarn,
@@ -113,8 +114,8 @@ func TestWebhookCostChecker(t *testing.T) {
 		assert.False(t, oldCalled, "estimateOld must not be called when newEst is WithinBudget")
 	})
 
-	t.Run("forEach schema bound exceeding per-loop cap emits admission warning", func(t *testing.T) {
-		checker := cost.NewWebhookCostChecker(cost.WithMode(cost.ModeEnforce))
+	t.Run("forEach loop exceeding per-loop cap is rejected in ModeEnforce and warned in ModeWarn", func(t *testing.T) {
+		checkerEnforce := cost.NewWebhookCostChecker(cost.WithMode(cost.ModeEnforce))
 		maxItems1000 := int64(1000)
 		paramSchema := &apiextschema.Structural{
 			Generic: apiextschema.Generic{Type: "object"},
@@ -138,12 +139,20 @@ func TestWebhookCostChecker(t *testing.T) {
 		}
 
 		schemas := cost.SchemaPair{Parameters: paramSchema}
-		warnings, err := checker.CheckCreate(ctx, "ComponentType", ct.Name, schemas, estCT(ct, schemas))
+		// In ModeEnforce, exceeding per-loop cap is rejected at admission
+		_, err := checkerEnforce.CheckCreate(ctx, "ComponentType", ct.Name, schemas, estCT(ct, schemas))
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), `forEach loop can expand up to 1000 items (per-loop cap 500)`)
+		assert.Contains(t, err.Error(), `declare maxItems/maxProperties <= 500 in openAPIV3Schema`)
+
+		// In ModeWarn, exceeding per-loop cap is admitted with warning
+		checkerWarn := cost.NewWebhookCostChecker(cost.WithMode(cost.ModeWarn))
+		warnings, err := checkerWarn.CheckCreate(ctx, "ComponentType", ct.Name, schemas, estCT(ct, schemas))
 		require.NoError(t, err)
 		require.NotEmpty(t, warnings)
-		assert.Contains(t, warnings[0], `whose schema bound (1000) exceeds the runtime per-loop cap (500)`)
+		assert.Contains(t, warnings[0], `forEach loop can expand up to 1000 items (per-loop cap 500)`)
 
-		// Unbounded forEach (no maxItems declared) is rejected in ModeEnforce with missing-bound remediation
+		// Unbounded forEach (no maxItems declared) is also rejected in ModeEnforce with missing-bound remediation
 		unboundedSchema := &apiextschema.Structural{
 			Generic: apiextschema.Generic{Type: "object"},
 			Properties: map[string]apiextschema.Structural{
@@ -154,11 +163,11 @@ func TestWebhookCostChecker(t *testing.T) {
 			},
 		}
 		unboundedSchemas := cost.SchemaPair{Parameters: unboundedSchema}
-		_, err = checker.CheckCreate(ctx, "ComponentType", ct.Name, unboundedSchemas, estCT(ct, unboundedSchemas))
+		_, err = checkerEnforce.CheckCreate(ctx, "ComponentType", ct.Name, unboundedSchemas, estCT(ct, unboundedSchemas))
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "forEach loop has no maxItems/maxProperties bound")
-		assert.Contains(t, err.Error(), "Missing OpenAPI Schema Constraints Detected:")
-		assert.Contains(t, err.Error(), "maxItems")
+		assert.Contains(t, err.Error(), "forEach loop can expand up to")
+		assert.Contains(t, err.Error(), "per-loop cap 500")
+		assert.Contains(t, err.Error(), "declare maxItems/maxProperties <= 500 in openAPIV3Schema")
 	})
 
 	t.Run("over-budget spec.validations rule produces expression-level diagnostics and is ratcheted on UPDATE", func(t *testing.T) {

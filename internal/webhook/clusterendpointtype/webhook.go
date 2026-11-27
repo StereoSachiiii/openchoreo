@@ -51,13 +51,7 @@ func NewValidator(mode cost.Mode, opts ...cost.Option) *Validator {
 var _ webhook.CustomValidator = &Validator{}
 
 func toEndpointTypeSpec(s openchoreodevv1alpha1.ClusterEndpointTypeSpec) openchoreodevv1alpha1.EndpointTypeSpec {
-	return openchoreodevv1alpha1.EndpointTypeSpec{
-		Parameters:         s.Parameters,
-		EnvironmentConfigs: s.EnvironmentConfigs,
-		Validations:        s.Validations,
-		URLs:               s.URLs,
-		Resources:          s.Resources,
-	}
+	return openchoreodevv1alpha1.EndpointTypeSpec(s)
 }
 
 // ValidateCreate runs the endpoint-type spec validator on creation.

@@ -21,12 +21,11 @@ import (
 
 // LoopInfo configures a forEach loop on a ResourceScope.
 type LoopInfo struct {
-	Bound       uint64
-	CapExceeded bool
-	Unknown     bool
-	Expr        *ExpressionEstimate
-	VarName     string
-	VarType     *apiservercel.DeclType
+	Bound   uint64
+	Unknown bool
+	Expr    *ExpressionEstimate
+	VarName string
+	VarType *apiservercel.DeclType
 }
 
 // SpecEstimator accumulates worst-case CEL compute cost across a template CR spec.
@@ -64,23 +63,6 @@ func (e *SpecEstimator) EstimateSize(path ...string) *checker.SizeEstimate {
 		return nil
 	}
 	return e.coster.EstimateSize(newPathAstNode(path...))
-}
-
-// HasDeclaredBound reports whether path is bounded by an explicit schema limit
-// (maxItems, maxProperties, or OptInSchemaBounds) or a platform context limit
-// on its DeclType (node.MaxElements > 0), rather than falling back to the physical object ceiling.
-func (e *SpecEstimator) HasDeclaredBound(path ...string) bool {
-	if e == nil || e.coster == nil || len(path) == 0 {
-		return false
-	}
-	node := walkDeclType(e.coster.rootTypes[path[0]], path[1:])
-	if node == nil || node.MaxElements <= 0 {
-		return false
-	}
-	if ceiling, ok := physicalMax(node); ok && uint64(node.MaxElements) >= ceiling {
-		return false
-	}
-	return true
 }
 
 // AddValidation estimates a spec-level validation rule (spec.validations / spec.preRenderValidations)
@@ -191,7 +173,6 @@ type ResourceScope struct {
 	coster      *declTypeCostEstimator
 	whenEst     *ExpressionEstimate
 	loopBound   uint64
-	capExceeded bool
 	loopUnknown bool
 	loopExprEst *ExpressionEstimate
 	bodyExprs   []ExpressionEstimate
@@ -200,7 +181,6 @@ type ResourceScope struct {
 // SetLoop configures forEach loop expansion and optional loop variable typing for this resource.
 func (r *ResourceScope) SetLoop(loop LoopInfo) {
 	r.loopBound = loop.Bound
-	r.capExceeded = loop.CapExceeded
 	r.loopUnknown = loop.Unknown
 	r.loopExprEst = loop.Expr
 	if loop.VarType != nil && loop.VarName != "" {
@@ -248,9 +228,8 @@ func (r *ResourceScope) AddTemplate(env *cel.Env, fieldPath string, raw *runtime
 
 func (r *ResourceScope) build(budget uint64) ResourceEstimate {
 	out := ResourceEstimate{
-		ID:                 r.id,
-		LoopBound:          r.loopBound,
-		ForEachCapExceeded: r.capExceeded,
+		ID:        r.id,
+		LoopBound: r.loopBound,
 	}
 
 	unknown := r.loopUnknown

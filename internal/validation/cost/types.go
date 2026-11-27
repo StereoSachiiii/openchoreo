@@ -68,12 +68,11 @@ type ExpressionEstimate struct {
 
 // ResourceEstimate contains the aggregated cost estimate for a single ResourceTemplate.
 type ResourceEstimate struct {
-	ID                 string
-	TotalCost          uint64
-	LoopBound          uint64
-	ForEachCapExceeded bool
-	Verdict            Verdict
-	Expressions        []ExpressionEstimate
+	ID          string
+	TotalCost   uint64
+	LoopBound   uint64
+	Verdict     Verdict
+	Expressions []ExpressionEstimate
 }
 
 // TemplateEstimate contains the aggregate cost analysis for an entire template CR.
