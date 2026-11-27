@@ -22,34 +22,23 @@ func TestEstimateLoopIterations_EmptyCollectionIsZeroNotUnknown(t *testing.T) {
 	zeroSize := func(...string) *checker.SizeEstimate {
 		return &checker.SizeEstimate{Min: 0, Max: 0}
 	}
-	declared := func(...string) bool { return true }
-	undeclared := func(...string) bool { return false }
 
-	loopBound, capExceeded, unknown := estimateLoopIterations(zeroSize, declared, "items", env)
+	loopBound, unknown := estimateLoopIterations(zeroSize, "items", env)
 	assert.Equal(t, uint64(0), loopBound)
-	assert.False(t, capExceeded)
 	assert.False(t, unknown, "sizeEst {Min: 0, Max: 0} must not be treated as unknown")
 
-	// Declared bound > 500 clamps to 500 with capExceeded = true.
+	// Bound > 500 returns sizeEst.Max unclamped so admission rejects in ModeEnforce.
 	largeSize := func(...string) *checker.SizeEstimate {
 		return &checker.SizeEstimate{Min: 0, Max: 1000}
 	}
-	loopBound, capExceeded, unknown = estimateLoopIterations(largeSize, declared, "items", env)
-	assert.Equal(t, cost.MaxForEachItemsPerLoop, loopBound)
-	assert.True(t, capExceeded)
-	assert.False(t, unknown)
-
-	// Undeclared bound (physical fallback > 500) must NOT clamp to 500 so unbounded forEach is rejected.
-	loopBound, capExceeded, unknown = estimateLoopIterations(largeSize, undeclared, "items", env)
+	loopBound, unknown = estimateLoopIterations(largeSize, "items", env)
 	assert.Equal(t, uint64(1000), loopBound)
-	assert.False(t, capExceeded)
 	assert.False(t, unknown)
 
 	// nil sizeEst must still yield loopBound = MaxForEachItemsPerLoop, unknown = true.
 	nilSize := func(...string) *checker.SizeEstimate { return nil }
-	loopBound, capExceeded, unknown = estimateLoopIterations(nilSize, declared, "items", env)
+	loopBound, unknown = estimateLoopIterations(nilSize, "items", env)
 	assert.Equal(t, cost.MaxForEachItemsPerLoop, loopBound)
-	assert.False(t, capExceeded)
 	assert.True(t, unknown)
 
 	// SetLoop must preserve Bound == 0 (and not leave the default loopBound = 1).

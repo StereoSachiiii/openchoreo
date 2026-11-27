@@ -194,7 +194,6 @@ func (c *WebhookCostChecker) CheckCreate(
 
 	outcome := outcomeForVerdict(est.Verdict)
 	recordValidation(kind, c.mode, outcome, time.Since(start))
-	warnings = append(warnings, forEachCapWarnings(est, schemas)...)
 
 	if est.Verdict == VerdictWithinBudget {
 		c.logAdmissionWarning(kind, name, outcome, warnings)
@@ -252,8 +251,6 @@ func (c *WebhookCostChecker) CheckUpdate(
 		return c.handleRunFailure(kind, start, warnings, outcome, err)
 	}
 
-	warnings = append(warnings, forEachCapWarnings(newEst, newSchemas)...)
-
 	if newEst.Verdict == VerdictWithinBudget {
 		recordValidation(kind, c.mode, outcomeWithinBudget, time.Since(start))
 		c.logAdmissionWarning(kind, name, outcomeWithinBudget, warnings)
@@ -285,83 +282,4 @@ func (c *WebhookCostChecker) CheckUpdate(
 	warnings = append(warnings, violMsg)
 	c.logAdmissionWarning(kind, name, outcome, warnings)
 	return warnings, nil
-}
-
-// forEachCapWarnings emits non-blocking admission warnings when a resource's forEach loop
-// iterates over an author-defined schema field (parameters / environmentConfigs) whose
-// declared bound exceeds the runtime per-loop cap (MaxForEachItemsPerLoop).
-func forEachCapWarnings(est TemplateEstimate, schemas SchemaPair) admission.Warnings {
-	var warnings admission.Warnings
-	for _, r := range est.Resources {
-		if !r.ForEachCapExceeded {
-			continue
-		}
-		expr, ok := authorSchemaForEachExpr(r)
-		if !ok {
-			continue
-		}
-		if explicitBound, hasBound := lookupExplicitSchemaBound(schemas, expr); hasBound {
-			warnings = append(warnings, fmt.Sprintf(
-				"resource %q forEach iterates over %q whose schema bound (%d) exceeds the runtime per-loop cap (%d); rendering will fail if more than %d items are provided",
-				r.ID, expr, explicitBound, MaxForEachItemsPerLoop, MaxForEachItemsPerLoop,
-			))
-		} else {
-			warnings = append(warnings, fmt.Sprintf(
-				"resource %q forEach iterates over %q whose schema bound exceeds the runtime per-loop cap (%d); rendering will fail if more than %d items are provided",
-				r.ID, expr, MaxForEachItemsPerLoop, MaxForEachItemsPerLoop,
-			))
-		}
-	}
-	return warnings
-}
-
-func authorSchemaForEachExpr(r ResourceEstimate) (string, bool) {
-	for _, expr := range r.Expressions {
-		if strings.HasSuffix(expr.FieldPath, ".forEach") {
-			if strings.HasPrefix(expr.Expression, "parameters.") ||
-				strings.HasPrefix(expr.Expression, "environmentConfigs.") {
-				return expr.Expression, true
-			}
-		}
-	}
-	return "", false
-}
-
-func lookupExplicitSchemaBound(schemas SchemaPair, expr string) (int64, bool) {
-	pathExpr := expr
-	if idx := strings.IndexByte(pathExpr, '('); idx != -1 {
-		if dot := strings.LastIndexByte(pathExpr[:idx], '.'); dot != -1 {
-			pathExpr = pathExpr[:dot]
-		}
-	}
-	parts := strings.Split(pathExpr, ".")
-	if len(parts) < 2 {
-		return 0, false
-	}
-
-	cur := schemas.Parameters
-	if parts[0] == rootEnvironmentConfigs {
-		cur = schemas.EnvironmentConfigs
-	}
-	if cur == nil {
-		return 0, false
-	}
-	for _, seg := range parts[1:] {
-		next, ok := cur.Properties[seg]
-		if !ok {
-			return 0, false
-		}
-		cp := next
-		cur = &cp
-	}
-	if cur.ValueValidation == nil {
-		return 0, false
-	}
-	if cur.ValueValidation.MaxItems != nil {
-		return *cur.ValueValidation.MaxItems, true
-	}
-	if cur.ValueValidation.MaxProperties != nil {
-		return *cur.ValueValidation.MaxProperties, true
-	}
-	return 0, false
 }

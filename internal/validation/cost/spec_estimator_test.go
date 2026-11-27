@@ -64,10 +64,9 @@ func TestSpecEstimator_Looped(t *testing.T) {
 
 	forExpr := est.EstimateExpr(env, "spec.resources[worker].forEach", "'a,b,c'.split(',')")
 	r.SetLoop(LoopInfo{
-		Bound:       10,
-		CapExceeded: false,
-		Unknown:     false,
-		Expr:        &forExpr,
+		Bound:   10,
+		Unknown: false,
+		Expr:    &forExpr,
 	})
 
 	r.AddExpr(env, "spec.resources[worker].name", "1 + 2")
@@ -116,7 +115,7 @@ func TestSpecEstimator_ForEachRenderCapBreachIsOverBudgetWithDiagnostic(t *testi
 	}
 
 	res := est.Result()
-	assert.Equal(t, uint64(9*MaxForEachItemsPerLoop), res.TotalForEachExpansions)
+	assert.Equal(t, 9*MaxForEachItemsPerLoop, res.TotalForEachExpansions)
 	assert.Equal(t, VerdictOverBudget, res.Verdict, "forEach render cap breach must classify as OVER BUDGET, not UNKNOWN")
 
 	diag := formatCostDiagnosticsWithSchema(DefaultCELCostLimit, 10_000_000, res, SchemaPair{})
