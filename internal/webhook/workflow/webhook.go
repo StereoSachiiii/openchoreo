@@ -71,7 +71,7 @@ func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (adm
 		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
 			return workflowvalidation.Estimate(wf.Spec, valSchemas.Parameters, opts...)
 		})
-	return costWarnings, err
+	return append(valSchemas.BoundWarnings, costWarnings...), err
 }
 
 // ValidateUpdate implements webhook.CustomValidator so a webhook will be registered for the type Workflow.
@@ -108,7 +108,7 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 			return workflowvalidation.Estimate(newWf.Spec, valSchemas.Parameters, opts...)
 		},
 	)
-	return costWarnings, err
+	return append(valSchemas.BoundWarnings, costWarnings...), err
 }
 
 // ValidateDelete implements webhook.CustomValidator so a webhook will be registered for the type Workflow.

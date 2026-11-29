@@ -78,7 +78,7 @@ func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (adm
 		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
 			return resourcevalidation.Estimate(toResourceTypeSpec(crt.Spec), valSchemas.Parameters, valSchemas.EnvironmentConfigs, opts...)
 		})
-	return costWarnings, err
+	return append(valSchemas.BoundWarnings, costWarnings...), err
 }
 
 // ValidateUpdate re-runs the validator on the new object.
@@ -118,7 +118,7 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 			return resourcevalidation.Estimate(toResourceTypeSpec(crt.Spec), valSchemas.Parameters, valSchemas.EnvironmentConfigs, opts...)
 		},
 	)
-	return costWarnings, err
+	return append(valSchemas.BoundWarnings, costWarnings...), err
 }
 
 // ValidateDelete is a no-op. ClusterResourceType deletion is gated by RBAC

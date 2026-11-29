@@ -81,7 +81,7 @@ func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (adm
 		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
 			return component.EstimateTrait(trait.Spec, valSchemas.Parameters, valSchemas.EnvironmentConfigs, opts...)
 		})
-	return costWarnings, err
+	return append(valSchemas.BoundWarnings, costWarnings...), err
 }
 
 // ValidateUpdate implements webhook.CustomValidator so a webhook will be registered for the type Trait.
@@ -133,7 +133,7 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 			return component.EstimateTrait(newTrait.Spec, valSchemas.Parameters, valSchemas.EnvironmentConfigs, opts...)
 		},
 	)
-	return costWarnings, err
+	return append(valSchemas.BoundWarnings, costWarnings...), err
 }
 
 // ValidateDelete implements webhook.CustomValidator so a webhook will be registered for the type Trait.

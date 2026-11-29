@@ -380,3 +380,23 @@ Parameters:
 {{- end -}}
 {{- printf "%s:%s" $repo (.image.tag | default .context.Chart.AppVersion) -}}
 {{- end }}
+
+{{/*
+Common schemaDefaults command line flags shared between controller-manager and openchoreo-api.
+*/}}
+{{- define "openchoreo-control-plane.schemaDefaultsArgs" -}}
+{{- with .Values.schemaDefaults -}}
+- --schema-defaults-enabled={{ default false .enabled }}
+{{- if .enabled }}
+{{- if not (kindIs "invalid" .maxItems) }}
+- --schema-defaults-max-items={{ int64 .maxItems }}
+{{- end }}
+{{- if not (kindIs "invalid" .maxProperties) }}
+- --schema-defaults-max-properties={{ int64 .maxProperties }}
+{{- end }}
+{{- if not (kindIs "invalid" .maxLength) }}
+- --schema-defaults-max-length={{ int64 .maxLength }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}

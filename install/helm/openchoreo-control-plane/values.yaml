@@ -4866,3 +4866,36 @@ portalAssistant:
   # default: []
   # @schema
   topologySpreadConstraints: []
+
+# @schema
+# type: object
+# description: Opt-in platform default bounds injected into OpenAPI v3 schemas when omitted by author
+# @schema
+schemaDefaults:
+  # @schema
+  # type: boolean
+  # description: Enable platform default bounds injection
+  # default: false
+  # @schema
+  enabled: false
+  # @schema
+  # type: integer
+  # minimum: 1
+  # description: Platform default maxItems applied to OpenAPI array schemas when omitted by author
+  # default: 500
+  # @schema
+  maxItems: 500
+  # @schema
+  # type: integer
+  # minimum: 1
+  # description: Platform default maxProperties applied to OpenAPI map/object schemas when omitted by author
+  # default: 500
+  # @schema
+  maxProperties: 500
+  # @schema
+  # type: integer
+  # minimum: 1
+  # description: Platform default maxLength applied to OpenAPI string schemas when omitted by author
+  # default: 32768
+  # @schema
+  maxLength: 32768

@@ -27,6 +27,7 @@ import (
 	gatewayClient "github.com/openchoreo/openchoreo/internal/clients/gateway"
 	kubernetesClient "github.com/openchoreo/openchoreo/internal/clients/kubernetes"
 	coreconfig "github.com/openchoreo/openchoreo/internal/config"
+	"github.com/openchoreo/openchoreo/internal/limits"
 	"github.com/openchoreo/openchoreo/internal/logging"
 	"github.com/openchoreo/openchoreo/internal/openchoreo-api/api/gen"
 	openapihandlers "github.com/openchoreo/openchoreo/internal/openchoreo-api/api/handlers"
@@ -52,11 +53,16 @@ import (
 )
 
 func main() {
-	flags, cli := setupFlags()
+	flags, cli, envErr := setupFlags()
 	_ = flags.Parse(os.Args[1:]) // ExitOnError mode handles parse errors
 
 	// Bootstrap logger for pre-configuration errors
 	bootLogger := logging.Bootstrap(version.Get().Name)
+
+	if envErr != nil {
+		bootLogger.Error("Invalid schema defaults environment variable", "error", envErr)
+		os.Exit(1)
+	}
 
 	// Load unified configuration
 	loader, err := config.NewLoader(cli.configPath, flags)
@@ -65,12 +71,16 @@ func main() {
 		os.Exit(1)
 	}
 
+	sdCfg := initSchemaDefaults(flags, bootLogger)
+
 	// Print merged config and exit
 	if cli.dumpConfig {
 		if err := loader.DumpYAML(os.Stdout); err != nil {
 			bootLogger.Error("Failed to dump configuration", "error", err)
 			os.Exit(1)
 		}
+		fmt.Fprintf(os.Stdout, "schema_defaults:\n  enabled: %t\n  max_items: %d\n  max_properties: %d\n  max_length: %d\n",
+			sdCfg.Enabled, sdCfg.MaxItems, sdCfg.MaxProperties, sdCfg.MaxLength)
 		os.Exit(0)
 	}
 
@@ -80,6 +90,7 @@ func main() {
 		bootLogger.Error("Failed to unmarshal configuration", "error", err)
 		os.Exit(1)
 	}
+
 	if err := cfg.ValidateWithRaw(loader); err != nil {
 		var validationErrs coreconfig.ValidationErrors
 		if errors.As(err, &validationErrs) {
@@ -392,7 +403,7 @@ type cliFlags struct {
 
 // setupFlags creates and configures the CLI flags for openchoreo-api.
 // Returns the flag set and a struct for direct flags.
-func setupFlags() (*pflag.FlagSet, *cliFlags) {
+func setupFlags() (*pflag.FlagSet, *cliFlags, error) {
 	flags := pflag.NewFlagSet("openchoreo-api", pflag.ExitOnError)
 	cli := &cliFlags{}
 
@@ -405,7 +416,37 @@ func setupFlags() (*pflag.FlagSet, *cliFlags) {
 	flags.StringVar(&cli.configPath, "config", "", "Path to config file")
 	flags.BoolVar(&cli.dumpConfig, "dump-config", false, "Print loaded configuration and exit")
 
-	return flags, cli
+	// Schema default bounds flags (synced with controllerManager)
+	defaults, envErr := limits.LoadSchemaDefaultsFromEnv()
+	flags.Bool(limits.FlagSchemaDefaultsEnabled, defaults.Enabled,
+		"Enable platform default bounds injection for OpenAPI schemas when omitted by author")
+	flags.Int64(limits.FlagSchemaDefaultsMaxItems, defaults.MaxItems,
+		"Platform default maxItems applied to OpenAPI array schemas when omitted by author")
+	flags.Int64(limits.FlagSchemaDefaultsMaxProperties, defaults.MaxProperties,
+		"Platform default maxProperties applied to OpenAPI map schemas when omitted by author")
+	flags.Int64(limits.FlagSchemaDefaultsMaxLength, defaults.MaxLength,
+		"Platform default maxLength applied to OpenAPI string schemas when omitted by author")
+
+	return flags, cli, envErr
+}
+
+func initSchemaDefaults(flags *pflag.FlagSet, logger *slog.Logger) limits.SchemaDefaults {
+	enabled, _ := flags.GetBool(limits.FlagSchemaDefaultsEnabled)
+	maxItems, _ := flags.GetInt64(limits.FlagSchemaDefaultsMaxItems)
+	maxProperties, _ := flags.GetInt64(limits.FlagSchemaDefaultsMaxProperties)
+	maxLength, _ := flags.GetInt64(limits.FlagSchemaDefaultsMaxLength)
+
+	cfg := limits.SchemaDefaults{
+		Enabled:       enabled,
+		MaxItems:      maxItems,
+		MaxProperties: maxProperties,
+		MaxLength:     maxLength,
+	}
+	if err := limits.SetActiveSchemaDefaults(cfg); err != nil {
+		logger.Error("Invalid schema defaults configuration", "error", err)
+		os.Exit(1)
+	}
+	return cfg
 }
 
 // runtime holds the components initialized at startup.

@@ -257,6 +257,10 @@ Settings are cluster-wide, applied to the admission webhooks and rendering recon
 | `--cel-cost-limit` | `CEL_COST_LIMIT` | `controllerManager.manager.celCostLimit` | `0` (built-in `1000000`) | `1000000` |
 | `--render-timeout` | `RENDER_TIMEOUT` | `controllerManager.manager.renderTimeout` | `0` (disabled) | `"0"` |
 | `--cel-cost-mode` | `CEL_COST_MODE` | `controllerManager.manager.celCostMode` | `warn` (`warn`, `enforce`, `off`) | `warn` |
+| `--schema-defaults-enabled` | `OPENCHOREO_SCHEMA_DEFAULTS_ENABLED` | `schemaDefaults.enabled` | `false` | `false` |
+| `--schema-defaults-max-items` | `OPENCHOREO_SCHEMA_DEFAULTS_MAX_ITEMS` | `schemaDefaults.maxItems` | `500` | `500` |
+| `--schema-defaults-max-properties` | `OPENCHOREO_SCHEMA_DEFAULTS_MAX_PROPERTIES` | `schemaDefaults.maxProperties` | `500` | `500` |
+| `--schema-defaults-max-length` | `OPENCHOREO_SCHEMA_DEFAULTS_MAX_LENGTH` | `schemaDefaults.maxLength` | `32768` | `32768` |
 
 The two cost-limit defaults describe the same bound. `0` means "use the built-in limit",
 and the chart states that limit — `limits.DefaultCELCostLimit` in `internal/limits/limits.go`
