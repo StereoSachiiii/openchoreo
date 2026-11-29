@@ -439,7 +439,7 @@ func extractAndDefault(raw *runtime.RawExtension, section *v1alpha1.SchemaSectio
 	if err != nil {
 		return nil, err
 	}
-	return applySchemaDefaults(target, section)
+	return schema.ApplySectionDefaultsAndValidate(target, section)
 }
 
 // unmarshalRaw decodes a RawExtension into a map. Empty input yields an
@@ -471,27 +471,6 @@ func withApplied(base map[string]any, observed map[string]map[string]any) map[st
 	}
 	ctx["applied"] = applied
 	return ctx
-}
-
-// applySchemaDefaults overlays schema defaults onto target and validates against the schema.
-func applySchemaDefaults(target map[string]any, section *v1alpha1.SchemaSection) (map[string]any, error) {
-	if target == nil {
-		target = map[string]any{}
-	}
-	structural, jsonSchema, err := schema.ResolveSectionToBundle(section)
-	if err != nil {
-		return nil, err
-	}
-	if structural == nil {
-		return target, nil
-	}
-	defaulted := schema.ApplyDefaults(target, structural)
-	if jsonSchema != nil {
-		if err := schema.ValidateWithJSONSchema(defaulted, jsonSchema); err != nil {
-			return nil, fmt.Errorf("parameters validation failed: %w", err)
-		}
-	}
-	return defaulted, nil
 }
 
 // structToMap converts typed Go structs to map[string]any for CEL evaluation

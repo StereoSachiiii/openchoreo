@@ -31,7 +31,7 @@ func ExtractFields(t reflect.Type, skip map[string]bool) []FieldInfo {
 			continue
 		}
 
-		fieldType := fromGoType(field.Type)
+		fieldType := applyFieldBounds(t, field, jsonName, FromGoType(field.Type))
 		if fieldType.IsObject() {
 			fieldType = fieldType.MaybeAssignTypeName(capitalizeFirst(jsonName))
 		}

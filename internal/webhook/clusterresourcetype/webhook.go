@@ -67,18 +67,18 @@ func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (adm
 	}
 	clusterresourcetypelog.Info("Validation for ClusterResourceType upon creation", "name", crt.GetName())
 
-	paramSchema, envConfigSchema, errs := resourcevalidation.ValidateClusterResourceTypeSpecWithSchemas(&crt.Spec, field.NewPath("spec"))
+	valSchemas, errs := resourcevalidation.ValidateClusterResourceTypeSpecWithSchemas(&crt.Spec, field.NewPath("spec"))
 	errs = append(errs, resourcevalidation.ValidateLocalDevAddressesAnnotation(
 		crt.Annotations, crt.Spec.Outputs, field.NewPath("metadata", "annotations"))...)
 	if len(errs) > 0 {
 		return nil, apierrors.NewInvalid(crt.GroupVersionKind().GroupKind(), crt.GetName(), errs)
 	}
 
-	schemas := cost.SchemaPair{Parameters: paramSchema, EnvironmentConfigs: envConfigSchema}
-	return v.costChecker.CheckCreate(ctx, "ResourceType", crt.GetName(), schemas,
+	costWarnings, err := v.costChecker.CheckCreate(ctx, "ClusterResourceType", crt.GetName(),
 		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
-			return resourcevalidation.Estimate(toResourceTypeSpec(crt.Spec), schemas.Parameters, schemas.EnvironmentConfigs, opts...)
+			return resourcevalidation.Estimate(toResourceTypeSpec(crt.Spec), valSchemas.Parameters, valSchemas.EnvironmentConfigs, opts...)
 		})
+	return costWarnings, err
 }
 
 // ValidateUpdate re-runs the validator on the new object.
@@ -93,7 +93,7 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 	}
 	clusterresourcetypelog.Info("Validation for ClusterResourceType upon update", "name", crt.GetName())
 
-	paramSchema, envConfigSchema, errs := resourcevalidation.ValidateClusterResourceTypeSpecWithSchemas(&crt.Spec, field.NewPath("spec"))
+	valSchemas, errs := resourcevalidation.ValidateClusterResourceTypeSpecWithSchemas(&crt.Spec, field.NewPath("spec"))
 	errs = append(errs, resourcevalidation.ValidateLocalDevAddressesAnnotation(
 		crt.Annotations, crt.Spec.Outputs, field.NewPath("metadata", "annotations"))...)
 	if len(errs) > 0 {
@@ -104,20 +104,21 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 		return nil, nil
 	}
 
-	oldParamSchema, oldEnvSchema := schemautil.ExtractSchemasBestEffort(
-		oldCRT.Spec.Parameters, oldCRT.Spec.EnvironmentConfigs,
-	)
-	oldSchemas := cost.SchemaPair{Parameters: oldParamSchema, EnvironmentConfigs: oldEnvSchema}
-	newSchemas := cost.SchemaPair{Parameters: paramSchema, EnvironmentConfigs: envConfigSchema}
-
-	return v.costChecker.CheckUpdate(ctx, "ResourceType", crt.GetName(), newSchemas,
+	costWarnings, err := v.costChecker.CheckUpdate(ctx, "ClusterResourceType", crt.GetName(),
 		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
-			return resourcevalidation.Estimate(toResourceTypeSpec(oldCRT.Spec), oldSchemas.Parameters, oldSchemas.EnvironmentConfigs, opts...)
+			oldParamSchema, oldEnvSchema, err := schemautil.ExtractSchemasStrict(
+				oldCRT.Spec.Parameters, oldCRT.Spec.EnvironmentConfigs,
+			)
+			if err != nil {
+				return cost.TemplateEstimate{}, err
+			}
+			return resourcevalidation.Estimate(toResourceTypeSpec(oldCRT.Spec), oldParamSchema, oldEnvSchema, opts...)
 		},
 		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
-			return resourcevalidation.Estimate(toResourceTypeSpec(crt.Spec), newSchemas.Parameters, newSchemas.EnvironmentConfigs, opts...)
+			return resourcevalidation.Estimate(toResourceTypeSpec(crt.Spec), valSchemas.Parameters, valSchemas.EnvironmentConfigs, opts...)
 		},
 	)
+	return costWarnings, err
 }
 
 // ValidateDelete is a no-op. ClusterResourceType deletion is gated by RBAC

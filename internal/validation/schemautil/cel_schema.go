@@ -36,11 +36,15 @@ func SchemaToDeclType(schema *apiextschema.Structural, typeName string) *apiserv
 // PropagateStructuralBounds walks the Structural schema and corresponding DeclType tree,
 // propagating author-declared bounds (MaxProperties, MaxItems, MaxLength) onto DeclType.MaxElements.
 func PropagateStructuralBounds(s *apiextschema.Structural, dt *apiservercel.DeclType) {
-	if s == nil || dt == nil || dt == apiservercel.StringType || dt == apiservercel.BytesType {
+	if s == nil || dt == nil || dt == apiservercel.StringType || dt == apiservercel.BytesType || dt == apiservercel.DynType {
 		return
 	}
 	applyNodeStructuralBounds(s, dt)
 	propagateChildStructuralBounds(s, dt)
+}
+
+func hasOpenAdditionalProperties(ap *apiextschema.StructuralOrBool) bool {
+	return ap != nil && (ap.Bool || ap.Structural != nil)
 }
 
 func applyNodeStructuralBounds(s *apiextschema.Structural, dt *apiservercel.DeclType) {
@@ -56,7 +60,7 @@ func applyNodeStructuralBounds(s *apiextschema.Structural, dt *apiservercel.Decl
 	}
 
 	// 2. Map / Freeform Object bounds
-	if dt.IsMap() || (s.Type == schemaTypeObject && (s.AdditionalProperties != nil || len(s.Properties) == 0)) {
+	if dt.IsMap() || (s.Type == schemaTypeObject && (hasOpenAdditionalProperties(s.AdditionalProperties) || len(s.Properties) == 0)) {
 		if vv != nil && vv.MaxProperties != nil {
 			dt.MaxElements = *vv.MaxProperties
 		} else {
@@ -84,13 +88,14 @@ func applyNodeStructuralBounds(s *apiextschema.Structural, dt *apiservercel.Decl
 
 func applyCompositionNodeBounds(s *apiextschema.Structural, dt *apiservercel.DeclType) {
 	vv := s.ValueValidation
-	switch {
-	case vv.MaxItems != nil:
-		dt.MaxElements = *vv.MaxItems
-	case vv.MaxProperties != nil:
-		dt.MaxElements = *vv.MaxProperties
-	case vv.MaxLength != nil:
-		dt.MaxElements = *vv.MaxLength
+	var maxBound int64
+	for _, p := range []*int64{vv.MaxItems, vv.MaxProperties, vv.MaxLength} {
+		if p != nil && *p > maxBound {
+			maxBound = *p
+		}
+	}
+	if maxBound > 0 {
+		dt.MaxElements = maxBound
 	}
 	if len(s.Properties) > 0 && len(dt.Fields) == 0 {
 		dt.Fields = make(map[string]*apiservercel.DeclField, len(s.Properties))
@@ -135,9 +140,11 @@ func NormalizeForCEL(s *apiextschema.Structural) *apiextschema.Structural {
 		out.ValueValidation = &vvCopy
 	}
 
-	// 1. Implicit array (items set without type: "array")
+	// 1. Implicit array or object/map (items/properties/additionalProperties set without type)
 	if out.Type == "" && out.Items != nil {
 		out.Type = schemaTypeArray
+	} else if out.Type == "" && (hasOpenAdditionalProperties(out.AdditionalProperties) || len(out.Properties) > 0) {
+		out.Type = schemaTypeObject
 	}
 
 	// 2. OpenAPI composition (oneOf / anyOf / allOf) at any level (root or typed object/array)
@@ -396,16 +403,18 @@ func mergeStructuralInfimum(a, b apiextschema.Structural) apiextschema.Structura
 		out.Items = &cp
 	}
 	if len(b.Properties) > 0 {
-		if out.Properties == nil {
-			out.Properties = make(map[string]apiextschema.Structural, len(b.Properties))
+		cloned := make(map[string]apiextschema.Structural, len(a.Properties)+len(b.Properties))
+		for k, ap := range a.Properties {
+			cloned[k] = ap
 		}
 		for k, bp := range b.Properties {
-			if ap, exists := out.Properties[k]; exists {
-				out.Properties[k] = mergeStructuralInfimum(ap, bp)
+			if ap, exists := cloned[k]; exists {
+				cloned[k] = mergeStructuralInfimum(ap, bp)
 			} else {
-				out.Properties[k] = bp
+				cloned[k] = bp
 			}
 		}
+		out.Properties = cloned
 	}
 	return out
 }
@@ -453,6 +462,24 @@ func mergeStructuralSupremum(a, b apiextschema.Structural) apiextschema.Structur
 			vv.MaxProperties = maxInt64Ptr(vv.MaxProperties, b.ValueValidation.MaxProperties)
 		}
 		out.ValueValidation = &vv
+	}
+	if a.Items != nil && b.Items != nil {
+		merged := mergeStructuralSupremum(*a.Items, *b.Items)
+		out.Items = &merged
+	}
+	if len(b.Properties) > 0 {
+		cloned := make(map[string]apiextschema.Structural, len(a.Properties)+len(b.Properties))
+		for k, ap := range a.Properties {
+			cloned[k] = ap
+		}
+		for k, bp := range b.Properties {
+			if ap, exists := cloned[k]; exists {
+				cloned[k] = mergeStructuralSupremum(ap, bp)
+			} else {
+				cloned[k] = bp
+			}
+		}
+		out.Properties = cloned
 	}
 	return out
 }

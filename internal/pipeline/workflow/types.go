@@ -96,11 +96,9 @@ type WorkflowPlaneData struct {
 
 // WorkflowMetadataContext represents the metadata object exposed to CEL as ${metadata.*}.
 type WorkflowMetadataContext struct {
-	Name            string            `json:"name,omitempty"`
 	Namespace       string            `json:"namespace"`
 	NamespaceName   string            `json:"namespaceName"`
 	WorkflowRunName string            `json:"workflowRunName"`
-	ProjectName     string            `json:"projectName,omitempty"`
 	Labels          map[string]string `json:"labels"`
 }
 

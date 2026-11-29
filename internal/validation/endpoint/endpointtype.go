@@ -28,8 +28,15 @@ import (
 //     data-plane RenderedRelease, so a template aimed elsewhere could never be
 //     delivered.
 func ValidateEndpointTypeSpec(spec *v1alpha1.EndpointTypeSpec, basePath *field.Path) field.ErrorList {
+	_, errs := ValidateEndpointTypeSpecWithSchemas(spec, basePath)
+	return errs
+}
+
+// ValidateEndpointTypeSpecWithSchemas validates spec and returns the extracted ValidatedSchemas
+// so callers (webhooks) do not extract schemas twice.
+func ValidateEndpointTypeSpecWithSchemas(spec *v1alpha1.EndpointTypeSpec, basePath *field.Path) (schemautil.ValidatedSchemas, field.ErrorList) {
 	if spec == nil {
-		return nil
+		return schemautil.ValidatedSchemas{}, nil
 	}
 	return validateEndpointTypeSpecCommon(spec.Parameters, spec.EnvironmentConfigs,
 		spec.Validations, spec.Resources, spec.URLs, basePath)
@@ -39,8 +46,14 @@ func ValidateEndpointTypeSpec(spec *v1alpha1.EndpointTypeSpec, basePath *field.P
 // is currently identical to EndpointTypeSpec; this delegates through the shared
 // inner function so future divergence has a single place to extend.
 func ValidateClusterEndpointTypeSpec(spec *v1alpha1.ClusterEndpointTypeSpec, basePath *field.Path) field.ErrorList {
+	_, errs := ValidateClusterEndpointTypeSpecWithSchemas(spec, basePath)
+	return errs
+}
+
+// ValidateClusterEndpointTypeSpecWithSchemas validates spec and returns the extracted ValidatedSchemas.
+func ValidateClusterEndpointTypeSpecWithSchemas(spec *v1alpha1.ClusterEndpointTypeSpec, basePath *field.Path) (schemautil.ValidatedSchemas, field.ErrorList) {
 	if spec == nil {
-		return nil
+		return schemautil.ValidatedSchemas{}, nil
 	}
 	return validateEndpointTypeSpecCommon(spec.Parameters, spec.EnvironmentConfigs,
 		spec.Validations, spec.Resources, spec.URLs, basePath)
@@ -53,10 +66,11 @@ func validateEndpointTypeSpecCommon(
 	resources []v1alpha1.ResourceTemplate,
 	urls *v1alpha1.EndpointTypeURLs,
 	basePath *field.Path,
-) field.ErrorList {
-	parametersSchema, envConfigsSchema, allErrs := schemautil.ExtractAndValidateSchemas(
+) (schemautil.ValidatedSchemas, field.ErrorList) {
+	valRes := schemautil.ExtractAndValidateSchemas(
 		parameters, environmentConfigs, basePath,
 	)
+	parametersSchema, envConfigsSchema, allErrs := valRes.Parameters, valRes.EnvironmentConfigs, valRes.Errors
 
 	for i := range resources {
 		if tp := resources[i].TargetPlane; tp != "" && tp != v1alpha1.TargetPlaneDataPlane {
@@ -69,7 +83,7 @@ func validateEndpointTypeSpecCommon(
 	allErrs = append(allErrs, componentvalidation.ValidateEndpointTypeResourcesWithSchema(
 		resources, validations, urls, parametersSchema, envConfigsSchema, basePath,
 	)...)
-	return allErrs
+	return valRes, allErrs
 }
 
 // ValidateValuesField reports ValidateValues as a field error at path, for

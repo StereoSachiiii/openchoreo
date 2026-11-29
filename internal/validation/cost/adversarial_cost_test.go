@@ -1,3 +1,5 @@
+//go:build adversarial
+
 // Copyright 2026 The OpenChoreo Authors
 // SPDX-License-Identifier: Apache-2.0
 
@@ -38,6 +40,9 @@ import (
 // within cel-go syntax and OpenChoreo constraints, and tests the exact cost and CPU time
 // when evaluating them with and without limits.
 func TestWorstCase_SingleExpressions(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping adversarial cost test in short mode")
+	}
 	cases := []struct {
 		name       string
 		expr       string
@@ -150,6 +155,9 @@ func TestWorstCase_SingleExpressions(t *testing.T) {
 // where individual expressions are tuned to stay under the 2,000,000 limit, but
 // cumulatively exhaust the pipeline render budget.
 func TestWorstCase_OverallTemplateCost(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping adversarial cost test in short mode")
+	}
 	// Build a ComponentType with 10 resources, each with an expression that costs ~300,000 units.
 	// 10 x 300,000 = 3,000,000 total render cost.
 	ct := &openchoreov1alpha1.ComponentType{

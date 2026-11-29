@@ -5,15 +5,61 @@
 package cost
 
 import (
-	apiextschema "k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
+	"time"
 
 	"github.com/openchoreo/openchoreo/internal/limits"
 )
 
-// SchemaPair bundles the structural OpenAPI schemas extracted from a single template object.
-type SchemaPair struct {
-	Parameters         *apiextschema.Structural
-	EnvironmentConfigs *apiextschema.Structural
+// Option configures a SpecEstimator or WebhookCostChecker.
+type Option func(*budgetConfig)
+
+// WithBudget sets the cumulative render budget. Zero means "derive from the expression limit"
+// (limits.ReconcileBudget).
+func WithBudget(budget uint64) Option {
+	return func(c *budgetConfig) { c.budget = budget }
+}
+
+// WithExpressionLimit sets the per-expression cost ceiling. Zero means DefaultCELCostLimit.
+func WithExpressionLimit(limit uint64) Option {
+	return func(c *budgetConfig) { c.expressionLimit = limit }
+}
+
+// WithMode sets the webhook enforcement mode (off, warn, or enforce).
+// Empty mode defaults to ModeWarn.
+func WithMode(mode Mode) Option {
+	return func(c *budgetConfig) { c.mode = mode }
+}
+
+// WithTimeout sets the watchdog execution deadline for webhook cost evaluation.
+// Zero means DefaultCostTimeout (2s).
+func WithTimeout(timeout time.Duration) Option {
+	return func(c *budgetConfig) { c.timeout = timeout }
+}
+
+// budgetConfig holds the resolved ceilings and webhook checker settings.
+type budgetConfig struct {
+	expressionLimit uint64
+	budget          uint64
+	mode            Mode
+	timeout         time.Duration
+}
+
+// resolveBudgetConfig applies opts and fills in defaults:
+//   - expressionLimit defaults to DefaultCELCostLimit;
+//   - budget defaults to limits.ReconcileBudget(expressionLimit)
+//     (MaxCumulativeRenderBudget for the default expression limit).
+func resolveBudgetConfig(opts []Option) budgetConfig {
+	var c budgetConfig
+	for _, opt := range opts {
+		opt(&c)
+	}
+	if c.expressionLimit == 0 {
+		c.expressionLimit = DefaultCELCostLimit
+	}
+	if c.budget == 0 {
+		c.budget = limits.ReconcileBudget(c.expressionLimit)
+	}
+	return c
 }
 
 // EstimateFunc computes a TemplateEstimate for a concrete template object using the provided options.
@@ -23,13 +69,11 @@ type EstimateFunc func(opts ...Option) (TemplateEstimate, error)
 const (
 	DefaultCELCostLimit              = limits.DefaultCELCostLimit
 	MaxCumulativeRenderBudget        = limits.MaxCumulativeRenderBudget
-	MaxForEachItemsPerLoop           = limits.MaxForEachItemsPerLoop
 	MaxForEachItemsPerRender         = limits.MaxForEachItemsPerRender
 	InterpolationBaseCharge   uint64 = 1
 )
 
 const (
-	schemaTypeArray        = "array"
 	rootParameters         = "parameters"
 	rootEnvironmentConfigs = "environmentConfigs"
 )
@@ -42,6 +86,38 @@ const (
 	VerdictOverBudget   Verdict = "OVER BUDGET"
 	VerdictUnknown      Verdict = "UNKNOWN"
 )
+
+// ViolationKind specifies the class of budget or bounds violation.
+type ViolationKind string
+
+const (
+	ViolationKindExprUnknown    ViolationKind = "EXPR_UNKNOWN"
+	ViolationKindExprOverBudget ViolationKind = "EXPR_OVER_BUDGET"
+	ViolationKindRenderCap      ViolationKind = "RENDER_CAP"
+	ViolationKindTotalBudget    ViolationKind = "TOTAL_BUDGET"
+)
+
+// MissingBound represents an OpenAPI schema limit missing from an author's spec,
+// recorded directly during DeclType cost estimation.
+type MissingBound struct {
+	FieldPath    string // e.g. "parameters.tags" or "parameters.items[]"
+	YAMLPath     string // e.g. "spec.parameters.openAPIV3Schema.properties.tags"
+	MissingLimit string // "maxItems", "maxLength", or "maxProperties"
+	AssumedValue uint64 // Fallback ceiling assumed by the cost estimator
+	Remediation  string // Actionable YAML remediation snippet
+}
+
+// Violation records a concrete cost, loop, or render budget violation detected during estimation.
+type Violation struct {
+	Key           string
+	Kind          ViolationKind
+	ResourceID    string
+	FieldPath     string
+	Expression    string
+	Actual        uint64
+	Limit         uint64
+	MissingBounds []MissingBound
+}
 
 // budgetVerdict classifies a cost against a ceiling.
 //
@@ -60,16 +136,18 @@ func budgetVerdict(costVal uint64, unknown bool, ceiling uint64, anyOverBudget b
 
 // ExpressionEstimate holds the static estimate for a single CEL expression.
 type ExpressionEstimate struct {
-	FieldPath  string
-	Expression string
-	Cost       uint64
-	Verdict    Verdict
+	FieldPath     string
+	Expression    string
+	Cost          uint64
+	Verdict       Verdict
+	MissingBounds []MissingBound
 }
 
 // ResourceEstimate contains the aggregated cost estimate for a single ResourceTemplate.
 type ResourceEstimate struct {
 	ID          string
 	TotalCost   uint64
+	HasLoop     bool
 	LoopBound   uint64
 	Verdict     Verdict
 	Expressions []ExpressionEstimate
@@ -81,4 +159,72 @@ type TemplateEstimate struct {
 	TotalForEachExpansions uint64
 	Verdict                Verdict
 	Resources              []ResourceEstimate
+	Violations             []Violation
+}
+
+// Regression captures a violation in the updated template that is newly introduced or worse than before.
+type Regression struct {
+	Current  Violation
+	Previous *Violation // nil if newly introduced
+}
+
+// Regressions compares this estimate against a previous baseline and returns any violations
+// that are newly introduced or regressed.
+func (e TemplateEstimate) Regressions(prev TemplateEstimate) []Regression {
+	if e.Verdict == VerdictWithinBudget {
+		return nil
+	}
+
+	prevByKey := make(map[string]Violation, len(prev.Violations))
+	for _, v := range prev.Violations {
+		prevByKey[v.Key] = v
+	}
+
+	var regs []Regression
+	for _, v := range e.Violations {
+		if reg := checkViolationRegression(v, prevByKey); reg != nil {
+			regs = append(regs, *reg)
+		}
+	}
+
+	if len(regs) == 0 && e.Verdict == VerdictUnknown && prev.Verdict != VerdictUnknown {
+		regs = append(regs, Regression{
+			Current: Violation{
+				Key:  "template:unknown",
+				Kind: ViolationKindExprUnknown,
+			},
+		})
+	}
+
+	return regs
+}
+
+func checkViolationRegression(v Violation, prevByKey map[string]Violation) *Regression {
+	prevV, ok := prevByKey[v.Key]
+	switch v.Kind {
+	case ViolationKindExprUnknown:
+		if !ok || prevV.Kind != ViolationKindExprUnknown {
+			return makeRegression(v, prevV, ok)
+		}
+	case ViolationKindExprOverBudget:
+		if ok && prevV.Kind == ViolationKindExprUnknown {
+			return nil
+		}
+		if !ok || (prevV.Kind == ViolationKindExprOverBudget && v.Actual > prevV.Actual) {
+			return makeRegression(v, prevV, ok)
+		}
+	case ViolationKindRenderCap, ViolationKindTotalBudget:
+		if !ok || v.Actual > prevV.Actual {
+			return makeRegression(v, prevV, ok)
+		}
+	}
+	return nil
+}
+
+func makeRegression(current, prev Violation, existed bool) *Regression {
+	if !existed {
+		return &Regression{Current: current, Previous: nil}
+	}
+	p := prev
+	return &Regression{Current: current, Previous: &p}
 }

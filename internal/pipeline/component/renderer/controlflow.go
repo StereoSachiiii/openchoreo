@@ -36,27 +36,6 @@ func ShouldInclude(ctx context.Context, engine *template.Engine, includeWhen str
 	return boolResult, nil
 }
 
-// EvalForEach evaluates a forEach CEL expression and returns contexts for each item.
-//
-// The forEach expression must evaluate to an array or map:
-//   - Arrays: each element becomes an item
-//   - Maps: converted to sorted slice of {key, value} entries for deterministic order
-//
-// For each item, a shallow clone of the context is created with the loop variable added.
-// Shallow cloning is safe because the template engine only reads from the context.
-//
-// If varName is empty, "item" is used as the default variable name.
-// Returns error if forEach evaluation fails or conversion fails.
-func EvalForEach(
-	ctx context.Context,
-	engine *template.Engine,
-	forEach string,
-	varName string,
-	celContext map[string]any,
-) ([]map[string]any, error) {
-	return engine.RenderForEach(ctx, forEach, varName, celContext)
-}
-
 // EvaluateValidationRules evaluates a list of CEL-based validation rules against the given context.
 // Every rule is evaluated and all failures are collected into a single joined error; the sole
 // exception is an aborted render — an exhausted cost budget or a cancelled context — which stops

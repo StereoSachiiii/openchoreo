@@ -7,7 +7,6 @@ import (
 	"context"
 	"fmt"
 
-	apiextschema "k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -71,17 +70,17 @@ func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (adm
 	}
 	clusterworkflowlog.Info("Validation for ClusterWorkflow upon creation", "name", cwf.GetName())
 
-	paramSchema, allErrs := validateClusterWorkflowWithSchema(cwf)
+	valSchemas, allErrs := validateClusterWorkflowWithSchema(cwf)
 
 	if len(allErrs) > 0 {
 		return nil, apierrors.NewInvalid(cwf.GroupVersionKind().GroupKind(), cwf.GetName(), allErrs)
 	}
 
-	schemas := cost.SchemaPair{Parameters: paramSchema}
-	return v.costChecker.CheckCreate(ctx, "Workflow", cwf.GetName(), schemas,
+	costWarnings, err := v.costChecker.CheckCreate(ctx, "ClusterWorkflow", cwf.GetName(),
 		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
-			return workflowvalidation.Estimate(toWorkflowSpec(cwf.Spec), schemas.Parameters, opts...)
+			return workflowvalidation.Estimate(toWorkflowSpec(cwf.Spec), valSchemas.Parameters, opts...)
 		})
+	return costWarnings, err
 }
 
 // ValidateUpdate implements webhook.CustomValidator so a webhook will be registered for the type ClusterWorkflow.
@@ -96,7 +95,7 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 	}
 	clusterworkflowlog.Info("Validation for ClusterWorkflow upon update", "name", newCwf.GetName())
 
-	paramSchema, allErrs := validateClusterWorkflowWithSchema(newCwf)
+	valSchemas, allErrs := validateClusterWorkflowWithSchema(newCwf)
 
 	if len(allErrs) > 0 {
 		return nil, apierrors.NewInvalid(newCwf.GroupVersionKind().GroupKind(), newCwf.GetName(), allErrs)
@@ -106,18 +105,19 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 		return nil, nil
 	}
 
-	oldParamSchema, _ := schemautil.ExtractSchemasBestEffort(oldCwf.Spec.Parameters, nil)
-	oldSchemas := cost.SchemaPair{Parameters: oldParamSchema}
-	newSchemas := cost.SchemaPair{Parameters: paramSchema}
-
-	return v.costChecker.CheckUpdate(ctx, "Workflow", newCwf.GetName(), newSchemas,
+	costWarnings, err := v.costChecker.CheckUpdate(ctx, "ClusterWorkflow", newCwf.GetName(),
 		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
-			return workflowvalidation.Estimate(toWorkflowSpec(oldCwf.Spec), oldSchemas.Parameters, opts...)
+			oldParamSchema, _, err := schemautil.ExtractSchemasStrict(oldCwf.Spec.Parameters, nil)
+			if err != nil {
+				return cost.TemplateEstimate{}, err
+			}
+			return workflowvalidation.Estimate(toWorkflowSpec(oldCwf.Spec), oldParamSchema, opts...)
 		},
 		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
-			return workflowvalidation.Estimate(toWorkflowSpec(newCwf.Spec), newSchemas.Parameters, opts...)
+			return workflowvalidation.Estimate(toWorkflowSpec(newCwf.Spec), valSchemas.Parameters, opts...)
 		},
 	)
+	return costWarnings, err
 }
 
 // ValidateDelete implements webhook.CustomValidator so a webhook will be registered for the type ClusterWorkflow.
@@ -146,7 +146,7 @@ func (d *Defaulter) Default(_ context.Context, obj runtime.Object) error {
 }
 
 // validateClusterWorkflowWithSchema performs validation and returns the parameters schema.
-func validateClusterWorkflowWithSchema(cwf *openchoreodevv1alpha1.ClusterWorkflow) (*apiextschema.Structural, field.ErrorList) {
+func validateClusterWorkflowWithSchema(cwf *openchoreodevv1alpha1.ClusterWorkflow) (schemautil.ValidatedSchemas, field.ErrorList) {
 	allErrs := field.ErrorList{}
 
 	// ClusterWorkflow scoping constraint: workflowPlaneRef.kind must be ClusterWorkflowPlane
@@ -160,10 +160,10 @@ func validateClusterWorkflowWithSchema(cwf *openchoreodevv1alpha1.ClusterWorkflo
 	}
 
 	// Reuse shared validation logic
-	paramSchema, sharedErrs := workflowwebhook.ValidateWorkflowSpecWithSchema(
+	valSchemas, sharedErrs := workflowwebhook.ValidateWorkflowSpecWithSchema(
 		cwf.Spec.RunTemplate, cwf.Spec.Resources, cwf.Spec.ExternalRefs, cwf.Spec.Parameters,
 	)
 	allErrs = append(allErrs, sharedErrs...)
 
-	return paramSchema, allErrs
+	return valSchemas, allErrs
 }

@@ -65,17 +65,6 @@ func BuildTraitCELEnvWithRoots(opts SchemaOptions) (*cel.Env, *apiservercel.Decl
 	return buildCELEnv(traitContextFields, opts)
 }
 
-// BuildEndpointCELEnv creates a schema-aware CEL environment for endpoint validation.
-//
-// Deprecated: Use endpoint.BuildEndpointCELEnv directly. Retained for backwards compatibility.
-func BuildEndpointCELEnv(opts SchemaOptions) (*cel.Env, *apiservercel.DeclTypeProvider, map[string]*apiservercel.DeclType, error) {
-	baseEnv, err := cel.NewEnv(template.BaseCELExtensions()...)
-	if err != nil {
-		return nil, nil, nil, fmt.Errorf("failed to create base CEL environment: %w", err)
-	}
-	return buildCELEnvOn(baseEnv, endpointContextFields, opts)
-}
-
 // buildComponentValidator creates a schema-aware CEL validator for component validation.
 func buildComponentValidator(opts SchemaOptions) (*CELValidator, error) {
 	return buildValidatorFromFields(componentContextFields, opts)
@@ -86,9 +75,19 @@ func buildTraitValidator(opts SchemaOptions) (*CELValidator, error) {
 	return buildValidatorFromFields(traitContextFields, opts)
 }
 
+// BuildEndpointCELEnvWithRoots creates a schema-aware CEL environment for EndpointType validation
+// and returns the root DeclType map for static cost estimation.
+func BuildEndpointCELEnvWithRoots(opts SchemaOptions) (*cel.Env, *apiservercel.DeclTypeProvider, map[string]*apiservercel.DeclType, error) {
+	baseEnv, err := cel.NewEnv(template.BaseCELExtensions()...)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("failed to create base CEL environment: %w", err)
+	}
+	return buildCELEnvOn(baseEnv, endpointContextFields, opts)
+}
+
 // buildEndpointValidator creates a schema-aware CEL validator for EndpointType validation.
 func buildEndpointValidator(opts SchemaOptions) (*CELValidator, error) {
-	env, provider, roots, err := BuildEndpointCELEnv(opts)
+	env, provider, roots, err := BuildEndpointCELEnvWithRoots(opts)
 	if err != nil {
 		return nil, err
 	}

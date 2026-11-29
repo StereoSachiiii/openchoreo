@@ -114,7 +114,7 @@ func (p *Pipeline) Render(ctx context.Context, input *RenderInput) (*RenderOutpu
 	ctx, cancel := template.WithRenderTimeout(ctx, p.renderTimeout)
 	defer cancel()
 
-	ctx = renderer.WithForEachBudget(ctx)
+	ctx = template.WithForEachBudget(ctx)
 
 	// Validate input
 	if err := p.validateInput(input); err != nil {

@@ -11,9 +11,11 @@ import (
 	apiextschema "k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
 	apiservercel "k8s.io/apiserver/pkg/cel"
 
+	"github.com/openchoreo/openchoreo/api/v1alpha1"
 	"github.com/openchoreo/openchoreo/internal/limits"
 	resourcepipeline "github.com/openchoreo/openchoreo/internal/pipeline/resource"
 	"github.com/openchoreo/openchoreo/internal/template"
+	"github.com/openchoreo/openchoreo/internal/validation/cost"
 	"github.com/openchoreo/openchoreo/internal/validation/decltype"
 	"github.com/openchoreo/openchoreo/internal/validation/schemautil"
 )
@@ -82,22 +84,12 @@ func BuildResourceCELEnvWithRoots(opts SchemaOptions) (*cel.Env, *apiservercel.D
 	})
 }
 
-func buildResourceCELEnv(opts SchemaOptions) (*cel.Env, error) {
-	return BuildResourceCELEnv(opts)
-}
-
 // ExtendEnvWithApplied returns a new env with applied in scope as
-// map<string, AppliedEntry>.
-func ExtendEnvWithApplied(env *cel.Env) (*cel.Env, error) {
-	return extendEnvWithApplied(env)
-}
-
-// extendEnvWithApplied returns a new env with applied in scope as
 // map<string, AppliedEntry>. AppliedEntry has a single Dyn-typed status field;
 // the schema beneath status is not type-checked because operators populate it
 // freely. Verifying that an applied.<id> reference matches a declared
 // resources[].id is a separate AST-walk concern handled by the caller.
-func extendEnvWithApplied(env *cel.Env) (*cel.Env, error) {
+func ExtendEnvWithApplied(env *cel.Env) (*cel.Env, error) {
 	appliedEntryType := apiservercel.NewObjectType("AppliedEntry", map[string]*apiservercel.DeclField{
 		"status": apiservercel.NewDeclField("status", apiservercel.DynType, true, nil, nil),
 	})
@@ -128,4 +120,49 @@ func extendEnvWithApplied(env *cel.Env) (*cel.Env, error) {
 // templates.
 func createBaseEnv() (*cel.Env, error) {
 	return cel.NewEnv(template.BaseCELExtensions()...)
+}
+
+// Estimate calculates the worst-case CEL cost of a ResourceTypeSpec.
+func Estimate(
+	spec v1alpha1.ResourceTypeSpec,
+	paramSchema, envConfigSchema *apiextschema.Structural,
+	opts ...cost.Option,
+) (cost.TemplateEstimate, error) {
+	baseEnv, _, roots, err := BuildResourceCELEnvWithRoots(SchemaOptions{
+		ParametersSchema:         paramSchema,
+		EnvironmentConfigsSchema: envConfigSchema,
+	})
+	if err != nil {
+		return cost.TemplateEstimate{}, fmt.Errorf("build base CEL env: %w", err)
+	}
+
+	appliedEnv, err := ExtendEnvWithApplied(baseEnv)
+	if err != nil {
+		return cost.TemplateEstimate{}, fmt.Errorf("extend CEL env with applied: %w", err)
+	}
+
+	est := cost.NewSpecEstimator(roots, opts...)
+	r := est.Resource("resource")
+
+	for i, res := range spec.Resources {
+		resPath := cost.ItemPath("resources", i, res.ID)
+		r.AddExpr(baseEnv, resPath+".includeWhen", res.IncludeWhen)
+		r.AddExpr(appliedEnv, resPath+".readyWhen", res.ReadyWhen)
+		r.AddTemplate(baseEnv, resPath+".template", res.Template)
+	}
+
+	for i, out := range spec.Outputs {
+		outPath := cost.ItemPath("outputs", i, out.Name)
+		r.AddTemplatedString(appliedEnv, outPath+".value", out.Value)
+		if ref := out.SecretKeyRef; ref != nil {
+			r.AddTemplatedString(appliedEnv, outPath+".secretKeyRef.name", ref.Name)
+			r.AddTemplatedString(appliedEnv, outPath+".secretKeyRef.key", ref.Key)
+		}
+		if ref := out.ConfigMapKeyRef; ref != nil {
+			r.AddTemplatedString(appliedEnv, outPath+".configMapKeyRef.name", ref.Name)
+			r.AddTemplatedString(appliedEnv, outPath+".configMapKeyRef.key", ref.Key)
+		}
+	}
+
+	return est.Result(), nil
 }

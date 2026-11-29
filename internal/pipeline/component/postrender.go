@@ -113,7 +113,7 @@ func evaluateOnePostRender(
 		return evaluatePostRenderSelection(ctx, engine, resources, p.label, nil, p.context, v, collected)
 	}
 
-	itemContexts, err := renderer.EvalForEach(ctx, engine, v.ForEach, v.Var, p.context)
+	itemContexts, err := engine.RenderForEach(ctx, v.ForEach, v.Var, p.context)
 	if err != nil {
 		return collected.add(fmt.Errorf("%q post-render validation: invalid forEach result: %w", p.label, err))
 	}

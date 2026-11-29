@@ -61,31 +61,35 @@ func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (adm
 	allErrs := field.ErrorList{}
 
 	// Extract and validate schemas, getting structural schemas for CEL validation
-	parametersSchema, envConfigsSchema, schemaErrs := schemautil.ExtractAndValidateSchemas(
+	valSchemas := schemautil.ExtractAndValidateSchemas(
 		ct.Spec.Parameters, ct.Spec.EnvironmentConfigs, field.NewPath("spec"),
 	)
-	allErrs = append(allErrs, schemaErrs...)
+	allErrs = append(allErrs, valSchemas.Errors...)
 
 	allErrs = append(allErrs, component.ValidateTraitCreateTemplates(
 		ct.Spec.Creates, field.NewPath("spec", "creates"))...)
 
 	allErrs = append(allErrs, component.ValidateClusterTraitCreatesAndPatchesWithSchema(
-		ct, parametersSchema, envConfigsSchema,
+		ct, valSchemas.Parameters, valSchemas.EnvironmentConfigs,
 	)...)
 
 	if len(allErrs) > 0 {
 		return nil, apierrors.NewInvalid(ct.GroupVersionKind().GroupKind(), ct.GetName(), allErrs)
 	}
 
-	schemas := cost.SchemaPair{Parameters: parametersSchema, EnvironmentConfigs: envConfigsSchema}
-	return v.costChecker.CheckCreate(ctx, "Trait", ct.GetName(), schemas,
+	costWarnings, err := v.costChecker.CheckCreate(ctx, "ClusterTrait", ct.GetName(),
 		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
-			return component.EstimateTrait(ct.Spec.ToTraitSpec(), schemas.Parameters, schemas.EnvironmentConfigs, opts...)
+			return component.EstimateTrait(ct.Spec.ToTraitSpec(), valSchemas.Parameters, valSchemas.EnvironmentConfigs, opts...)
 		})
+	return costWarnings, err
 }
 
 // ValidateUpdate implements webhook.CustomValidator so a webhook will be registered for the type ClusterTrait.
 func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.Object) (admission.Warnings, error) {
+	oldCT, ok := oldObj.(*openchoreodevv1alpha1.ClusterTrait)
+	if !ok {
+		return nil, fmt.Errorf("expected a ClusterTrait object for the oldObj but got %T", oldObj)
+	}
 	newClusterTrait, ok := newObj.(*openchoreodevv1alpha1.ClusterTrait)
 	if !ok {
 		return nil, fmt.Errorf("expected a ClusterTrait object for the newObj but got %T", newObj)
@@ -95,45 +99,41 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 	allErrs := field.ErrorList{}
 
 	// Extract and validate schemas, getting structural schemas for CEL validation
-	parametersSchema, envConfigsSchema, schemaErrs := schemautil.ExtractAndValidateSchemas(
+	valSchemas := schemautil.ExtractAndValidateSchemas(
 		newClusterTrait.Spec.Parameters, newClusterTrait.Spec.EnvironmentConfigs, field.NewPath("spec"),
 	)
-	allErrs = append(allErrs, schemaErrs...)
+	allErrs = append(allErrs, valSchemas.Errors...)
 
 	allErrs = append(allErrs, component.ValidateTraitCreateTemplates(
 		newClusterTrait.Spec.Creates, field.NewPath("spec", "creates"))...)
 
 	allErrs = append(allErrs, component.ValidateClusterTraitCreatesAndPatchesWithSchema(
-		newClusterTrait, parametersSchema, envConfigsSchema,
+		newClusterTrait, valSchemas.Parameters, valSchemas.EnvironmentConfigs,
 	)...)
 
 	if len(allErrs) > 0 {
 		return nil, apierrors.NewInvalid(newClusterTrait.GroupVersionKind().GroupKind(), newClusterTrait.GetName(), allErrs)
 	}
 
-	var oldSchemas cost.SchemaPair
-	oldCT, hasOld := oldObj.(*openchoreodevv1alpha1.ClusterTrait)
-	if hasOld {
-		if equality.Semantic.DeepEqual(oldCT.Spec, newClusterTrait.Spec) && cost.MetadataChanged(oldCT, newClusterTrait) {
-			return nil, nil
-		}
-		oldSchemas.Parameters, oldSchemas.EnvironmentConfigs = schemautil.ExtractSchemasBestEffort(
-			oldCT.Spec.Parameters, oldCT.Spec.EnvironmentConfigs,
-		)
+	if equality.Semantic.DeepEqual(oldCT.Spec, newClusterTrait.Spec) && cost.MetadataChanged(oldCT, newClusterTrait) {
+		return nil, nil
 	}
-	newSchemas := cost.SchemaPair{Parameters: parametersSchema, EnvironmentConfigs: envConfigsSchema}
 
-	return v.costChecker.CheckUpdate(ctx, "Trait", newClusterTrait.GetName(), newSchemas,
+	costWarnings, err := v.costChecker.CheckUpdate(ctx, "ClusterTrait", newClusterTrait.GetName(),
 		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
-			if !hasOld {
-				return cost.TemplateEstimate{}, fmt.Errorf("expected a ClusterTrait object for the oldObj but got %T", oldObj)
+			oldParamSchema, oldEnvSchema, err := schemautil.ExtractSchemasStrict(
+				oldCT.Spec.Parameters, oldCT.Spec.EnvironmentConfigs,
+			)
+			if err != nil {
+				return cost.TemplateEstimate{}, err
 			}
-			return component.EstimateTrait(oldCT.Spec.ToTraitSpec(), oldSchemas.Parameters, oldSchemas.EnvironmentConfigs, opts...)
+			return component.EstimateTrait(oldCT.Spec.ToTraitSpec(), oldParamSchema, oldEnvSchema, opts...)
 		},
 		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
-			return component.EstimateTrait(newClusterTrait.Spec.ToTraitSpec(), newSchemas.Parameters, newSchemas.EnvironmentConfigs, opts...)
+			return component.EstimateTrait(newClusterTrait.Spec.ToTraitSpec(), valSchemas.Parameters, valSchemas.EnvironmentConfigs, opts...)
 		},
 	)
+	return costWarnings, err
 }
 
 // ValidateDelete implements webhook.CustomValidator so a webhook will be registered for the type ClusterTrait.

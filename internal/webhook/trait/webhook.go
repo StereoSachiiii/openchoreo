@@ -61,31 +61,35 @@ func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (adm
 	allErrs := field.ErrorList{}
 
 	// Extract and validate schemas, getting structural schemas for CEL validation
-	parametersSchema, envConfigsSchema, schemaErrs := schemautil.ExtractAndValidateSchemas(
+	valSchemas := schemautil.ExtractAndValidateSchemas(
 		trait.Spec.Parameters, trait.Spec.EnvironmentConfigs, field.NewPath("spec"),
 	)
-	allErrs = append(allErrs, schemaErrs...)
+	allErrs = append(allErrs, valSchemas.Errors...)
 
 	allErrs = append(allErrs, component.ValidateTraitCreateTemplates(
 		trait.Spec.Creates, field.NewPath("spec", "creates"))...)
 
 	allErrs = append(allErrs, component.ValidateTraitCreatesAndPatchesWithSchema(
-		trait, parametersSchema, envConfigsSchema,
+		trait, valSchemas.Parameters, valSchemas.EnvironmentConfigs,
 	)...)
 
 	if len(allErrs) > 0 {
 		return nil, apierrors.NewInvalid(trait.GroupVersionKind().GroupKind(), trait.GetName(), allErrs)
 	}
 
-	schemas := cost.SchemaPair{Parameters: parametersSchema, EnvironmentConfigs: envConfigsSchema}
-	return v.costChecker.CheckCreate(ctx, "Trait", trait.GetName(), schemas,
+	costWarnings, err := v.costChecker.CheckCreate(ctx, "Trait", trait.GetName(),
 		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
-			return component.EstimateTrait(trait.Spec, schemas.Parameters, schemas.EnvironmentConfigs, opts...)
+			return component.EstimateTrait(trait.Spec, valSchemas.Parameters, valSchemas.EnvironmentConfigs, opts...)
 		})
+	return costWarnings, err
 }
 
 // ValidateUpdate implements webhook.CustomValidator so a webhook will be registered for the type Trait.
 func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.Object) (admission.Warnings, error) {
+	oldTrait, ok := oldObj.(*openchoreodevv1alpha1.Trait)
+	if !ok {
+		return nil, fmt.Errorf("expected a Trait object for the oldObj but got %T", oldObj)
+	}
 	newTrait, ok := newObj.(*openchoreodevv1alpha1.Trait)
 	if !ok {
 		return nil, fmt.Errorf("expected a Trait object for the newObj but got %T", newObj)
@@ -95,45 +99,41 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 	allErrs := field.ErrorList{}
 
 	// Extract and validate schemas, getting structural schemas for CEL validation
-	parametersSchema, envConfigsSchema, schemaErrs := schemautil.ExtractAndValidateSchemas(
+	valSchemas := schemautil.ExtractAndValidateSchemas(
 		newTrait.Spec.Parameters, newTrait.Spec.EnvironmentConfigs, field.NewPath("spec"),
 	)
-	allErrs = append(allErrs, schemaErrs...)
+	allErrs = append(allErrs, valSchemas.Errors...)
 
 	allErrs = append(allErrs, component.ValidateTraitCreateTemplates(
 		newTrait.Spec.Creates, field.NewPath("spec", "creates"))...)
 
 	allErrs = append(allErrs, component.ValidateTraitCreatesAndPatchesWithSchema(
-		newTrait, parametersSchema, envConfigsSchema,
+		newTrait, valSchemas.Parameters, valSchemas.EnvironmentConfigs,
 	)...)
 
 	if len(allErrs) > 0 {
 		return nil, apierrors.NewInvalid(newTrait.GroupVersionKind().GroupKind(), newTrait.GetName(), allErrs)
 	}
 
-	var oldSchemas cost.SchemaPair
-	oldTrait, hasOld := oldObj.(*openchoreodevv1alpha1.Trait)
-	if hasOld {
-		if equality.Semantic.DeepEqual(oldTrait.Spec, newTrait.Spec) && cost.MetadataChanged(oldTrait, newTrait) {
-			return nil, nil
-		}
-		oldSchemas.Parameters, oldSchemas.EnvironmentConfigs = schemautil.ExtractSchemasBestEffort(
-			oldTrait.Spec.Parameters, oldTrait.Spec.EnvironmentConfigs,
-		)
+	if equality.Semantic.DeepEqual(oldTrait.Spec, newTrait.Spec) && cost.MetadataChanged(oldTrait, newTrait) {
+		return nil, nil
 	}
-	newSchemas := cost.SchemaPair{Parameters: parametersSchema, EnvironmentConfigs: envConfigsSchema}
 
-	return v.costChecker.CheckUpdate(ctx, "Trait", newTrait.GetName(), newSchemas,
+	costWarnings, err := v.costChecker.CheckUpdate(ctx, "Trait", newTrait.GetName(),
 		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
-			if !hasOld {
-				return cost.TemplateEstimate{}, fmt.Errorf("expected a Trait object for the oldObj but got %T", oldObj)
+			oldParamSchema, oldEnvSchema, err := schemautil.ExtractSchemasStrict(
+				oldTrait.Spec.Parameters, oldTrait.Spec.EnvironmentConfigs,
+			)
+			if err != nil {
+				return cost.TemplateEstimate{}, err
 			}
-			return component.EstimateTrait(oldTrait.Spec, oldSchemas.Parameters, oldSchemas.EnvironmentConfigs, opts...)
+			return component.EstimateTrait(oldTrait.Spec, oldParamSchema, oldEnvSchema, opts...)
 		},
 		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
-			return component.EstimateTrait(newTrait.Spec, newSchemas.Parameters, newSchemas.EnvironmentConfigs, opts...)
+			return component.EstimateTrait(newTrait.Spec, valSchemas.Parameters, valSchemas.EnvironmentConfigs, opts...)
 		},
 	)
+	return costWarnings, err
 }
 
 // ValidateDelete implements webhook.CustomValidator so a webhook will be registered for the type Trait.

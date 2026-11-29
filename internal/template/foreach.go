@@ -13,14 +13,8 @@ import (
 	"github.com/openchoreo/openchoreo/internal/limits"
 )
 
-// maxForEachItems bounds how many items a single forEach may expand to. Each item
-// drives a full render, so an unbounded tenant-supplied collection amplifies work far
-// beyond what the per-expression CEL cost limit can see.
-const maxForEachItems = int(limits.MaxForEachItemsPerLoop)
-
 // maxForEachItemsPerRender bounds the sum of every forEach expansion in one pipeline
-// render. The per-loop cap prevents one large fan-out; this cap prevents many legal
-// loops with cheap or static bodies from recreating the same workload in total.
+// render.
 const maxForEachItemsPerRender = int(limits.MaxForEachItemsPerRender)
 
 type forEachBudget struct {
@@ -42,13 +36,16 @@ func WithForEachBudget(ctx context.Context) context.Context {
 	return context.WithValue(ctx, forEachBudgetKey{}, &forEachBudget{})
 }
 
-// CheckForEachLimit rejects a forEach result whose item count exceeds maxForEachItems.
+// CheckForEachLimit rejects a forEach result whose item count exceeds the cumulative render cap.
 // Callers must invoke it before copying the result or fanning out sub-renders over it, so
 // an oversized collection costs no more than the length check.
 func CheckForEachLimit(ctx context.Context, n int) error {
-	if n > maxForEachItems {
+	if n < 0 {
+		return fmt.Errorf("%w: forEach item count cannot be negative (%d)", ErrExpansionLimitExceeded, n)
+	}
+	if n > maxForEachItemsPerRender {
 		return fmt.Errorf("%w: forEach expanded to %d items, exceeding the limit of %d",
-			ErrExpansionLimitExceeded, n, maxForEachItems)
+			ErrExpansionLimitExceeded, n, maxForEachItemsPerRender)
 	}
 	if ctx == nil {
 		return nil
@@ -79,8 +76,8 @@ func CheckForEachLimit(ctx context.Context, n int) error {
 //
 // For maps, the keys are sorted alphabetically to ensure deterministic iteration order.
 //
-// Results with more than maxForEachItems entries are rejected, and contexts created by
-// WithForEachBudget also enforce the cumulative per-render cap.
+// Results with more than maxForEachItemsPerRender entries are rejected, and contexts created by
+// WithForEachBudget also enforce the cumulative per-render cap across all loops.
 func ToIterableItems(ctx context.Context, result any) ([]any, error) {
 	// Step 1: count the items. Unsupported shapes are rejected here.
 	n, err := forEachLen(result)
@@ -88,7 +85,7 @@ func ToIterableItems(ctx context.Context, result any) ([]any, error) {
 		return nil, err
 	}
 
-	// Step 2: enforce the per-loop and cumulative caps BEFORE allocating anything,
+	// Step 2: enforce the cumulative render cap BEFORE allocating anything,
 	// so an oversized collection costs no more than the length check.
 	if err := CheckForEachLimit(ctx, n); err != nil {
 		return nil, err
@@ -145,8 +142,8 @@ func mapToSortedEntries(v map[string]any) []any {
 	return items
 }
 
-// RenderForEach evaluates a forEach CEL expression, bounds its size against both the
-// per-loop limit and the cumulative render budget, and produces iteration contexts.
+// RenderForEach evaluates a forEach CEL expression, bounds its size against the
+// cumulative render budget, and produces iteration contexts.
 // varName defaults to "item" if empty.
 func (e *Engine) RenderForEach(
 	ctx context.Context,

@@ -1,0 +1,370 @@
+// Copyright 2026 The OpenChoreo Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package cost
+
+import (
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/google/cel-go/cel"
+	"github.com/google/cel-go/checker"
+	"github.com/google/cel-go/common/types"
+	"github.com/google/cel-go/common/types/ref"
+	"github.com/google/cel-go/ext"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	apiservercel "k8s.io/apiserver/pkg/cel"
+
+	"github.com/openchoreo/openchoreo/internal/limits"
+	pipecontext "github.com/openchoreo/openchoreo/internal/pipeline/component/context"
+	"github.com/openchoreo/openchoreo/internal/template"
+	"github.com/openchoreo/openchoreo/internal/validation/decltype"
+)
+
+func TestCustomFunctions_CostEstimates(t *testing.T) {
+	roots := map[string]*apiservercel.DeclType{
+		"metadata": apiservercel.NewObjectType("Metadata", map[string]*apiservercel.DeclField{
+			"name": apiservercel.NewDeclField("name", apiservercel.StringType, true, nil, nil),
+		}),
+	}
+	coster := newDeclTypeCostEstimator(roots)
+
+	provider := apiservercel.NewDeclTypeProvider(roots["metadata"])
+	baseEnv, err := cel.NewEnv(template.BaseCELExtensions()...)
+	require.NoError(t, err)
+
+	provOpts, err := provider.EnvOptions(baseEnv.CELTypeProvider())
+	require.NoError(t, err)
+
+	env, err := baseEnv.Extend(
+		append(provOpts, cel.Variable("metadata", roots["metadata"].CelType()))...,
+	)
+	require.NoError(t, err)
+
+	t.Run("oc_hash formula matches 1 + ceil(0.1 * bytes)", func(t *testing.T) {
+		ast, issues := env.Compile("oc_hash(metadata.name)")
+		require.Nil(t, issues)
+
+		estimate, err := checker.Cost(ast.NativeRep(), coster)
+		require.NoError(t, err)
+
+		// metadata.name is bound to 253 chars/bytes.
+		// AST node breakdown: metadata (1) + .name select (1) + oc_hash base (1) + ceil(253 * 0.1 = 26) = 29.
+		assert.Equal(t, uint64(29), estimate.Max)
+	})
+
+	t.Run("oc_dns_label bounds result to 63", func(t *testing.T) {
+		ast, issues := env.Compile("oc_dns_label(metadata.name)")
+		require.Nil(t, issues)
+
+		estimate, err := checker.Cost(ast.NativeRep(), coster)
+		require.NoError(t, err)
+		assert.True(t, estimate.Max > 0)
+	})
+
+	t.Run("oc_generate_name_limit bounds result to max name length", func(t *testing.T) {
+		ast, issues := env.Compile("oc_generate_name_limit(52, metadata.name)")
+		require.Nil(t, issues)
+
+		estimate, err := checker.Cost(ast.NativeRep(), coster)
+		require.NoError(t, err)
+		assert.True(t, estimate.Max > 0)
+	})
+
+	t.Run("join charges traversal over string slice", func(t *testing.T) {
+		ast, issues := env.Compile("['a', 'b', 'c'].join('-')")
+		require.Nil(t, issues)
+
+		estimate, err := checker.Cost(ast.NativeRep(), coster)
+		require.NoError(t, err)
+		assert.True(t, estimate.Max > 0)
+	})
+
+	t.Run("oc_omit has constant cost 1", func(t *testing.T) {
+		ast, issues := env.Compile("oc_omit()")
+		require.Nil(t, issues)
+
+		estimate, err := checker.Cost(ast.NativeRep(), coster)
+		require.NoError(t, err)
+		assert.Equal(t, uint64(1), estimate.Max)
+	})
+}
+
+// TestCustomFunctions_StaticAndRuntimeParity fails CI if any new oc_* function is registered
+// in template.BaseCELExtensions without both static (call_cost.go) and runtime (custom_functions.go)
+// cost pricing.
+func TestCustomFunctions_StaticAndRuntimeParity(t *testing.T) {
+	env, err := cel.NewEnv(template.BaseCELExtensions()...)
+	require.NoError(t, err)
+
+	staticEstimator := newDeclTypeCostEstimator(nil)
+	runtimeEstimator := template.CustomFunctionCostEstimator()
+
+	// Functions that take no tenant-sized arguments and intentionally fall through to cel-go's O(1) runtime default.
+	zeroArgO1RuntimeFunctions := map[string]bool{
+		"oc_omit": true,
+	}
+
+	sampleMap := types.DefaultTypeAdapter.NativeToValue(map[string]any{"k": "v"})
+	sampleRuntimeArgs := map[string][]ref.Val{
+		"oc_hash":                {types.String("sample-input")},
+		"oc_generate_name":       {types.String("sample-input")},
+		"oc_dns_label":           {types.String("sample-input")},
+		"oc_generate_name_limit": {types.Int(63), types.String("sample-input")},
+		"oc_merge":               {sampleMap, sampleMap},
+	}
+
+	var ocFunctions []string
+	for name := range env.Functions() {
+		if strings.HasPrefix(name, "oc_") {
+			ocFunctions = append(ocFunctions, name)
+		}
+	}
+	require.NotEmpty(t, ocFunctions, "expected at least one oc_* function in BaseCELExtensions")
+
+	staticArgs := []checker.AstNode{
+		newTypedAstNode(types.StringType),
+		newTypedAstNode(types.StringType),
+	}
+
+	for _, fn := range ocFunctions {
+		t.Run(fn, func(t *testing.T) {
+			staticEst := staticEstimator.EstimateCallCost(fn, "", nil, staticArgs)
+			assert.NotNilf(t, staticEst,
+				"unpriced custom CEL function %q in static estimator: add a case in internal/validation/cost/call_cost.go", fn)
+
+			if zeroArgO1RuntimeFunctions[fn] {
+				return
+			}
+
+			args := sampleRuntimeArgs[fn]
+			if len(args) == 0 {
+				args = []ref.Val{types.String("sample-input"), types.String("sample-input")}
+			}
+			runtimeEst := runtimeEstimator.CallCost(fn, "", args, nil)
+			assert.NotNilf(t, runtimeEst,
+				"unpriced custom CEL function %q in runtime estimator: add a case in internal/template/custom_functions.go (customFunctionCostEstimator.CallCost)", fn)
+		})
+	}
+}
+
+func TestPlatformStringTypeMaxElements(t *testing.T) {
+	metaDecl := decltype.FromGoType(reflect.TypeFor[pipecontext.MetadataContext]())
+	require.NotNil(t, metaDecl, "failed to reflect MetadataContext")
+
+	nameField, ok := metaDecl.Fields["name"]
+	require.True(t, ok, "name field not found on MetadataContext DeclType")
+	assert.Equal(t, int64(limits.MaxKubernetesNameLength), nameField.Type.MaxElements)
+
+	provider := apiservercel.NewDeclTypeProvider(metaDecl)
+	baseEnv, err := cel.NewEnv()
+	require.NoError(t, err)
+
+	provOpts, err := provider.EnvOptions(baseEnv.CELTypeProvider())
+	require.NoError(t, err)
+
+	env, err := baseEnv.Extend(
+		append(provOpts, cel.Variable("metadata", metaDecl.CelType()))...,
+	)
+	require.NoError(t, err)
+
+	ast, issues := env.Compile("metadata.name")
+	require.Nil(t, issues)
+
+	coster := newDeclTypeCostEstimator(map[string]*apiservercel.DeclType{"metadata": metaDecl})
+	costEst, err := checker.Cost(ast.NativeRep(), coster)
+	require.NoError(t, err)
+
+	t.Logf("metadata.name estimated cost: Min=%d, Max=%d", costEst.Min, costEst.Max)
+}
+
+func TestUnpathedCollectionSizeEstimation(t *testing.T) {
+	coster := newDeclTypeCostEstimator(nil)
+
+	// 1. List of strings without path (e.g. from split or comprehension)
+	listNode := newTypedAstNode(types.NewListType(types.StringType))
+	sizeEst := coster.EstimateSize(listNode)
+	require.NotNil(t, sizeEst)
+	assert.True(t, sizeEst.Max > 0 && sizeEst.Max <= uint64(limits.DefaultSchemaMaxItems))
+
+	// 2. Map of string->string without path
+	mapNode := newTypedAstNode(types.NewMapType(types.StringType, types.StringType))
+	mapEst := coster.EstimateSize(mapNode)
+	require.NotNil(t, mapEst)
+	assert.True(t, mapEst.Max > 0 && mapEst.Max <= uint64(limits.DefaultSchemaMaxProperties))
+
+	// 3. EndpointResource list bound check
+	epResType := types.NewObjectType("schemaextract.EndpointResource")
+	epListNode := newTypedAstNode(types.NewListType(epResType))
+	epEst := coster.EstimateSize(epListNode)
+	require.NotNil(t, epEst)
+	assert.Equal(t, uint64(intermediateListFallbackMaxItems), epEst.Max)
+}
+
+func TestSplitCostEstimation(t *testing.T) {
+	metaDecl := decltype.FromGoType(reflect.TypeFor[pipecontext.MetadataContext]())
+	provider := apiservercel.NewDeclTypeProvider(metaDecl)
+	baseEnv, err := cel.NewEnv(ext.Strings())
+	require.NoError(t, err)
+
+	provOpts, err := provider.EnvOptions(baseEnv.CELTypeProvider())
+	require.NoError(t, err)
+
+	env, err := baseEnv.Extend(
+		append(provOpts, cel.Variable("metadata", metaDecl.CelType()))...,
+	)
+	require.NoError(t, err)
+
+	ast, issues := env.Compile("metadata.name.split('/').map(s, s).size()")
+	require.Nil(t, issues)
+
+	coster := newDeclTypeCostEstimator(map[string]*apiservercel.DeclType{"metadata": metaDecl})
+	costEst, err := checker.Cost(ast.NativeRep(), coster)
+	require.NoError(t, err)
+
+	t.Logf("split.map.size estimated cost: Min=%d, Max=%d", costEst.Min, costEst.Max)
+}
+
+func TestSchemaVsPlatformStringFallback(t *testing.T) {
+	unboundedStrObj := apiservercel.NewObjectType("Root", map[string]*apiservercel.DeclField{
+		"str": {Type: apiservercel.StringType},
+	})
+	coster := newDeclTypeCostEstimator(map[string]*apiservercel.DeclType{
+		"parameters":         unboundedStrObj,
+		"environmentConfigs": unboundedStrObj,
+		"customPlatformRoot": unboundedStrObj,
+	})
+
+	paramEst := coster.EstimateSize(newPathAstNode("parameters", "str"))
+	require.NotNil(t, paramEst)
+	assert.Equal(t, uint64(DefaultMaxLength), paramEst.Max)
+
+	envCfgEst := coster.EstimateSize(newPathAstNode("environmentConfigs", "str"))
+	require.NotNil(t, envCfgEst)
+	assert.Equal(t, uint64(DefaultMaxLength), envCfgEst.Max)
+
+	platEst := coster.EstimateSize(newPathAstNode("customPlatformRoot", "str"))
+	require.NotNil(t, platEst)
+	assert.Equal(t, uint64(assumedStringLength), platEst.Max)
+}
+
+func TestPlatformCollections_BoundsAndDiagnostics(t *testing.T) {
+	// Verify that formatUnknownHint distinguishes platform vs schema roots
+	assert.Contains(t, formatUnknownHint("parameters.items"), "openAPIV3Schema")
+	assert.Contains(t, formatUnknownHint("environmentConfigs.items"), "openAPIV3Schema")
+	assert.Contains(t, formatUnknownHint("metadata.labels"), "platform field has no static size bound")
+	assert.Contains(t, formatUnknownHint("workload.containers"), "platform field has no static size bound")
+
+	metaDecl := decltype.FromGoType(reflect.TypeFor[pipecontext.MetadataContext]())
+	workloadDecl := decltype.FromGoType(reflect.TypeFor[pipecontext.WorkloadData]())
+
+	configDecl := decltype.FromGoType(reflect.TypeFor[pipecontext.ContainerConfigurations]())
+	depsDecl := decltype.FromGoType(reflect.TypeFor[pipecontext.ConnectionsContextData]())
+
+	coster := newDeclTypeCostEstimator(map[string]*apiservercel.DeclType{
+		"metadata":       metaDecl,
+		"workload":       workloadDecl,
+		"configurations": configDecl,
+		"dependencies":   depsDecl,
+	})
+
+	// Metadata labels map has MaxElements = 0 (unbounded in static reflection)
+	// so EstimateSize returns nil (UNKNOWN cost bound in CEL static checking).
+	labelsEst := coster.EstimateSize(newPathAstNode("metadata", "labels"))
+	assert.Nil(t, labelsEst, "unbounded platform map must return nil size estimate (UNKNOWN)")
+
+	// Platform collections have static bounds derived from CRD bounds
+	bounds := []struct {
+		root  string
+		path  []string
+	}{
+		{"workload", []string{"container", "command"}},
+		{"workload", []string{"container", "args"}},
+		{"workload", []string{"endpoints"}},
+		{"configurations", []string{"configs", "envs"}},
+		{"configurations", []string{"configs", "files"}},
+		{"dependencies", []string{"items"}},
+		{"dependencies", []string{"resources"}},
+		{"dependencies", []string{"envVars"}},
+	}
+
+	for _, tc := range bounds {
+		parts := append([]string{tc.root}, tc.path...)
+		est := coster.EstimateSize(newPathAstNode(parts...))
+		require.NotNil(t, est, "failed to estimate %s", strings.Join(parts, "."))
+		assert.Greater(t, est.Max, uint64(0), "expected bound for %s", strings.Join(parts, "."))
+	}
+}
+
+// TestSoundnessAgainstDeclaredBounds verifies that declared bounds on collections
+// are honored by declTypeCostEstimator without any clamping.
+func TestSoundnessAgainstDeclaredBounds(t *testing.T) {
+	itemType := apiservercel.NewObjectType("Item", map[string]*apiservercel.DeclField{
+		"port": {Type: apiservercel.IntType},
+	})
+	listType := apiservercel.NewListType(itemType, 5000)
+	rootType := apiservercel.NewObjectType("Params", map[string]*apiservercel.DeclField{
+		"rules": {Type: listType},
+	})
+
+	coster := newDeclTypeCostEstimator(map[string]*apiservercel.DeclType{"parameters": rootType})
+	size := coster.EstimateSize(newPathAstNode("parameters", "rules"))
+	require.NotNil(t, size)
+	assert.Equal(t, uint64(5000), size.Max, "declared 5000 on complex list must be honored without clamp")
+}
+
+// TestCollectionSizeIsCappedByObjectSize verifies that a list with no usable declared bound is
+// capped by how many of its smallest element fit in MaxObjectSizeBytes.
+func TestCollectionSizeIsCappedByObjectSize(t *testing.T) {
+	estimate := func(list *apiservercel.DeclType) uint64 {
+		root := apiservercel.NewObjectType("Params", map[string]*apiservercel.DeclField{
+			"items": {Type: list},
+		})
+		coster := newDeclTypeCostEstimator(map[string]*apiservercel.DeclType{"parameters": root})
+		size := coster.EstimateSize(newPathAstNode("parameters", "items"))
+		require.NotNil(t, size)
+		return size.Max
+	}
+	fits := func(n uint64, elemSize uint64) bool {
+		return n*(elemSize+1)+2 <= uint64(MaxObjectSizeBytes)
+	}
+
+	elems := []struct {
+		name    string
+		elem    *apiservercel.DeclType
+		minSize uint64
+	}{
+		{"int", apiservercel.IntType, 1},
+		{"string", apiservercel.StringType, 2},
+		{"bool", apiservercel.BoolType, 4},
+	}
+
+	counts := make(map[string]uint64, len(elems))
+	for _, e := range elems {
+		unbounded := estimate(apiservercel.NewListType(e.elem, 0))
+		counts[e.name] = unbounded
+		assert.True(t, fits(unbounded, e.minSize), "%s list: %d items must fit in the object", e.name, unbounded)
+		assert.False(t, fits(unbounded+1, e.minSize), "%s list: %d items is not the largest that fits", e.name, unbounded)
+		assert.Equal(t, unbounded, estimate(apiservercel.NewListType(e.elem, MaxObjectSizeBytes)),
+			"%s list: oversized declared bound must be capped", e.name)
+		assert.Equal(t, uint64(7), estimate(apiservercel.NewListType(e.elem, 7)),
+			"%s list: tighter declared bound must be honored", e.name)
+	}
+
+	assert.Greater(t, counts["int"], counts["string"])
+	assert.Greater(t, counts["string"], counts["bool"])
+}
+
+func TestFormatPathsAndLimit_SpecialSegments(t *testing.T) {
+	_, yamlPath, limitName := formatPathsAndLimit("parameters", []string{"parameters", "labels", "@values"}, apiservercel.StringType)
+	assert.Equal(t, "spec.parameters.openAPIV3Schema.properties.labels.additionalProperties", yamlPath)
+	assert.Equal(t, "maxLength", limitName)
+
+	_, _, keyLimit := formatPathsAndLimit("parameters", []string{"parameters", "labels", "@keys"}, apiservercel.StringType)
+	assert.Empty(t, keyLimit, "synthetic @keys segment must not emit a bogus YAML path")
+
+	_, _, idxLimit := formatPathsAndLimit("parameters", []string{"parameters", "items", "@indices"}, apiservercel.IntType)
+	assert.Empty(t, idxLimit, "synthetic @indices segment must not emit a bogus YAML path")
+}

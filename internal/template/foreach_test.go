@@ -133,20 +133,20 @@ func TestToIterableItemsRejectsOversizedForEach(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := ToIterableItems(t.Context(), tc.build(maxForEachItems))
+			got, err := ToIterableItems(t.Context(), tc.build(maxForEachItemsPerRender))
 			if err != nil {
-				t.Fatalf("ToIterableItems() with %d items: unexpected error = %v", maxForEachItems, err)
+				t.Fatalf("ToIterableItems() with %d items: unexpected error = %v", maxForEachItemsPerRender, err)
 			}
-			if len(got) != maxForEachItems {
-				t.Fatalf("ToIterableItems() returned %d items, want %d", len(got), maxForEachItems)
+			if len(got) != maxForEachItemsPerRender {
+				t.Fatalf("ToIterableItems() returned %d items, want %d", len(got), maxForEachItemsPerRender)
 			}
 
-			over := maxForEachItems + 1
+			over := maxForEachItemsPerRender + 1
 			got, err = ToIterableItems(t.Context(), tc.build(over))
 			if err == nil {
 				t.Fatalf("ToIterableItems() with %d items: expected error, got %d items", over, len(got))
 			}
-			want := fmt.Sprintf("forEach expanded to %d items, exceeding the limit of %d", over, maxForEachItems)
+			want := fmt.Sprintf("forEach expanded to %d items, exceeding the limit of %d", over, maxForEachItemsPerRender)
 			if !strings.Contains(err.Error(), want) {
 				t.Fatalf("ToIterableItems() error = %v, want it to contain %q", err, want)
 			}
@@ -162,15 +162,15 @@ func TestToIterableItemsRejectsOversizedForEach(t *testing.T) {
 
 func TestToIterableItemsRejectsCumulativeExpansion(t *testing.T) {
 	ctx := WithForEachBudget(t.Context())
-	items := make([]any, maxForEachItems)
+	items := make([]any, 500)
 
 	// Fill up to maxForEachItemsPerRender
 	var total int
-	for total+maxForEachItems <= maxForEachItemsPerRender {
+	for total+500 <= maxForEachItemsPerRender {
 		if _, err := ToIterableItems(ctx, items); err != nil {
 			t.Fatalf("expansion at total %d unexpectedly exceeded limit: %v", total, err)
 		}
-		total += maxForEachItems
+		total += 500
 	}
 	if rem := maxForEachItemsPerRender - total; rem > 0 {
 		remItems := make([]any, rem)

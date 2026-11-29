@@ -62,8 +62,8 @@ type unexportedFieldStruct struct {
 	unexported string //nolint:unused // intentionally unexported for testing
 }
 
-func Test_fromGoType_SimpleStruct(t *testing.T) {
-	declType := fromGoType(reflect.TypeOf(SimpleStruct{}))
+func Test_FromGoType_SimpleStruct(t *testing.T) {
+	declType := FromGoType(reflect.TypeOf(SimpleStruct{}))
 
 	require.NotNil(t, declType)
 	assert.Equal(t, "SimpleStruct", declType.TypeName())
@@ -82,8 +82,8 @@ func Test_fromGoType_SimpleStruct(t *testing.T) {
 	assert.True(t, fields["isEnabled"].Required)
 }
 
-func Test_fromGoType_OptionalFields(t *testing.T) {
-	declType := fromGoType(reflect.TypeOf(StructWithOptionalFields{}))
+func Test_FromGoType_OptionalFields(t *testing.T) {
+	declType := FromGoType(reflect.TypeOf(StructWithOptionalFields{}))
 
 	require.NotNil(t, declType)
 	fields := declType.Fields
@@ -92,8 +92,8 @@ func Test_fromGoType_OptionalFields(t *testing.T) {
 	assert.False(t, fields["optional"].Required, "field with omitempty should not be required")
 }
 
-func Test_fromGoType_MapFields(t *testing.T) {
-	declType := fromGoType(reflect.TypeOf(StructWithMapFields{}))
+func Test_FromGoType_MapFields(t *testing.T) {
+	declType := FromGoType(reflect.TypeOf(StructWithMapFields{}))
 
 	require.NotNil(t, declType)
 	fields := declType.Fields
@@ -105,8 +105,8 @@ func Test_fromGoType_MapFields(t *testing.T) {
 	assert.Equal(t, maxMapSize, labelsField.Type.MaxElements)
 }
 
-func Test_fromGoType_SliceFields(t *testing.T) {
-	declType := fromGoType(reflect.TypeOf(StructWithSliceFields{}))
+func Test_FromGoType_SliceFields(t *testing.T) {
+	declType := FromGoType(reflect.TypeOf(StructWithSliceFields{}))
 
 	require.NotNil(t, declType)
 	fields := declType.Fields
@@ -117,8 +117,8 @@ func Test_fromGoType_SliceFields(t *testing.T) {
 	assert.Equal(t, maxListSize, commandsField.Type.MaxElements)
 }
 
-func Test_fromGoType_NestedStruct(t *testing.T) {
-	declType := fromGoType(reflect.TypeOf(StructWithNestedStruct{}))
+func Test_FromGoType_NestedStruct(t *testing.T) {
+	declType := FromGoType(reflect.TypeOf(StructWithNestedStruct{}))
 
 	require.NotNil(t, declType)
 	fields := declType.Fields
@@ -136,8 +136,8 @@ func Test_fromGoType_NestedStruct(t *testing.T) {
 	assert.False(t, childPtrField.Required, "pointer field with omitempty should not be required")
 }
 
-func Test_fromGoType_MapOfStructs(t *testing.T) {
-	declType := fromGoType(reflect.TypeOf(StructWithMapOfStructs{}))
+func Test_FromGoType_MapOfStructs(t *testing.T) {
+	declType := FromGoType(reflect.TypeOf(StructWithMapOfStructs{}))
 
 	require.NotNil(t, declType)
 	fields := declType.Fields
@@ -153,8 +153,8 @@ func Test_fromGoType_MapOfStructs(t *testing.T) {
 	assert.Contains(t, valueType.Fields, "value")
 }
 
-func Test_fromGoType_SliceOfStructs(t *testing.T) {
-	declType := fromGoType(reflect.TypeOf(StructWithSliceOfStructs{}))
+func Test_FromGoType_SliceOfStructs(t *testing.T) {
+	declType := FromGoType(reflect.TypeOf(StructWithSliceOfStructs{}))
 
 	require.NotNil(t, declType)
 	fields := declType.Fields
@@ -168,8 +168,8 @@ func Test_fromGoType_SliceOfStructs(t *testing.T) {
 	assert.Equal(t, "NestedChild", elemType.TypeName())
 }
 
-func Test_fromGoType_UnexportedFields(t *testing.T) {
-	declType := fromGoType(reflect.TypeOf(unexportedFieldStruct{}))
+func Test_FromGoType_UnexportedFields(t *testing.T) {
+	declType := FromGoType(reflect.TypeOf(unexportedFieldStruct{}))
 
 	require.NotNil(t, declType)
 	fields := declType.Fields
@@ -180,7 +180,7 @@ func Test_fromGoType_UnexportedFields(t *testing.T) {
 	assert.Len(t, fields, 1)
 }
 
-func Test_fromGoType_PrimitiveTypes(t *testing.T) {
+func Test_FromGoType_PrimitiveTypes(t *testing.T) {
 	tests := []struct {
 		name     string
 		goType   reflect.Type
@@ -204,13 +204,13 @@ func Test_fromGoType_PrimitiveTypes(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			declType := fromGoType(tt.goType)
+			declType := FromGoType(tt.goType)
 			assert.Equal(t, tt.expected, declType)
 		})
 	}
 }
 
-func Test_fromGoType_SliceTypes(t *testing.T) {
+func Test_FromGoType_SliceTypes(t *testing.T) {
 	tests := []struct {
 		name         string
 		goType       reflect.Type
@@ -223,7 +223,7 @@ func Test_fromGoType_SliceTypes(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			declType := fromGoType(tt.goType)
+			declType := FromGoType(tt.goType)
 			assert.True(t, declType.IsList(), "should be a list")
 			assert.Equal(t, tt.expectedElem, declType.ElemType)
 			assert.Equal(t, maxListSize, declType.MaxElements)
@@ -231,7 +231,7 @@ func Test_fromGoType_SliceTypes(t *testing.T) {
 	}
 }
 
-func Test_fromGoType_MapTypes(t *testing.T) {
+func Test_FromGoType_MapTypes(t *testing.T) {
 	tests := []struct {
 		name         string
 		goType       reflect.Type
@@ -245,7 +245,7 @@ func Test_fromGoType_MapTypes(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			declType := fromGoType(tt.goType)
+			declType := FromGoType(tt.goType)
 			assert.True(t, declType.IsMap(), "should be a map")
 			assert.Equal(t, tt.expectedKey, declType.KeyType)
 			assert.Equal(t, tt.expectedElem, declType.ElemType)
@@ -254,30 +254,30 @@ func Test_fromGoType_MapTypes(t *testing.T) {
 	}
 }
 
-func Test_fromGoType_PointerTypes(t *testing.T) {
+func Test_FromGoType_PointerTypes(t *testing.T) {
 	// Pointer to primitive should unwrap
 	stringVal := ""
-	declType := fromGoType(reflect.TypeOf(&stringVal))
+	declType := FromGoType(reflect.TypeOf(&stringVal))
 	assert.Equal(t, apiservercel.StringType, declType)
 
 	// Pointer to struct should unwrap
 	structVal := SimpleStruct{}
-	declType = fromGoType(reflect.TypeOf(&structVal))
+	declType = FromGoType(reflect.TypeOf(&structVal))
 	assert.True(t, declType.IsObject())
 	assert.Equal(t, "SimpleStruct", declType.TypeName())
 }
 
-func Test_fromGoType_InterfaceType(t *testing.T) {
+func Test_FromGoType_InterfaceType(t *testing.T) {
 	// interface{} or any should become DynType
 	var anyType any
-	declType := fromGoType(reflect.TypeOf(&anyType).Elem())
+	declType := FromGoType(reflect.TypeOf(&anyType).Elem())
 	assert.Equal(t, apiservercel.DynType, declType)
 }
 
-func Test_fromGoType_TypeDefinition(t *testing.T) {
+func Test_FromGoType_TypeDefinition(t *testing.T) {
 	// Type alias for map should work
 	type StringMap map[string]string
-	declType := fromGoType(reflect.TypeOf(StringMap{}))
+	declType := FromGoType(reflect.TypeOf(StringMap{}))
 	assert.True(t, declType.IsMap())
 	assert.Equal(t, apiservercel.StringType, declType.KeyType)
 	assert.Equal(t, apiservercel.StringType, declType.ElemType)
@@ -342,3 +342,19 @@ func TestIsOmitempty(t *testing.T) {
 		})
 	}
 }
+
+// TestPlatformBounds_CRDMarkersMatchLimits fails CI if any CRD-mirrored constant in
+// internal/limits/limits.go drifts from the embedded Workload CRD schema.
+func TestPlatformBounds_CRDMarkersMatchLimits(t *testing.T) {
+	b := ActiveWorkloadCRDBounds()
+	assert.Equal(t, int64(1024), b.ImageLength, "workload.container.image drift")
+	assert.Equal(t, int64(32), b.Commands, "workload.container.command drift")
+	assert.Equal(t, int64(128), b.Args, "workload.container.args drift")
+	assert.Equal(t, int64(1024), b.EnvVars, "workload.container.env drift")
+	assert.Equal(t, int64(256), b.FileVars, "workload.container.files drift")
+	assert.Equal(t, int64(128), b.Endpoints, "workload.endpoints drift")
+	assert.Equal(t, int64(4), b.Visibilities, "workload.endpoints.visibility drift")
+	assert.Equal(t, int64(50), b.EndpointDependencies, "workload.dependencies.endpoints drift")
+	assert.Equal(t, int64(50), b.ResourceDependencies, "workload.dependencies.resources drift")
+}
+
