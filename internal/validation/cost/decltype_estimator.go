@@ -23,6 +23,9 @@ import (
 type declTypeCostEstimator struct {
 	// rootTypes maps each CEL variable (parameters, environmentConfigs, ...) to its type tree.
 	rootTypes map[string]*apiservercel.DeclType
+	// schemaRoots tracks loop variables derived from parameters/environmentConfigs so unbounded
+	// fields inside forEach bodies still use schema physical fallback instead of 253-byte platform strings.
+	schemaRoots map[string]bool
 	// recorder optionally captures missing schema bounds encountered during size estimation.
 	recorder *missingBoundsRecorder
 }
@@ -63,23 +66,39 @@ func newDeclTypeCostEstimator(roots map[string]*apiservercel.DeclType) *declType
 
 // withRootType returns a copy of the estimator with one extra (or overridden) root type.
 // It is used to bind a forEach loop variable.
-func (e *declTypeCostEstimator) withRootType(name string, t *apiservercel.DeclType) *declTypeCostEstimator {
+func (e *declTypeCostEstimator) withRootType(name string, t *apiservercel.DeclType, fromSchema bool) *declTypeCostEstimator {
 	roots := make(map[string]*apiservercel.DeclType, len(e.rootTypes)+1)
 	for k, v := range e.rootTypes {
 		roots[k] = v
 	}
 	roots[name] = t
-	return &declTypeCostEstimator{rootTypes: roots, recorder: e.recorder}
+
+	var sRoots map[string]bool
+	if fromSchema || len(e.schemaRoots) > 0 {
+		sRoots = make(map[string]bool, len(e.schemaRoots)+1)
+		for k, v := range e.schemaRoots {
+			sRoots[k] = v
+		}
+		if fromSchema {
+			sRoots[name] = true
+		}
+	}
+	return &declTypeCostEstimator{rootTypes: roots, schemaRoots: sRoots, recorder: e.recorder}
 }
 
 // withRecorder returns a copy of the estimator with a fresh missing bounds recorder.
 func (e *declTypeCostEstimator) withRecorder() (*declTypeCostEstimator, *missingBoundsRecorder) {
 	rec := &missingBoundsRecorder{seen: make(map[string]bool)}
 	est := &declTypeCostEstimator{
-		rootTypes: e.rootTypes,
-		recorder:  rec,
+		rootTypes:   e.rootTypes,
+		schemaRoots: e.schemaRoots,
+		recorder:    rec,
 	}
 	return est, rec
+}
+
+func (e *declTypeCostEstimator) isSchemaRoot(root string) bool {
+	return root == rootParameters || root == rootEnvironmentConfigs || e.schemaRoots[root]
 }
 
 // EstimateSize returns the largest size the node at element.Path() can have, or nil if unknown.
@@ -113,7 +132,12 @@ func (e *declTypeCostEstimator) EstimateSize(element checker.AstNode) *checker.S
 	}
 
 	targetNode := walkDeclType(rootType, path[1:])
-	size := estimateDeclTypeNodeSize(root, targetNode, element.Type())
+	if (root == "externalRefs" || root == "applied") && isDynDeclType(targetNode) {
+		return estimateDynamicPlatformNodeSize(element.Type())
+	}
+
+	schemaRoot := e.isSchemaRoot(root)
+	size := estimateDeclTypeNodeSize(schemaRoot, targetNode, element.Type())
 	if e.recorder != nil && size != nil && (root == rootParameters || root == rootEnvironmentConfigs) {
 		recordMissingBounds(e.recorder, root, path, targetNode, size.Max)
 	}
@@ -151,8 +175,24 @@ func estimateResourceNodeSize(t *types.Type) *checker.SizeEstimate {
 	return sizeUpTo(maxItemsInObject(minCELItemSize(t)))
 }
 
+// estimateDynamicPlatformNodeSize bounds dynamic fields inside platform-bounded objects
+// (e.g., externalRefs['id'].spec.data or applied['id'].status.conditions).
+func estimateDynamicPlatformNodeSize(t *types.Type) *checker.SizeEstimate {
+	if size := stringSizeOrNil(t); size != nil {
+		return size
+	}
+	return sizeUpTo(uint64(limits.MaxAppliedResources))
+}
+
+func isDynDeclType(node *apiservercel.DeclType) bool {
+	if node == nil {
+		return false
+	}
+	return node == apiservercel.DynType || (node.CelType() != nil && node.CelType().Kind() == types.DynKind)
+}
+
 // estimateDeclTypeNodeSize resolves the size of a schema-backed or reflected DeclType node.
-func estimateDeclTypeNodeSize(root string, node *apiservercel.DeclType, elemType *types.Type) *checker.SizeEstimate {
+func estimateDeclTypeNodeSize(isSchemaRoot bool, node *apiservercel.DeclType, elemType *types.Type) *checker.SizeEstimate {
 	if node == nil {
 		return nil
 	}
@@ -162,11 +202,11 @@ func estimateDeclTypeNodeSize(root string, node *apiservercel.DeclType, elemType
 		return resolveExplicitBound(uint64(node.MaxElements), ceiling, hasCeiling)
 	}
 
-	if root != rootParameters && root != rootEnvironmentConfigs {
+	if !isSchemaRoot {
 		return estimatePlatformNodeSize(node)
 	}
 
-	if node == apiservercel.DynType {
+	if isDynDeclType(node) {
 		if size := stringSizeOrNil(elemType); size != nil {
 			return size
 		}
@@ -209,8 +249,8 @@ func stepDeclType(node *apiservercel.DeclType, segment string) *apiservercel.Dec
 	if node == nil {
 		return nil
 	}
-	if node == apiservercel.DynType {
-		return apiservercel.DynType
+	if isDynDeclType(node) {
+		return node
 	}
 	switch segment {
 	case "@items", "@values":
@@ -218,11 +258,13 @@ func stepDeclType(node *apiservercel.DeclType, segment string) *apiservercel.Dec
 	case "@keys", "@indices":
 		return node.KeyType
 	default:
-		field, ok := node.Fields[segment]
-		if !ok || field.Type == nil {
-			return nil
+		if field, ok := node.Fields[segment]; ok && field.Type != nil {
+			return field.Type
 		}
-		return field.Type
+		if node.IsMap() {
+			return node.ElemType
+		}
+		return nil
 	}
 }
 
@@ -322,6 +364,12 @@ func recordMissingBounds(
 	})
 }
 
+const (
+	limitMaxItems      = "maxItems"
+	limitMaxProperties = "maxProperties"
+	limitMaxLength     = "maxLength"
+)
+
 func formatPathsAndLimit(root string, path []string, node *apiservercel.DeclType) (string, string, string) {
 	fieldPath := root
 	yamlPath := fmt.Sprintf("spec.%s.openAPIV3Schema", root)
@@ -347,11 +395,11 @@ func formatPathsAndLimit(root string, path []string, node *apiservercel.DeclType
 	}
 	switch celType.Kind() {
 	case types.ListKind:
-		return fieldPath, yamlPath, "maxItems"
+		return fieldPath, yamlPath, limitMaxItems
 	case types.MapKind:
-		return fieldPath, yamlPath, "maxProperties"
+		return fieldPath, yamlPath, limitMaxProperties
 	case types.StringKind:
-		return fieldPath, yamlPath, "maxLength"
+		return fieldPath, yamlPath, limitMaxLength
 	default:
 		return fieldPath, yamlPath, ""
 	}
@@ -359,11 +407,11 @@ func formatPathsAndLimit(root string, path []string, node *apiservercel.DeclType
 
 func formatRemediation(yamlPath, limitName string) string {
 	switch limitName {
-	case "maxItems":
+	case limitMaxItems:
 		return fmt.Sprintf("Add a limit under %s, for example:\n        maxItems: 50", yamlPath)
-	case "maxLength":
+	case limitMaxLength:
 		return fmt.Sprintf("Add a limit under %s, for example:\n        maxLength: 100", yamlPath)
-	case "maxProperties":
+	case limitMaxProperties:
 		return fmt.Sprintf("Add a limit under %s, for example:\n        maxProperties: 20", yamlPath)
 	default:
 		return ""

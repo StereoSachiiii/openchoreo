@@ -283,14 +283,7 @@ func extractAndDefault(raw *runtime.RawExtension, section *v1alpha1.SchemaSectio
 		}
 	}
 
-	structural, err := schema.ResolveSectionToStructural(section)
-	if err != nil {
-		return nil, err
-	}
-	if structural == nil {
-		return target, nil
-	}
-	return schema.ApplyDefaults(target, structural), nil
+	return schema.ApplySectionDefaultsAndValidate(target, section)
 }
 
 // structToMap converts typed Go structs to map[string]any for CEL evaluation

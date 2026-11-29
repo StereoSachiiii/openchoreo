@@ -182,7 +182,7 @@ func (e TemplateEstimate) Regressions(prev TemplateEstimate) []Regression {
 
 	var regs []Regression
 	for _, v := range e.Violations {
-		if reg := checkViolationRegression(v, prevByKey); reg != nil {
+		if reg := checkViolationRegression(v, prevByKey, prev.Verdict); reg != nil {
 			regs = append(regs, *reg)
 		}
 	}
@@ -199,7 +199,7 @@ func (e TemplateEstimate) Regressions(prev TemplateEstimate) []Regression {
 	return regs
 }
 
-func checkViolationRegression(v Violation, prevByKey map[string]Violation) *Regression {
+func checkViolationRegression(v Violation, prevByKey map[string]Violation, prevVerdict Verdict) *Regression {
 	prevV, ok := prevByKey[v.Key]
 	switch v.Kind {
 	case ViolationKindExprUnknown:
@@ -213,9 +213,19 @@ func checkViolationRegression(v Violation, prevByKey map[string]Violation) *Regr
 		if !ok || (prevV.Kind == ViolationKindExprOverBudget && v.Actual > prevV.Actual) {
 			return makeRegression(v, prevV, ok)
 		}
-	case ViolationKindRenderCap, ViolationKindTotalBudget:
+	case ViolationKindRenderCap:
 		if !ok || v.Actual > prevV.Actual {
 			return makeRegression(v, prevV, ok)
+		}
+	case ViolationKindTotalBudget:
+		if !ok {
+			if prevVerdict == VerdictUnknown {
+				return nil
+			}
+			return makeRegression(v, prevV, false)
+		}
+		if v.Actual > prevV.Actual {
+			return makeRegression(v, prevV, true)
 		}
 	}
 	return nil

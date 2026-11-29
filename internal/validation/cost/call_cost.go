@@ -7,6 +7,8 @@ import (
 	"math"
 
 	"github.com/google/cel-go/checker"
+	celast "github.com/google/cel-go/common/ast"
+	"github.com/google/cel-go/common/types"
 
 	"github.com/openchoreo/openchoreo/internal/limits"
 )
@@ -20,14 +22,12 @@ const (
 	defaultMergeArgSize uint64 = 50
 )
 
-// cel-go's own pricing constants, mirrored so custom function estimates stay consistent.
-const (
-	stringTraversalCostFactor        = 0.1 // cost units per byte of string traversed
-	flattenBaseCost           uint64 = 11  // fixed overhead of a flatten call
-)
+// cel-go's own pricing constant, mirrored so custom function estimates stay consistent.
+const stringTraversalCostFactor = 0.1 // cost units per byte of string traversed
 
-// EstimateCallCost prices the built-in functions that cel-go undercharges and the OpenChoreo
-// oc_* functions. Returning nil falls back to cel-go's own estimate.
+// EstimateCallCost prices the OpenChoreo oc_* functions and add_string fallback.
+// Standard cel-go/ext functions (distinct, flatten, split, join, sort, sets.*, etc.)
+// are priced by cel-go's built-in extension estimators via env.EstimateCost.
 func (e *declTypeCostEstimator) EstimateCallCost(function, overloadID string, target *checker.AstNode, args []checker.AstNode) *checker.CallEstimate {
 	switch function {
 	case "oc_hash":
@@ -49,82 +49,88 @@ func (e *declTypeCostEstimator) EstimateCallCost(function, overloadID string, ta
 		return nameCallEstimate(args, limit)
 
 	case "oc_merge":
-		// Cost and result both grow with the two maps being merged.
-		a := argSizeMax(args, 0, defaultMergeArgSize)
-		b := argSizeMax(args, 1, defaultMergeArgSize)
-		sum := satAdd(a, b)
-		return callEstimate(satAdd(1, sum), 0, sum)
+		return estimateMerge(args)
 
 	case "oc_omit":
 		return callEstimate(1, 0, 0)
 
 	case "distinct":
-		n, ok := targetSizeMax(target)
-		if !ok {
+		// cel-go's ext.Lists distinct estimator returns MaxUint64 when element sizes are unknown
+		// (e.g., optional.value() chains in service.yaml). Price O(N^2) so small lists pass
+		// while large lists (e.g., N=1000 -> 1,000,001 > 1M) match runtime's quadratic tracker.
+		if target == nil || (*target).ComputedSize() == nil {
 			return nil
 		}
-		return callEstimate(satAdd(1, n), 0, n)
+		n := (*target).ComputedSize().Max
+		return callEstimate(satAdd(1, satMul(n, n)), 0, n)
 
 	case "_+_":
 		return estimateStringConcat(overloadID, args)
-
-	case "flatten":
-		return estimateFlatten(target)
-
-	case "split":
-		return estimateSplit(target, args)
-
-	case "join":
-		return estimateJoin(target, args)
 	}
 
 	return nil
 }
 
+// estimateMerge prices oc_merge(a, b). When either operand has unknown size (e.g. metadata.labels),
+// we keep the merge call cost bounded so shipped templates using oc_merge(metadata.labels, {...})
+// pass, but return ResultSize: nil so iterating the merged map cannot bypass UNKNOWN checks.
+func estimateMerge(args []checker.AstNode) *checker.CallEstimate {
+	aKnown := len(args) > 0 && args[0].ComputedSize() != nil
+	bKnown := len(args) > 1 && args[1].ComputedSize() != nil
+	a := argSizeMax(args, 0, defaultMergeArgSize)
+	b := argSizeMax(args, 1, defaultMergeArgSize)
+	sum := satAdd(a, b)
+	if !aKnown || !bKnown {
+		return &checker.CallEstimate{
+			CostEstimate: checker.CostEstimate{Min: 1, Max: satAdd(1, sum)},
+		}
+	}
+	return callEstimate(satAdd(1, sum), 0, sum)
+}
+
 // estimateStringConcat prices overload add_string (`_+_`).
-// Upstream cel-go falls back to math.MaxUint64 / 10 (~1.84e18 cost) when either operand's
-// size is unknown; we cap unknown operands to the physical object ceiling.
+// Unknown operands fall back to DefaultMaxLength, while the output size accumulates
+// without clamping so chained/doubled concatenations cannot hide memory growth.
 func estimateStringConcat(overloadID string, args []checker.AstNode) *checker.CallEstimate {
 	if overloadID != "add_string" {
 		return nil
 	}
 	a := argSizeMax(args, 0, DefaultMaxLength)
 	b := argSizeMax(args, 1, DefaultMaxLength)
-	resSize := min(satAdd(a, b), DefaultMaxLength)
-	return callEstimate(satAdd(1, traversalCost(resSize)), 0, resSize)
-}
-
-// estimateFlatten prices list.flatten(). Upstream cel-go charges 1 when the target size is unknown;
-// we charge flattenBaseCost + N using the physical object ceiling.
-func estimateFlatten(target *checker.AstNode) *checker.CallEstimate {
-	n, ok := targetSizeMax(target)
-	if !ok {
-		n = maxItemsInObject(1)
-	}
-	return callEstimate(satAdd(flattenBaseCost, n), 0, n)
-}
-
-// estimateSplit prices string.split(). The number of parts is bounded by 64 segments
-// (or the string length if shorter).
-func estimateSplit(target *checker.AstNode, args []checker.AstNode) *checker.CallEstimate {
-	strLen := receiverOrArgSizeMax(target, args, uint64(limits.MaxKubernetesNameLength))
-	maxParts := max(min(strLen, uint64(64)), 1)
-	return callEstimate(satAdd(1, traversalCost(strLen)), 1, maxParts)
-}
-
-// estimateJoin prices list.join(). The resulting string length is bounded by DefaultMaxLength
-// or the product of list size and element length.
-func estimateJoin(target *checker.AstNode, args []checker.AstNode) *checker.CallEstimate {
-	listLen := receiverOrArgSizeMax(target, args, 64)
-	resSize := min(satMul(listLen, uint64(limits.MaxKubernetesNameLength)), DefaultMaxLength)
+	resSize := satAdd(a, b)
 	return callEstimate(satAdd(1, traversalCost(resSize)), 0, resSize)
 }
 
 // nameCallEstimate prices oc_generate_name / oc_dns_label: the input is traversed once, and the
-// result is truncated to maxResult (or to the input size, if that is smaller).
+// result is truncated to maxResult. When the argument is a list (variadic macro expansion or
+// list parameter), we price element count * defaultStringArgBytes (or list literal element count)
+// so multi-argument calls do not treat list length as byte length.
 func nameCallEstimate(args []checker.AstNode, maxResult uint64) *checker.CallEstimate {
-	bytes := argSizeMax(args, 0, defaultStringArgBytes)
+	bytes := nameInputBytes(args)
 	return callEstimate(satAdd(satAdd(1, bytes), traversalCost(bytes)), 0, min(bytes, maxResult))
+}
+
+func nameInputBytes(args []checker.AstNode) uint64 {
+	var total uint64
+	for _, arg := range args {
+		if arg.Type() != nil && arg.Type().Kind() == types.ListKind {
+			elemCount := uint64(1)
+			if sz := arg.ComputedSize(); sz != nil {
+				elemCount = sz.Max
+			}
+			if expr := arg.Expr(); expr != nil && expr.Kind() == celast.ListKind {
+				elemCount = uint64(len(expr.AsList().Elements()))
+			}
+			total = satAdd(total, satMul(elemCount, defaultStringArgBytes))
+		} else {
+			argBytes := defaultStringArgBytes
+			if sz := arg.ComputedSize(); sz != nil {
+				argBytes = sz.Max
+			}
+			total = satAdd(total, argBytes)
+		}
+	}
+	return total
 }
 
 // callEstimate builds an estimate costing between 1 and maxCost whose result is
@@ -142,22 +148,6 @@ func argSizeMax(args []checker.AstNode, i int, fallback uint64) uint64 {
 		return args[i].ComputedSize().Max
 	}
 	return fallback
-}
-
-// targetSizeMax returns the statically computed max size of a method call's receiver.
-func targetSizeMax(target *checker.AstNode) (uint64, bool) {
-	if target == nil || (*target).ComputedSize() == nil {
-		return 0, false
-	}
-	return (*target).ComputedSize().Max, true
-}
-
-// receiverOrArgSizeMax returns the computed max size from the method receiver or first argument.
-func receiverOrArgSizeMax(target *checker.AstNode, args []checker.AstNode, fallback uint64) uint64 {
-	if n, ok := targetSizeMax(target); ok {
-		return n
-	}
-	return argSizeMax(args, 0, fallback)
 }
 
 // traversalCost is cel-go's charge for traversing n bytes of a string: ceil(0.1 * n).

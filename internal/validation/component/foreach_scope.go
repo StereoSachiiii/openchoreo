@@ -5,6 +5,7 @@ package component
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/google/cel-go/cel"
 	apiservercel "k8s.io/apiserver/pkg/cel"
@@ -79,12 +80,21 @@ func resolveForEachLoop(
 	}
 	bodyEnv = extEnv
 
+	// Preserve schema element bounds (e.g. list<string> maxLength, list<list<T>> maxItems)
+	// when extendForEachEnv fell back to an unbounded scalar/nil DeclType.
+	if elemDT := est.ResolveElemDeclType(inner); elemDT != nil {
+		if loopVarDeclType == nil || (loopVarDeclType == apiservercel.StringType && elemDT.MaxElements > 0) {
+			loopVarDeclType = elemDT
+		}
+	}
+
 	if loopVarDeclType != nil {
 		if loopVar == "" {
 			loopVar = "item"
 		}
 		loop.VarName = loopVar
 		loop.VarType = loopVarDeclType
+		loop.FromSchema = strings.Contains(inner, "parameters.") || strings.Contains(inner, "environmentConfigs.")
 	}
 
 	return bodyEnv, loop, nil
