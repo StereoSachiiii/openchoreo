@@ -156,7 +156,7 @@ func TestPlatformStringTypeMaxElements(t *testing.T) {
 
 	nameField, ok := metaDecl.Fields["name"]
 	require.True(t, ok, "name field not found on MetadataContext DeclType")
-	assert.Equal(t, int64(limits.MaxKubernetesNameLength), nameField.Type.MaxElements)
+	assert.Equal(t, limits.MaxKubernetesNameLength, nameField.Type.MaxElements)
 
 	provider := apiservercel.NewDeclTypeProvider(metaDecl)
 	baseEnv, err := cel.NewEnv()
@@ -239,15 +239,15 @@ func TestSchemaVsPlatformStringFallback(t *testing.T) {
 
 	paramEst := coster.EstimateSize(newPathAstNode("parameters", "str"))
 	require.NotNil(t, paramEst)
-	assert.Equal(t, uint64(DefaultMaxLength), paramEst.Max)
+	assert.Equal(t, DefaultMaxLength, paramEst.Max)
 
 	envCfgEst := coster.EstimateSize(newPathAstNode("environmentConfigs", "str"))
 	require.NotNil(t, envCfgEst)
-	assert.Equal(t, uint64(DefaultMaxLength), envCfgEst.Max)
+	assert.Equal(t, DefaultMaxLength, envCfgEst.Max)
 
 	platEst := coster.EstimateSize(newPathAstNode("customPlatformRoot", "str"))
 	require.NotNil(t, platEst)
-	assert.Equal(t, uint64(assumedStringLength), platEst.Max)
+	assert.Equal(t, assumedStringLength, platEst.Max)
 }
 
 func TestPlatformCollections_BoundsAndDiagnostics(t *testing.T) {
@@ -277,8 +277,8 @@ func TestPlatformCollections_BoundsAndDiagnostics(t *testing.T) {
 
 	// Platform collections have static bounds derived from CRD bounds
 	bounds := []struct {
-		root  string
-		path  []string
+		root string
+		path []string
 	}{
 		{"workload", []string{"container", "command"}},
 		{"workload", []string{"container", "args"}},

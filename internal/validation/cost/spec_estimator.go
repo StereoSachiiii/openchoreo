@@ -38,17 +38,18 @@ func newPathAstNode(path ...string) checker.AstNode {
 	return pathAstNode{pathParts: path}
 }
 
-func newTypedAstNode(t *types.Type, path ...string) checker.AstNode {
-	return pathAstNode{pathParts: path, nodeType: t}
+func newTypedAstNode(t *types.Type) checker.AstNode {
+	return pathAstNode{nodeType: t}
 }
 
 // LoopInfo configures a forEach loop on a ResourceScope.
 type LoopInfo struct {
-	Bound   uint64
-	Unknown bool
-	Expr    *ExpressionEstimate
-	VarName string
-	VarType *apiservercel.DeclType
+	Bound      uint64
+	Unknown    bool
+	Expr       *ExpressionEstimate
+	VarName    string
+	VarType    *apiservercel.DeclType
+	FromSchema bool
 }
 
 // SpecEstimator accumulates worst-case CEL compute cost across a template CR spec.
@@ -85,14 +86,14 @@ func (e *SpecEstimator) EstimateExpr(env *cel.Env, fieldPath, rawExpr string) Ex
 // Returns (MaxForEachItemsPerRender, true, nil) when the expression cannot be compiled, is not a collection,
 // or has no resolvable size bound.
 func (e *SpecEstimator) EstimateCollectionSize(env *cel.Env, rawExpr string) (uint64, bool, []MissingBound) {
-	checked, argID, ok := compileCollectionSize(env, rawExpr)
+	ast, argID, ok := compileCollectionSize(env, rawExpr)
 	if !ok || e == nil || e.coster == nil {
 		return MaxForEachItemsPerRender, true, nil
 	}
 
 	recCoster, rec := e.coster.withRecorder()
 	capture := &collectionSizeCapture{CostEstimator: recCoster, targetID: argID}
-	if _, err := checker.Cost(checked, capture); err != nil {
+	if _, err := env.EstimateCost(ast, capture); err != nil {
 		return MaxForEachItemsPerRender, true, nil
 	}
 	if capture.size == nil {
@@ -101,7 +102,7 @@ func (e *SpecEstimator) EstimateCollectionSize(env *cel.Env, rawExpr string) (ui
 	return capture.size.Max, false, rec.bounds
 }
 
-func compileCollectionSize(env *cel.Env, rawExpr string) (*celast.AST, int64, bool) {
+func compileCollectionSize(env *cel.Env, rawExpr string) (*cel.Ast, int64, bool) {
 	if env == nil {
 		return nil, 0, false
 	}
@@ -110,7 +111,7 @@ func compileCollectionSize(env *cel.Env, rawExpr string) (*celast.AST, int64, bo
 		return nil, 0, false
 	}
 	argID, ok := collectionSizeArgID(ast.NativeRep())
-	return ast.NativeRep(), argID, ok
+	return ast, argID, ok
 }
 
 func collectionSizeArgID(checked *celast.AST) (int64, bool) {
@@ -228,11 +229,25 @@ func (e *SpecEstimator) Result() TemplateEstimate {
 	}
 
 	if totalCost > e.budget {
+		var missing []MissingBound
+		seen := make(map[string]bool)
+		for _, re := range resEstimates {
+			for _, expr := range re.Expressions {
+				for _, mb := range expr.MissingBounds {
+					key := mb.FieldPath + ":" + mb.MissingLimit
+					if !seen[key] {
+						seen[key] = true
+						missing = append(missing, mb)
+					}
+				}
+			}
+		}
 		violations = append(violations, Violation{
-			Key:    "template:budget",
-			Kind:   ViolationKindTotalBudget,
-			Actual: totalCost,
-			Limit:  e.budget,
+			Key:           "template:budget",
+			Kind:          ViolationKindTotalBudget,
+			Actual:        totalCost,
+			Limit:         e.budget,
+			MissingBounds: missing,
 		})
 	}
 
@@ -281,7 +296,7 @@ func (e *SpecEstimator) estimateExpr(env *cel.Env, coster *declTypeCostEstimator
 	if issues != nil && issues.Err() != nil {
 		return unknownExpressionEstimate(fieldPath, expr)
 	}
-	est, err := checker.Cost(ast.NativeRep(), recCoster)
+	est, err := env.EstimateCost(ast, recCoster)
 	if err != nil {
 		return unknownExpressionEstimate(fieldPath, expr)
 	}
@@ -323,6 +338,27 @@ type ResourceScope struct {
 	bodyExprs   []ExpressionEstimate
 }
 
+// ResolveElemDeclType walks a simple select path (e.g. "parameters.strings") against rootTypes
+// and returns the collection's ElemType (preserving items.maxLength / inner maxItems / additionalProperties).
+func (e *SpecEstimator) ResolveElemDeclType(rawExpr string) *apiservercel.DeclType {
+	if e == nil || e.coster == nil {
+		return nil
+	}
+	parts := strings.Split(strings.TrimSpace(UnwrapCEL(rawExpr)), ".")
+	if len(parts) == 0 {
+		return nil
+	}
+	root := e.coster.rootTypes[parts[0]]
+	if root == nil {
+		return nil
+	}
+	node := walkDeclType(root, parts[1:])
+	if node == nil || (!node.IsList() && !node.IsMap()) {
+		return nil
+	}
+	return node.ElemType
+}
+
 // SetLoop configures forEach loop expansion and optional loop variable typing for this resource.
 func (r *ResourceScope) SetLoop(loop LoopInfo) {
 	r.hasLoop = true
@@ -330,7 +366,7 @@ func (r *ResourceScope) SetLoop(loop LoopInfo) {
 	r.loopUnknown = loop.Unknown
 	r.loopExprEst = loop.Expr
 	if loop.VarType != nil && loop.VarName != "" {
-		r.coster = r.est.coster.withRootType(loop.VarName, loop.VarType)
+		r.coster = r.est.coster.withRootType(loop.VarName, loop.VarType, loop.FromSchema)
 	}
 }
 

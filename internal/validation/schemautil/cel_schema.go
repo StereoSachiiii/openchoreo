@@ -88,10 +88,28 @@ func applyNodeStructuralBounds(s *apiextschema.Structural, dt *apiservercel.Decl
 
 func applyCompositionNodeBounds(s *apiextschema.Structural, dt *apiservercel.DeclType) {
 	vv := s.ValueValidation
+	if vv == nil {
+		return
+	}
 	var maxBound int64
-	for _, p := range []*int64{vv.MaxItems, vv.MaxProperties, vv.MaxLength} {
-		if p != nil && *p > maxBound {
-			maxBound = *p
+	switch s.Type {
+	case schemaTypeString:
+		if vv.MaxLength != nil {
+			maxBound = *vv.MaxLength
+		}
+	case schemaTypeArray:
+		if vv.MaxItems != nil {
+			maxBound = *vv.MaxItems
+		}
+	case schemaTypeObject:
+		if vv.MaxProperties != nil {
+			maxBound = *vv.MaxProperties
+		}
+	default:
+		for _, p := range []*int64{vv.MaxItems, vv.MaxProperties, vv.MaxLength} {
+			if p != nil && *p > maxBound {
+				maxBound = *p
+			}
 		}
 	}
 	if maxBound > 0 {
@@ -156,7 +174,8 @@ func NormalizeForCEL(s *apiextschema.Structural) *apiextschema.Structural {
 	}
 
 	// 3. Untyped {} schema (Type == "" with no composition, properties, items, or additionalProperties)
-	if out.Type == "" && !out.Extensions.XIntOrString && !out.Extensions.XPreserveUnknownFields {
+	if out.Type == "" && !out.Extensions.XIntOrString {
+		out.Extensions.XIntOrString = true
 		out.Extensions.XPreserveUnknownFields = true
 	}
 
