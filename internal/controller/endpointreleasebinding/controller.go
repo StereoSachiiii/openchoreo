@@ -21,6 +21,7 @@ import (
 
 	openchoreov1alpha1 "github.com/openchoreo/openchoreo/api/v1alpha1"
 	"github.com/openchoreo/openchoreo/internal/controller"
+	"github.com/openchoreo/openchoreo/internal/limits"
 	endpointpipeline "github.com/openchoreo/openchoreo/internal/pipeline/endpoint"
 	"github.com/openchoreo/openchoreo/internal/template"
 	endpointvalidation "github.com/openchoreo/openchoreo/internal/validation/endpoint"
@@ -35,9 +36,9 @@ type Reconciler struct {
 	// program caches; reuse it across reconciles to keep them warm.
 	Pipeline *endpointpipeline.Pipeline
 
-	// CELCostLimit bounds the accumulated cost of a single CEL expression.
-	// Zero selects the template engine's built-in default.
-	CELCostLimit uint64
+	// CELLimits configures CEL execution ceilings for rendering.
+	// Zero fields select the built-in defaults.
+	CELLimits limits.CELExecutionLimits
 
 	// RenderTimeout bounds each render call. Zero disables the deadline. It is
 	// handed to the pipeline at construction.
@@ -148,7 +149,7 @@ func (r *Reconciler) reconcile(ctx context.Context, old, binding *openchoreov1al
 		fmt.Sprintf("%d backend(s) resolved", len(resolved.backends)))
 
 	// One CEL cost budget per reconcile, shared by rendering and URLs.
-	ctx = template.WithReconcileBudget(ctx, r.CELCostLimit)
+	ctx = template.WithReconcileBudget(ctx, r.CELLimits.ExpressionLimit, r.CELLimits.BudgetFactor)
 	input := buildRenderInput(binding, in, md, resolved.backends)
 	policies, err := networkPolicyManifests(binding, in, md, resolved.policyTargets)
 	if err != nil {
@@ -275,7 +276,7 @@ func (r *Reconciler) getOrMark(
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.Pipeline == nil {
 		r.Pipeline = endpointpipeline.NewPipeline(
-			endpointpipeline.WithCostLimit(r.CELCostLimit),
+			endpointpipeline.WithLimits(r.CELLimits),
 			endpointpipeline.WithRenderTimeout(r.RenderTimeout),
 		)
 	}

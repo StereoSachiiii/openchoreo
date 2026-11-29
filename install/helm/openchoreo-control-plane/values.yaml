@@ -831,6 +831,34 @@ controllerManager:
     # @schema
     celCostMode: "warn"
     # @schema
+    # type: integer
+    # minimum: 0
+    # description: Multiplier scaling celCostLimit into the cumulative reconcile render budget; 0 selects the built-in default (5).
+    # default: 5
+    # @schema
+    celBudgetFactor: 5
+    # @schema
+    # type: integer
+    # minimum: 0
+    # description: Maximum cumulative forEach expansions across a single render pass; 0 selects the built-in default (2500).
+    # default: 2500
+    # @schema
+    celForEachLimit: 2500
+    # @schema
+    # type: integer
+    # minimum: 0
+    # description: Maximum cumulative trait JSON Patch operations applied across a single render pass; 0 selects the built-in default (2500).
+    # default: 2500
+    # @schema
+    celPatchLimit: 2500
+    # @schema
+    # type: integer
+    # minimum: 0
+    # description: Maximum slice size allowed in CEL lists.range(); 0 selects the built-in default (10000).
+    # default: 10000
+    # @schema
+    celListsRangeLimit: 10000
+    # @schema
     # type: string
     # description: Deadline for each rendering step of a reconcile (Go duration, e.g. "30s"), applied to every step separately - a reconcile that renders more than once (manifests, outputs, each readyWhen) may spend it at each. "0" disables the deadline; CEL cost limits remain the primary bound. Invalid or negative durations are rejected.
     # default: "0"

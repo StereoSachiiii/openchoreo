@@ -22,6 +22,7 @@ import (
 
 	openchoreov1alpha1 "github.com/openchoreo/openchoreo/api/v1alpha1"
 	"github.com/openchoreo/openchoreo/internal/controller"
+	"github.com/openchoreo/openchoreo/internal/limits"
 	projectpipeline "github.com/openchoreo/openchoreo/internal/pipeline/project"
 )
 
@@ -35,9 +36,9 @@ type Reconciler struct {
 	// caches; reuse it across reconciles to keep them warm.
 	Pipeline *projectpipeline.Pipeline
 
-	// CELCostLimit bounds the accumulated cost of a single CEL expression.
-	// Zero selects the template engine's built-in default.
-	CELCostLimit uint64
+	// CELLimits configures CEL execution ceilings for rendering.
+	// Zero fields select the built-in defaults.
+	CELLimits limits.CELExecutionLimits
 
 	// RenderTimeout bounds each rendering step of a reconcile separately, not the
 	// reconcile as a whole: a reconcile that renders more than once spends the
@@ -224,7 +225,7 @@ func isTrue(c *metav1.Condition) bool {
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.Pipeline == nil {
 		r.Pipeline = projectpipeline.NewPipeline(
-			projectpipeline.WithCostLimit(r.CELCostLimit),
+			projectpipeline.WithLimits(r.CELLimits),
 			projectpipeline.WithRenderTimeout(r.RenderTimeout),
 		)
 	}

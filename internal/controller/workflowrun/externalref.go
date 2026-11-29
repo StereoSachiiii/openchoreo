@@ -35,7 +35,7 @@ func (r *Reconciler) resolveExternalRefs(
 		return nil, nil
 	}
 
-	engine := template.NewEngineWithOptions(template.WithCostLimit(r.CELCostLimit))
+	engine := template.NewEngineWithOptions(template.WithLimits(r.CELLimits))
 	resolved := make(map[string]any, len(externalRefs))
 
 	for _, ref := range externalRefs {

@@ -7,33 +7,44 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"math"
 	"sort"
 	"sync"
 
 	"github.com/openchoreo/openchoreo/internal/limits"
 )
 
-// maxForEachItemsPerRender bounds the sum of every forEach expansion in one pipeline
-// render.
-const maxForEachItemsPerRender = int(limits.MaxForEachItemsPerRender)
+// defaultForEachLimit bounds the sum of every forEach expansion in one pipeline
+// render when no explicit limit is configured.
+const defaultForEachLimit = int(limits.DefaultCELForEachLimit)
 
 type forEachBudget struct {
 	mu    sync.Mutex
 	spent int
+	limit int
 }
 
 type forEachBudgetKey struct{}
 
 // WithForEachBudget returns a context carrying a render-scoped cumulative expansion
-// budget. An existing budget is preserved so nested pipeline work shares the same total.
-func WithForEachBudget(ctx context.Context) context.Context {
+// budget capped at limit (0 selects limits.DefaultCELForEachLimit).
+// An existing budget is preserved so nested pipeline work shares the same total.
+func WithForEachBudget(ctx context.Context, limit uint64) context.Context {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if _, ok := ctx.Value(forEachBudgetKey{}).(*forEachBudget); ok {
 		return ctx
 	}
-	return context.WithValue(ctx, forEachBudgetKey{}, &forEachBudget{})
+	capVal := defaultForEachLimit
+	if limit > 0 {
+		if limit >= math.MaxInt {
+			capVal = math.MaxInt
+		} else {
+			capVal = int(limit) //nolint:gosec // checked < math.MaxInt above
+		}
+	}
+	return context.WithValue(ctx, forEachBudgetKey{}, &forEachBudget{limit: capVal})
 }
 
 // CheckForEachLimit rejects a forEach result whose item count exceeds the cumulative render cap.
@@ -43,24 +54,29 @@ func CheckForEachLimit(ctx context.Context, n int) error {
 	if n < 0 {
 		return fmt.Errorf("%w: forEach item count cannot be negative (%d)", ErrExpansionLimitExceeded, n)
 	}
-	if n > maxForEachItemsPerRender {
+	limit := defaultForEachLimit
+	var budget *forEachBudget
+	if ctx != nil {
+		if b, ok := ctx.Value(forEachBudgetKey{}).(*forEachBudget); ok && b != nil {
+			budget = b
+			if b.limit > 0 {
+				limit = b.limit
+			}
+		}
+	}
+	if n > limit {
 		return fmt.Errorf("%w: forEach expanded to %d items, exceeding the limit of %d",
-			ErrExpansionLimitExceeded, n, maxForEachItemsPerRender)
+			ErrExpansionLimitExceeded, n, limit)
 	}
-	if ctx == nil {
-		return nil
-	}
-
-	budget, ok := ctx.Value(forEachBudgetKey{}).(*forEachBudget)
-	if !ok {
+	if budget == nil {
 		return nil
 	}
 	budget.mu.Lock()
 	defer budget.mu.Unlock()
-	if budget.spent > maxForEachItemsPerRender-n {
-		budget.spent = maxForEachItemsPerRender + 1
+	if budget.spent > limit-n {
+		budget.spent = limit + 1
 		return fmt.Errorf("%w: forEach expansions would exceed the cumulative limit of %d items in one render",
-			ErrExpansionLimitExceeded, maxForEachItemsPerRender)
+			ErrExpansionLimitExceeded, limit)
 	}
 	budget.spent += n
 	return nil

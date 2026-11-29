@@ -86,13 +86,13 @@ func TestTraitPatchesRejectOversizedCrossProduct(t *testing.T) {
 	if !template.IsTerminalRenderError(err) {
 		t.Fatalf("a patch cross-product breach must classify as terminal, got: %v", err)
 	}
-	if !strings.Contains(err.Error(), fmt.Sprintf("limit of %d", maxPatchOperations)) {
+	if !strings.Contains(err.Error(), fmt.Sprintf("limit of %d", processor.maxPatchOperations)) {
 		t.Fatalf("expected the error to name the cap, got: %v", err)
 	}
 	// The running total tells an operator how far over the cap the component is, and it is
 	// deterministic for fixed inputs: the first batch of targets that crosses maxPatchOperations
 	// is refused.
-	breachTotal := ((maxPatchOperations / targets) + 1) * targets
+	breachTotal := ((processor.maxPatchOperations / targets) + 1) * targets
 	if !strings.Contains(err.Error(), fmt.Sprintf("apply %d operations", breachTotal)) {
 		t.Fatalf("expected the error to name the running total %d, got: %v", breachTotal, err)
 	}

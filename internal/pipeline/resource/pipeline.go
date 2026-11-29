@@ -35,6 +35,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 
 	"github.com/openchoreo/openchoreo/api/v1alpha1"
+	"github.com/openchoreo/openchoreo/internal/limits"
 	"github.com/openchoreo/openchoreo/internal/schema"
 	"github.com/openchoreo/openchoreo/internal/template"
 )
@@ -47,7 +48,14 @@ type Option func(*Pipeline)
 // built-in safe default; it never means unlimited.
 func WithCostLimit(limit uint64) Option {
 	return func(p *Pipeline) {
-		p.celCostLimit = limit
+		p.celLimits.ExpressionLimit = limit
+	}
+}
+
+// WithLimits sets all configurable CEL execution limits for this pipeline.
+func WithLimits(cfg limits.CELExecutionLimits) Option {
+	return func(p *Pipeline) {
+		p.celLimits = cfg
 	}
 }
 
@@ -74,7 +82,7 @@ func NewPipeline(opts ...Option) *Pipeline {
 	// benchmarking) is not silently overwritten here.
 	if p.templateEngine == nil {
 		p.templateEngine = template.NewEngineWithOptions(
-			template.WithCostLimit(p.celCostLimit),
+			template.WithLimits(p.celLimits),
 		)
 	}
 	return p

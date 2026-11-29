@@ -123,7 +123,7 @@ func TestTemplateAggregator_ForEachAndBudget(t *testing.T) {
 		rEst, err := component.EstimateResource(val, res)
 		require.NoError(t, err)
 		assert.Equal(t, cost.VerdictUnknown, rEst.Verdict)
-		assert.Equal(t, cost.MaxForEachItemsPerRender, rEst.LoopBound)
+		assert.Equal(t, cost.DefaultCELForEachLimit, rEst.LoopBound)
 	})
 
 	t.Run("EstimateComponentType includes PostRenderValidations and embedded Traits", func(t *testing.T) {
