@@ -9,6 +9,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 
 	"github.com/openchoreo/openchoreo/api/v1alpha1"
+	"github.com/openchoreo/openchoreo/internal/limits"
 	projectpipeline "github.com/openchoreo/openchoreo/internal/pipeline/project"
 	"github.com/openchoreo/openchoreo/internal/template"
 )
@@ -20,9 +21,9 @@ import (
 type Pipeline struct {
 	templateEngine *template.Engine
 
-	// celCostLimit bounds the accumulated cost of a single CEL expression.
-	// Zero selects the template engine's built-in default.
-	celCostLimit uint64
+	// celLimits configures CEL execution ceilings for this pipeline.
+	// Zero fields select the built-in defaults.
+	celLimits limits.CELExecutionLimits
 
 	// renderTimeout bounds the wall-clock duration of each Render call. Zero or
 	// negative means no deadline.

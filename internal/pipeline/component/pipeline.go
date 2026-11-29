@@ -24,6 +24,7 @@ import (
 
 	"github.com/openchoreo/openchoreo/api/v1alpha1"
 	"github.com/openchoreo/openchoreo/internal/labels"
+	"github.com/openchoreo/openchoreo/internal/limits"
 	pipelinecontext "github.com/openchoreo/openchoreo/internal/pipeline/component/context"
 	"github.com/openchoreo/openchoreo/internal/pipeline/component/renderer"
 	"github.com/openchoreo/openchoreo/internal/pipeline/component/trait"
@@ -59,7 +60,14 @@ type Option func(*Pipeline)
 // built-in safe default; it never means unlimited.
 func WithCostLimit(limit uint64) Option {
 	return func(p *Pipeline) {
-		p.celCostLimit = limit
+		p.celLimits.ExpressionLimit = limit
+	}
+}
+
+// WithLimits sets all configurable CEL execution limits for this pipeline.
+func WithLimits(cfg limits.CELExecutionLimits) Option {
+	return func(p *Pipeline) {
+		p.celLimits = cfg
 	}
 }
 
@@ -93,7 +101,7 @@ func NewPipeline(opts ...Option) *Pipeline {
 	if p.templateEngine == nil {
 		p.templateEngine = template.NewEngineWithOptions(
 			template.WithCELExtensions(pipelinecontext.CELExtensions()...),
-			template.WithCostLimit(p.celCostLimit),
+			template.WithLimits(p.celLimits),
 		)
 	}
 	return p
@@ -114,7 +122,7 @@ func (p *Pipeline) Render(ctx context.Context, input *RenderInput) (*RenderOutpu
 	ctx, cancel := template.WithRenderTimeout(ctx, p.renderTimeout)
 	defer cancel()
 
-	ctx = template.WithForEachBudget(ctx)
+	ctx = template.WithForEachBudget(ctx, p.celLimits.ForEachLimit)
 
 	// Validate input
 	if err := p.validateInput(input); err != nil {
@@ -212,7 +220,7 @@ func (p *Pipeline) Render(ctx context.Context, input *RenderInput) (*RenderOutpu
 	metadata.BaseResourceCount = len(renderedResources)
 
 	// Process traits
-	traitProcessor := trait.NewProcessor(p.templateEngine)
+	traitProcessor := trait.NewProcessor(p.templateEngine, p.celLimits.PatchLimit)
 
 	// Build trait map keyed by "Kind:Name" to support same-name Trait and ClusterTrait coexisting.
 	traitMap := make(map[string]*v1alpha1.Trait)

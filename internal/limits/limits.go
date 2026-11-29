@@ -8,40 +8,75 @@ import "math"
 
 // CEL Execution & Computational Budget Limits
 const (
-	// DefaultCELCostLimit is the computational ceiling for a single CEL expression.
-	DefaultCELCostLimit uint64 = 1_000_000
+	// DefaultCELExpressionLimit is the computational ceiling for a single CEL expression.
+	DefaultCELExpressionLimit uint64 = 1_000_000
 
-	// RenderBudgetFactor scales the resolved per-expression cost limit into the cumulative render budget.
-	RenderBudgetFactor uint64 = 5
+	// DefaultCELBudgetFactor scales the resolved per-expression cost limit into the cumulative render budget.
+	DefaultCELBudgetFactor uint64 = 5
 
-	// MaxCumulativeRenderBudget is the total allowable compute across all expressions in a render pass.
-	MaxCumulativeRenderBudget uint64 = DefaultCELCostLimit * RenderBudgetFactor
+	// DefaultCELRenderBudget is the total allowable compute across all expressions in a render pass.
+	DefaultCELRenderBudget uint64 = DefaultCELExpressionLimit * DefaultCELBudgetFactor
 
-	// MaxListsRangeSize bounds lists.range so a single call cannot materialize an unbounded slice.
-	MaxListsRangeSize int64 = 10_000
+	// DefaultCELListsRangeLimit bounds lists.range so a single call cannot materialize an unbounded slice.
+	DefaultCELListsRangeLimit int64 = 10_000
+
+	// DefaultCELForEachLimit is the cumulative expansion cap across an entire render pass.
+	// Calibrated to 2,500 (~56 ms materialization) to keep worst-case reconcile time under 500 ms.
+	DefaultCELForEachLimit uint64 = 2_500
+
+	// DefaultCELPatchLimit bounds the total number of rendered JSON Patch operations applied across all traits (~27.5 ms).
+	DefaultCELPatchLimit uint64 = 2_500
 )
 
-// ReconcileBudget returns the cumulative render budget given a per-expression cost limit.
-// A zero limit resolves to DefaultCELCostLimit. Large inputs saturate at math.MaxUint64.
-func ReconcileBudget(costLimit uint64) uint64 {
-	if costLimit == 0 {
-		costLimit = DefaultCELCostLimit
-	}
-	if costLimit > math.MaxUint64/RenderBudgetFactor {
-		return math.MaxUint64
-	}
-	return costLimit * RenderBudgetFactor
+// CELExecutionLimits configures runtime and static CEL execution ceilings.
+// Any zero value resolves to its corresponding DefaultCEL* constant.
+type CELExecutionLimits struct {
+	ExpressionLimit uint64
+	BudgetFactor    uint64
+	ForEachLimit    uint64
+	PatchLimit      uint64
+	ListsRangeLimit int64
 }
 
-// Loop & Fan-Out Expansion Limits
-const (
-	// MaxForEachItemsPerRender is the cumulative expansion cap across an entire render pass.
-	// Calibrated to 2,500 (~56 ms materialization) to keep worst-case reconcile time under 500 ms.
-	MaxForEachItemsPerRender uint64 = 2_500
+// Resolve returns a copy with any zero field filled from the DefaultCEL* constants.
+func (c CELExecutionLimits) Resolve() CELExecutionLimits {
+	if c.ExpressionLimit == 0 {
+		c.ExpressionLimit = DefaultCELExpressionLimit
+	}
+	if c.BudgetFactor == 0 {
+		c.BudgetFactor = DefaultCELBudgetFactor
+	}
+	if c.ForEachLimit == 0 {
+		c.ForEachLimit = DefaultCELForEachLimit
+	}
+	if c.PatchLimit == 0 {
+		c.PatchLimit = DefaultCELPatchLimit
+	}
+	if c.ListsRangeLimit <= 0 {
+		c.ListsRangeLimit = DefaultCELListsRangeLimit
+	}
+	return c
+}
 
-	// MaxPatchOperations bounds the total number of rendered JSON Patch operations applied across all traits (~27.5 ms).
-	MaxPatchOperations uint64 = 2_500
-)
+// RenderBudget returns the cumulative render budget (ExpressionLimit * BudgetFactor), saturated at math.MaxUint64.
+func (c CELExecutionLimits) RenderBudget() uint64 {
+	return ReconcileBudget(c.ExpressionLimit, c.BudgetFactor)
+}
+
+// ReconcileBudget returns the cumulative render budget given a per-expression cost limit and factor.
+// Zero inputs resolve to DefaultCELExpressionLimit and DefaultCELBudgetFactor. Large inputs saturate at math.MaxUint64.
+func ReconcileBudget(exprLimit, factor uint64) uint64 {
+	if exprLimit == 0 {
+		exprLimit = DefaultCELExpressionLimit
+	}
+	if factor == 0 {
+		factor = DefaultCELBudgetFactor
+	}
+	if exprLimit > math.MaxUint64/factor {
+		return math.MaxUint64
+	}
+	return exprLimit * factor
+}
 
 // Enforced Kubernetes & OpenChoreo CRD Context Bounds (single source of truth for reflect.go and cost estimators)
 const (

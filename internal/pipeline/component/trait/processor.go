@@ -20,10 +20,6 @@ import (
 	"github.com/openchoreo/openchoreo/internal/template"
 )
 
-// maxPatchOperations bounds the total number of rendered JSON Patch operations applied
-// across all target resources in one component render.
-const maxPatchOperations = limits.MaxPatchOperations
-
 // Processor handles trait creates and patches.
 //
 // A Processor is scoped to one component render: the pipeline constructs one per
@@ -32,7 +28,8 @@ const maxPatchOperations = limits.MaxPatchOperations
 type Processor struct {
 	templateEngine *template.Engine
 
-	patchOperations uint64
+	maxPatchOperations uint64
+	patchOperations    uint64
 }
 
 // TargetSpec describes how to locate a resource when applying patches.
@@ -44,10 +41,16 @@ type TargetSpec struct {
 	TargetPlane string
 }
 
-// NewProcessor creates a new trait processor.
-func NewProcessor(templateEngine *template.Engine) *Processor {
+// NewProcessor creates a new trait processor with an optional patch operations limit.
+// Zero or omitted selects limits.DefaultCELPatchLimit.
+func NewProcessor(templateEngine *template.Engine, patchLimit ...uint64) *Processor {
+	limit := limits.DefaultCELPatchLimit
+	if len(patchLimit) > 0 && patchLimit[0] > 0 {
+		limit = patchLimit[0]
+	}
 	return &Processor{
-		templateEngine: templateEngine,
+		templateEngine:     templateEngine,
+		maxPatchOperations: limit,
 	}
 }
 
@@ -335,10 +338,14 @@ func (p *Processor) chargePatchOperations(targets, operations uint64) error {
 
 	// Divide rather than multiply: targets x operations is compared against what is left,
 	// so the check itself cannot overflow the counter it is protecting.
-	remaining := maxPatchOperations - p.patchOperations
+	limit := p.maxPatchOperations
+	if limit == 0 {
+		limit = limits.DefaultCELPatchLimit
+	}
+	remaining := limit - p.patchOperations
 	if targets > remaining/operations {
 		return fmt.Errorf("%w: trait patches would apply %d operations in one render, exceeding the limit of %d",
-			template.ErrExpansionLimitExceeded, p.patchOperations+targets*operations, maxPatchOperations)
+			template.ErrExpansionLimitExceeded, p.patchOperations+targets*operations, limit)
 	}
 	p.patchOperations += targets * operations
 	return nil

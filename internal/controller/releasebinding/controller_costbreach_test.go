@@ -30,7 +30,7 @@ const costLimitSentinel = "cel expression cost limit exceeded"
 // overForEachCap is one item past the renderer's MaxForEachItemsPerRender fan-out cap. The
 // spec below fails loudly if the item count does not exceed the limit, because a
 // forEach within the cap renders successfully.
-const overForEachCap = int(limits.MaxForEachItemsPerRender) + 1
+const overForEachCap = int(limits.DefaultCELForEachLimit) + 1
 
 // runawayTemplate is minimalTemplate with the hostile expression hidden in a
 // label, so rendering the resource trips the cost guard.

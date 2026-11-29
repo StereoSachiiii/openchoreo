@@ -109,7 +109,7 @@ func TestCostBudgetIsScopedToItsContext(t *testing.T) {
 func TestRenderFallbackBudgetBoundsASingleRender(t *testing.T) {
 	const limit uint64 = 50_000
 	e := NewEngineWithOptions(WithCostLimit(limit))
-	wantBudget := limits.ReconcileBudget(limit)
+	wantBudget := limits.ReconcileBudget(limit, 0)
 	if got := e.renderBudgetDefault(); got != wantBudget {
 		t.Fatalf("expected fallback budget %d, got %d", wantBudget, got)
 	}

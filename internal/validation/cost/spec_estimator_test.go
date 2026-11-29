@@ -85,7 +85,7 @@ func TestSpecEstimator_Uint64SaturationIsOverBudgetNotUnknown(t *testing.T) {
 	assert.Equal(t, uint64(math.MaxUint64), satMul(math.MaxUint64/2+1, 3))
 
 	// A known cost saturating to math.MaxUint64 must classify as VerdictOverBudget, never VerdictUnknown.
-	assert.Equal(t, VerdictOverBudget, budgetVerdict(math.MaxUint64, false, MaxCumulativeRenderBudget, false))
+	assert.Equal(t, VerdictOverBudget, budgetVerdict(math.MaxUint64, false, DefaultCELRenderBudget, false))
 
 	// End-to-end via SpecEstimator: saturating loop multiplication produces VerdictOverBudget.
 	est := NewSpecEstimator(nil, WithBudget(1000))
@@ -109,7 +109,7 @@ func TestSpecEstimator_ForEachRenderCapBreachIsOverBudgetWithDiagnostic(t *testi
 	require.NoError(t, err)
 
 	est := NewSpecEstimator(nil, WithBudget(10_000_000))
-	// 9 resources * 500 expansions = 4500 > MaxForEachItemsPerRender (2500), all cheap expressions.
+	// 9 resources * 500 expansions = 4500 > DefaultCELForEachLimit (2500), all cheap expressions.
 	for i := range 9 {
 		r := est.Resource(ItemPath("res", i, ""))
 		r.SetLoop(LoopInfo{Bound: 500})
@@ -142,7 +142,7 @@ func TestSpecEstimator_UnknownForEachMarksLoopExprUnknownForRatchet(t *testing.T
 	rb := newEst.Resource("res-b")
 	forExpr := newEst.EstimateExpr(env, "resources[res-b].forEach", "'a,b'.split(',')")
 	require.Equal(t, VerdictWithinBudget, forExpr.Verdict)
-	rb.SetLoop(LoopInfo{Bound: MaxForEachItemsPerRender, Unknown: true, Expr: &forExpr})
+	rb.SetLoop(LoopInfo{Bound: DefaultCELForEachLimit, Unknown: true, Expr: &forExpr})
 	newRes := newEst.Result()
 
 	// Loop expression itself must be marked VerdictUnknown so Ratchet Rule #1 rejects the new unknown forEach.
@@ -192,7 +192,7 @@ func TestSpecEstimator_EstimateCollectionSizeAndMissingBounds(t *testing.T) {
 		{name: "ternary union", expr: "flag ? items : other", wantBound: 10},
 		{name: "split call", expr: "'a,b,c'.split(',')", wantBound: 5},
 		{name: "unbounded parameter records missing bound", expr: "${parameters.unbounded}", wantBound: maxItemsInObject(2), wantMissing: true},
-		{name: "non-collection string is unknown", expr: "'hello'", wantBound: MaxForEachItemsPerRender, wantUnknown: true},
+		{name: "non-collection string is unknown", expr: "'hello'", wantBound: DefaultCELForEachLimit, wantUnknown: true},
 	}
 
 	for _, tc := range tests {

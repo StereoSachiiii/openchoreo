@@ -31,6 +31,7 @@ import (
 	"github.com/openchoreo/openchoreo/internal/controller/renderedrelease"
 	dpkubernetes "github.com/openchoreo/openchoreo/internal/dataplane/kubernetes"
 	"github.com/openchoreo/openchoreo/internal/labels"
+	"github.com/openchoreo/openchoreo/internal/limits"
 	"github.com/openchoreo/openchoreo/internal/networkpolicy"
 	componentpipeline "github.com/openchoreo/openchoreo/internal/pipeline/component"
 	pipelinecontext "github.com/openchoreo/openchoreo/internal/pipeline/component/context"
@@ -84,9 +85,9 @@ type Reconciler struct {
 	// This enables CEL environment caching across different component types and reconciliations.
 	Pipeline *componentpipeline.Pipeline
 
-	// CELCostLimit bounds the accumulated cost of a single CEL expression.
-	// Zero selects the template engine's built-in default.
-	CELCostLimit uint64
+	// CELLimits configures CEL execution ceilings for rendering.
+	// Zero fields select the built-in defaults.
+	CELLimits limits.CELExecutionLimits
 
 	// RenderTimeout bounds each rendering step of a reconcile separately, not the
 	// reconcile as a whole: a reconcile that renders more than once spends the
@@ -592,7 +593,7 @@ func (r *Reconciler) reconcileRelease(ctx context.Context, releaseBinding *openc
 
 	// Seed one cost budget for this reconcile's rendering. The budget is an inert context
 	// value carrying no deadline, so nothing else in the reconcile is affected by it.
-	ctx = template.WithReconcileBudget(ctx, r.CELCostLimit)
+	ctx = template.WithReconcileBudget(ctx, r.CELLimits.ExpressionLimit, r.CELLimits.BudgetFactor)
 
 	// Render resources using the shared pipeline instance. The pipeline derives its own
 	// render deadline, so it bounds this call alone: the status writes below run without
@@ -1722,7 +1723,7 @@ func (r *Reconciler) getDefaultNotificationChannelName(ctx context.Context, name
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.Pipeline == nil {
 		r.Pipeline = componentpipeline.NewPipeline(
-			componentpipeline.WithCostLimit(r.CELCostLimit),
+			componentpipeline.WithLimits(r.CELLimits),
 			componentpipeline.WithRenderTimeout(r.RenderTimeout),
 			componentpipeline.WithReferencedConfigRollout(r.ReferencedConfigRollout),
 		)

@@ -60,15 +60,15 @@ const (
 	// The control-plane chart states this same number as its celCostLimit default rather
 	// than leaving it at 0, so the two have to be changed together: a chart that pins the
 	// old value would otherwise keep overriding a new default here.
-	defaultCELCostLimit     uint64 = limits.DefaultCELCostLimit
+	defaultCELCostLimit     uint64 = limits.DefaultCELExpressionLimit
 	interruptCheckFrequency uint   = 100 // internal; how often ContextEval checks ctx. Not user-configurable.
 )
 
 // renderBudgetDefault is the fallback budget used when the caller's context carries none.
 // It bounds a single Render rather than a whole reconcile, scaling from e.costLimit via
-// limits.ReconcileBudget (5x per-expression limit, saturated on overflow).
+// limits.ReconcileBudget (e.budgetFactor * e.costLimit, saturated on overflow).
 func (e *Engine) renderBudgetDefault() uint64 {
-	return limits.ReconcileBudget(e.costLimit)
+	return limits.ReconcileBudget(e.costLimit, e.budgetFactor)
 }
 
 // WithCostLimit sets the maximum accumulated cost for a single CEL expression evaluation.
@@ -76,6 +76,31 @@ func (e *Engine) renderBudgetDefault() uint64 {
 func WithCostLimit(limit uint64) EngineOption {
 	return func(e *Engine) {
 		e.costLimit = limit
+	}
+}
+
+// WithBudgetFactor sets the multiplier scaling the expression limit into the render budget.
+// 0 selects limits.DefaultCELBudgetFactor.
+func WithBudgetFactor(factor uint64) EngineOption {
+	return func(e *Engine) {
+		e.budgetFactor = factor
+	}
+}
+
+// WithListsRangeLimit sets the maximum slice size for lists.range.
+// <= 0 selects limits.DefaultCELListsRangeLimit.
+func WithListsRangeLimit(limit int64) EngineOption {
+	return func(e *Engine) {
+		e.listsRangeLimit = limit
+	}
+}
+
+// WithLimits applies all configurable CEL execution limits from cfg.
+func WithLimits(cfg limits.CELExecutionLimits) EngineOption {
+	return func(e *Engine) {
+		e.costLimit = cfg.ExpressionLimit
+		e.budgetFactor = cfg.BudgetFactor
+		e.listsRangeLimit = cfg.ListsRangeLimit
 	}
 }
 

@@ -107,10 +107,12 @@ func outcomeForError(err error) string {
 
 // WebhookCostChecker executes admission cost analysis and update ratchets.
 type WebhookCostChecker struct {
-	mode      Mode
-	timeout   time.Duration
-	exprLimit uint64
-	budget    uint64
+	mode         Mode
+	timeout      time.Duration
+	exprLimit    uint64
+	budgetFactor uint64
+	budget       uint64
+	forEachLimit uint64
 }
 
 // NewWebhookCostChecker creates a cost checker configured via opts.
@@ -127,10 +129,21 @@ func NewWebhookCostChecker(opts ...Option) *WebhookCostChecker {
 		timeout = DefaultCostTimeout
 	}
 	return &WebhookCostChecker{
-		mode:      mode,
-		timeout:   timeout,
-		exprLimit: cfg.expressionLimit,
-		budget:    cfg.budget,
+		mode:         mode,
+		timeout:      timeout,
+		exprLimit:    cfg.expressionLimit,
+		budgetFactor: cfg.budgetFactor,
+		budget:       cfg.budget,
+		forEachLimit: cfg.forEachLimit,
+	}
+}
+
+func (c *WebhookCostChecker) estOptions() []Option {
+	return []Option{
+		WithExpressionLimit(c.exprLimit),
+		WithBudgetFactor(c.budgetFactor),
+		WithBudget(c.budget),
+		WithForEachLimit(c.forEachLimit),
 	}
 }
 
@@ -210,7 +223,7 @@ func (c *WebhookCostChecker) CheckCreate(
 	}
 
 	start := time.Now()
-	estOpts := []Option{WithExpressionLimit(c.exprLimit), WithBudget(c.budget)}
+	estOpts := c.estOptions()
 
 	var est TemplateEstimate
 	if err := runWithTimeout(ctx, c.timeout, func() error {
@@ -257,7 +270,7 @@ func (c *WebhookCostChecker) CheckUpdate(
 	}
 
 	start := time.Now()
-	estOpts := []Option{WithExpressionLimit(c.exprLimit), WithBudget(c.budget)}
+	estOpts := c.estOptions()
 
 	var oldEst, newEst TemplateEstimate
 	if err := runWithTimeout(ctx, c.timeout, func() error {

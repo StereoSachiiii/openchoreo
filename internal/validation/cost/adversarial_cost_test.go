@@ -114,21 +114,21 @@ func TestWorstCase_SingleExpressions(t *testing.T) {
 			inputMap := map[string]any{"items": slice}
 
 			// 1. Evaluate with Production Per-Expression Limit (DefaultCELCostLimit = 1,000,000)
-			prgProd, err := env.Program(ast, cel.CostLimit(limits.DefaultCELCostLimit))
+			prgProd, err := env.Program(ast, cel.CostLimit(limits.DefaultCELExpressionLimit))
 			if err != nil {
 				t.Fatalf("Program prod: %v", err)
 			}
 			_, _, errProd := prgProd.Eval(inputMap)
 			if tc.expectTrip {
 				if errProd == nil {
-					t.Fatalf("expected expression %s to trip %d cost limit, but it passed!", tc.name, limits.DefaultCELCostLimit)
+					t.Fatalf("expected expression %s to trip %d cost limit, but it passed!", tc.name, limits.DefaultCELExpressionLimit)
 				}
 				t.Logf("PROD GUARD: %s successfully tripped cost limit as expected: %v", tc.name, errProd)
 			} else {
 				if errProd != nil {
-					t.Fatalf("expected expression %s to pass within %d cost limit, but failed: %v", tc.name, limits.DefaultCELCostLimit, errProd)
+					t.Fatalf("expected expression %s to pass within %d cost limit, but failed: %v", tc.name, limits.DefaultCELExpressionLimit, errProd)
 				}
-				t.Logf("PROD ADMITTED: %s successfully evaluated within %d limit", tc.name, limits.DefaultCELCostLimit)
+				t.Logf("PROD ADMITTED: %s successfully evaluated within %d limit", tc.name, limits.DefaultCELExpressionLimit)
 			}
 
 			// 2. Counterfactual: Evaluate without 2M cap to measure true worst-case units and time

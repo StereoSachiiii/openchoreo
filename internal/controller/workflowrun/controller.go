@@ -26,6 +26,7 @@ import (
 	"github.com/openchoreo/openchoreo/internal/cmdutil"
 	"github.com/openchoreo/openchoreo/internal/controller"
 	argoproj "github.com/openchoreo/openchoreo/internal/dataplane/kubernetes/types/argoproj.io/workflow/v1alpha1"
+	"github.com/openchoreo/openchoreo/internal/limits"
 	workflowpipeline "github.com/openchoreo/openchoreo/internal/pipeline/workflow"
 	"github.com/openchoreo/openchoreo/internal/template"
 )
@@ -40,9 +41,9 @@ type Reconciler struct {
 	// This enables CEL environment caching across different workflow runs and reconciliations.
 	Pipeline *workflowpipeline.Pipeline
 
-	// CELCostLimit bounds the accumulated cost of a single CEL expression.
-	// Zero selects the template engine's built-in default.
-	CELCostLimit uint64
+	// CELLimits configures CEL execution ceilings for rendering.
+	// Zero fields select the built-in defaults.
+	CELLimits limits.CELExecutionLimits
 
 	// RenderTimeout bounds each rendering step of a reconcile separately, not the
 	// reconcile as a whole: a reconcile that renders more than once spends the
@@ -230,7 +231,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 	// those renders and the pipeline render below share a single pool. The budget is an
 	// inert context value carrying no deadline - each render derives its own - so it
 	// rides ctx and the cluster reads interleaved with rendering are unaffected.
-	ctx = template.WithReconcileBudget(ctx, r.CELCostLimit)
+	ctx = template.WithReconcileBudget(ctx, r.CELLimits.ExpressionLimit, r.CELLimits.BudgetFactor)
 
 	// Resolve externalRefs if declared in the Workflow spec.
 	if len(workflow.Spec.ExternalRefs) > 0 {
@@ -490,7 +491,7 @@ func (r *Reconciler) getWorkflowPlaneClient(workflowPlaneResult *controller.Work
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.Pipeline == nil {
 		r.Pipeline = workflowpipeline.NewPipeline(
-			workflowpipeline.WithCostLimit(r.CELCostLimit),
+			workflowpipeline.WithLimits(r.CELLimits),
 			workflowpipeline.WithRenderTimeout(r.RenderTimeout),
 		)
 	}

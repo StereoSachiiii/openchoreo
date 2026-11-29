@@ -28,17 +28,18 @@ import (
 // TestCapsParity verifies that static and runtime paths share identical limits.
 func TestCapsParity(t *testing.T) {
 	// 1. Lists.range cap parity
-	assert.Equal(t, int64(10_000), limits.MaxListsRangeSize)
+	assert.Equal(t, int64(10_000), limits.DefaultCELListsRangeLimit)
 
-	// 2. ForEach cap parity (MaxForEachItemsPerRender = 2500)
-	assert.Equal(t, uint64(2_500), limits.MaxForEachItemsPerRender)
+	// 2. ForEach cap parity (DefaultCELForEachLimit = 2500)
+	assert.Equal(t, uint64(2_500), limits.DefaultCELForEachLimit)
 
 	// 3. Render budget factor & ReconcileBudget derivation (including overflow saturation)
-	assert.Equal(t, uint64(5), limits.RenderBudgetFactor)
-	assert.Equal(t, 4_000_000*limits.RenderBudgetFactor, limits.ReconcileBudget(4_000_000))
-	assert.Equal(t, limits.DefaultCELCostLimit*limits.RenderBudgetFactor, limits.ReconcileBudget(0))
-	assert.Equal(t, uint64(math.MaxUint64), limits.ReconcileBudget(math.MaxUint64))
-	assert.Equal(t, uint64(math.MaxUint64), limits.ReconcileBudget(math.MaxUint64/limits.RenderBudgetFactor+1))
+	assert.Equal(t, uint64(5), limits.DefaultCELBudgetFactor)
+	assert.Equal(t, 4_000_000*limits.DefaultCELBudgetFactor, limits.ReconcileBudget(4_000_000, 0))
+	assert.Equal(t, limits.DefaultCELExpressionLimit*limits.DefaultCELBudgetFactor, limits.ReconcileBudget(0, 0))
+	assert.Equal(t, uint64(4_000_000*3), limits.ReconcileBudget(4_000_000, 3))
+	assert.Equal(t, uint64(math.MaxUint64), limits.ReconcileBudget(math.MaxUint64, 0))
+	assert.Equal(t, uint64(math.MaxUint64), limits.ReconcileBudget(math.MaxUint64/limits.DefaultCELBudgetFactor+1, 0))
 }
 
 const kindComponentType = "ComponentType"

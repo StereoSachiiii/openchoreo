@@ -61,18 +61,20 @@ type SpecEstimator struct {
 	coster          *declTypeCostEstimator
 	expressionLimit uint64
 	budget          uint64
+	forEachLimit    uint64
 	validations     *ResourceScope
 	resources       []*ResourceScope
 }
 
 // NewSpecEstimator creates an estimator for a CR spec using the given root DeclTypes and budget options.
-// Without options it uses DefaultCELCostLimit and MaxCumulativeRenderBudget.
+// Without options it uses DefaultCELExpressionLimit, DefaultCELRenderBudget, and DefaultCELForEachLimit.
 func NewSpecEstimator(roots map[string]*apiservercel.DeclType, opts ...Option) *SpecEstimator {
 	cfg := resolveBudgetConfig(opts)
 	return &SpecEstimator{
 		coster:          newDeclTypeCostEstimator(roots),
 		expressionLimit: cfg.expressionLimit,
 		budget:          cfg.budget,
+		forEachLimit:    cfg.forEachLimit,
 	}
 }
 
@@ -83,21 +85,25 @@ func (e *SpecEstimator) EstimateExpr(env *cel.Env, fieldPath, rawExpr string) Ex
 
 // EstimateCollectionSize computes the worst-case iteration count for a forEach collection expression
 // using cel-go's static cost size propagation (literals, comprehensions, +, ternaries, and custom functions).
-// Returns (MaxForEachItemsPerRender, true, nil) when the expression cannot be compiled, is not a collection,
+// Returns (forEachLimit, true, nil) when the expression cannot be compiled, is not a collection,
 // or has no resolvable size bound.
 func (e *SpecEstimator) EstimateCollectionSize(env *cel.Env, rawExpr string) (uint64, bool, []MissingBound) {
+	forEachCap := DefaultCELForEachLimit
+	if e != nil && e.forEachLimit > 0 {
+		forEachCap = e.forEachLimit
+	}
 	ast, argID, ok := compileCollectionSize(env, rawExpr)
 	if !ok || e == nil || e.coster == nil {
-		return MaxForEachItemsPerRender, true, nil
+		return forEachCap, true, nil
 	}
 
 	recCoster, rec := e.coster.withRecorder()
 	capture := &collectionSizeCapture{CostEstimator: recCoster, targetID: argID}
 	if _, err := env.EstimateCost(ast, capture); err != nil {
-		return MaxForEachItemsPerRender, true, nil
+		return forEachCap, true, nil
 	}
 	if capture.size == nil {
-		return MaxForEachItemsPerRender, true, rec.bounds
+		return forEachCap, true, rec.bounds
 	}
 	return capture.size.Max, false, rec.bounds
 }
@@ -223,9 +229,13 @@ func (e *SpecEstimator) Result() TemplateEstimate {
 		violations = append(violations, r.violations(rEst, e.expressionLimit)...)
 	}
 
-	if totalExpansions > MaxForEachItemsPerRender {
+	forEachCap := e.forEachLimit
+	if forEachCap == 0 {
+		forEachCap = DefaultCELForEachLimit
+	}
+	if totalExpansions > forEachCap {
 		anyOverBudget = true
-		violations = append(violations, buildRenderCapViolation(e.resources, totalExpansions))
+		violations = append(violations, buildRenderCapViolation(e.resources, totalExpansions, forEachCap))
 	}
 
 	if totalCost > e.budget {
@@ -260,12 +270,12 @@ func (e *SpecEstimator) Result() TemplateEstimate {
 	}
 }
 
-func buildRenderCapViolation(resources []*ResourceScope, totalExpansions uint64) Violation {
+func buildRenderCapViolation(resources []*ResourceScope, totalExpansions, forEachCap uint64) Violation {
 	v := Violation{
 		Key:    "template:renderCap",
 		Kind:   ViolationKindRenderCap,
 		Actual: totalExpansions,
-		Limit:  MaxForEachItemsPerRender,
+		Limit:  forEachCap,
 	}
 	var maxBound uint64
 	for _, r := range resources {

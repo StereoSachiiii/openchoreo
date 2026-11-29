@@ -27,6 +27,7 @@ import (
 	"github.com/openchoreo/openchoreo/internal/controller/renderedrelease"
 	dpkubernetes "github.com/openchoreo/openchoreo/internal/dataplane/kubernetes"
 	"github.com/openchoreo/openchoreo/internal/labels"
+	"github.com/openchoreo/openchoreo/internal/limits"
 	"github.com/openchoreo/openchoreo/internal/localdevaddresses"
 	resourcepipeline "github.com/openchoreo/openchoreo/internal/pipeline/resource"
 	"github.com/openchoreo/openchoreo/internal/template"
@@ -44,9 +45,9 @@ type Reconciler struct {
 	// to keep them warm.
 	Pipeline *resourcepipeline.Pipeline
 
-	// CELCostLimit bounds the accumulated cost of a single CEL expression.
-	// Zero selects the template engine's built-in default.
-	CELCostLimit uint64
+	// CELLimits configures CEL execution ceilings for rendering.
+	// Zero fields select the built-in defaults.
+	CELLimits limits.CELExecutionLimits
 
 	// RenderTimeout bounds each rendering step of a reconcile separately, not the
 	// reconcile as a whole: a reconcile that renders more than once spends the
@@ -197,7 +198,7 @@ func (r *Reconciler) reconcile(ctx context.Context, old, binding *openchoreov1al
 	// resolution and every readyWhen evaluation draw from the same pool. The budget is an
 	// inert context value carrying no deadline, so it rides ctx from here on rather than
 	// needing a second context threaded to whatever renders.
-	ctx = template.WithReconcileBudget(ctx, r.CELCostLimit)
+	ctx = template.WithReconcileBudget(ctx, r.CELLimits.ExpressionLimit, r.CELLimits.BudgetFactor)
 
 	rr, err := r.renderAndEmit(ctx, binding, release, environment, dataPlane, resource, project)
 	if err != nil {
@@ -484,7 +485,7 @@ func validateReleaseOwner(release *openchoreov1alpha1.ResourceRelease, binding *
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.Pipeline == nil {
 		r.Pipeline = resourcepipeline.NewPipeline(
-			resourcepipeline.WithCostLimit(r.CELCostLimit),
+			resourcepipeline.WithLimits(r.CELLimits),
 			resourcepipeline.WithRenderTimeout(r.RenderTimeout),
 		)
 	}

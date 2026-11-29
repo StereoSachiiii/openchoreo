@@ -133,20 +133,20 @@ func TestToIterableItemsRejectsOversizedForEach(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := ToIterableItems(t.Context(), tc.build(maxForEachItemsPerRender))
+			got, err := ToIterableItems(t.Context(), tc.build(defaultForEachLimit))
 			if err != nil {
-				t.Fatalf("ToIterableItems() with %d items: unexpected error = %v", maxForEachItemsPerRender, err)
+				t.Fatalf("ToIterableItems() with %d items: unexpected error = %v", defaultForEachLimit, err)
 			}
-			if len(got) != maxForEachItemsPerRender {
-				t.Fatalf("ToIterableItems() returned %d items, want %d", len(got), maxForEachItemsPerRender)
+			if len(got) != defaultForEachLimit {
+				t.Fatalf("ToIterableItems() returned %d items, want %d", len(got), defaultForEachLimit)
 			}
 
-			over := maxForEachItemsPerRender + 1
+			over := defaultForEachLimit + 1
 			got, err = ToIterableItems(t.Context(), tc.build(over))
 			if err == nil {
 				t.Fatalf("ToIterableItems() with %d items: expected error, got %d items", over, len(got))
 			}
-			want := fmt.Sprintf("forEach expanded to %d items, exceeding the limit of %d", over, maxForEachItemsPerRender)
+			want := fmt.Sprintf("forEach expanded to %d items, exceeding the limit of %d", over, defaultForEachLimit)
 			if !strings.Contains(err.Error(), want) {
 				t.Fatalf("ToIterableItems() error = %v, want it to contain %q", err, want)
 			}
@@ -161,18 +161,18 @@ func TestToIterableItemsRejectsOversizedForEach(t *testing.T) {
 }
 
 func TestToIterableItemsRejectsCumulativeExpansion(t *testing.T) {
-	ctx := WithForEachBudget(t.Context())
+	ctx := WithForEachBudget(t.Context(), 0)
 	items := make([]any, 500)
 
-	// Fill up to maxForEachItemsPerRender
+	// Fill up to defaultForEachLimit
 	var total int
-	for total+500 <= maxForEachItemsPerRender {
+	for total+500 <= defaultForEachLimit {
 		if _, err := ToIterableItems(ctx, items); err != nil {
 			t.Fatalf("expansion at total %d unexpectedly exceeded limit: %v", total, err)
 		}
 		total += 500
 	}
-	if rem := maxForEachItemsPerRender - total; rem > 0 {
+	if rem := defaultForEachLimit - total; rem > 0 {
 		remItems := make([]any, rem)
 		if _, err := ToIterableItems(ctx, remItems); err != nil {
 			t.Fatalf("remainder expansion unexpectedly failed: %v", err)
@@ -181,9 +181,9 @@ func TestToIterableItemsRejectsCumulativeExpansion(t *testing.T) {
 
 	_, err := ToIterableItems(ctx, []any{"one more"})
 	if err == nil {
-		t.Fatalf("ToIterableItems() allowed expansion past cumulative cap of %d", maxForEachItemsPerRender)
+		t.Fatalf("ToIterableItems() allowed expansion past cumulative cap of %d", defaultForEachLimit)
 	}
-	want := fmt.Sprintf("exceed the cumulative limit of %d", maxForEachItemsPerRender)
+	want := fmt.Sprintf("exceed the cumulative limit of %d", defaultForEachLimit)
 	if !strings.Contains(err.Error(), want) {
 		t.Fatalf("ToIterableItems() error = %v, want it to contain %q", err, want)
 	}

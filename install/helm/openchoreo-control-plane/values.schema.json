@@ -2192,6 +2192,34 @@
               "title": "celCostMode",
               "type": "string"
             },
+            "celBudgetFactor": {
+              "default": 5,
+              "description": "Multiplier scaling celCostLimit into the cumulative reconcile render budget; 0 selects the built-in default (5).",
+              "minimum": 0,
+              "title": "celBudgetFactor",
+              "type": "integer"
+            },
+            "celForEachLimit": {
+              "default": 2500,
+              "description": "Maximum cumulative forEach expansions across a single render pass; 0 selects the built-in default (2500).",
+              "minimum": 0,
+              "title": "celForEachLimit",
+              "type": "integer"
+            },
+            "celPatchLimit": {
+              "default": 2500,
+              "description": "Maximum cumulative trait JSON Patch operations applied across a single render pass; 0 selects the built-in default (2500).",
+              "minimum": 0,
+              "title": "celPatchLimit",
+              "type": "integer"
+            },
+            "celListsRangeLimit": {
+              "default": 10000,
+              "description": "Maximum slice size allowed in CEL lists.range(); 0 selects the built-in default (10000).",
+              "minimum": 0,
+              "title": "celListsRangeLimit",
+              "type": "integer"
+            },
             "env": {
               "additionalProperties": false,
               "description": "Environment variables for the controller-manager",

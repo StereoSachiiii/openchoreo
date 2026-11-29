@@ -19,9 +19,30 @@ func WithBudget(budget uint64) Option {
 	return func(c *budgetConfig) { c.budget = budget }
 }
 
-// WithExpressionLimit sets the per-expression cost ceiling. Zero means DefaultCELCostLimit.
+// WithExpressionLimit sets the per-expression cost ceiling. Zero means DefaultCELExpressionLimit.
 func WithExpressionLimit(limit uint64) Option {
 	return func(c *budgetConfig) { c.expressionLimit = limit }
+}
+
+// WithBudgetFactor sets the multiplier scaling expressionLimit into the render budget.
+// Zero means DefaultCELBudgetFactor.
+func WithBudgetFactor(factor uint64) Option {
+	return func(c *budgetConfig) { c.budgetFactor = factor }
+}
+
+// WithForEachLimit sets the cumulative forEach expansion cap per render.
+// Zero means DefaultCELForEachLimit.
+func WithForEachLimit(limit uint64) Option {
+	return func(c *budgetConfig) { c.forEachLimit = limit }
+}
+
+// WithLimits applies all configurable CEL execution limits from cfg.
+func WithLimits(cfg limits.CELExecutionLimits) Option {
+	return func(c *budgetConfig) {
+		c.expressionLimit = cfg.ExpressionLimit
+		c.budgetFactor = cfg.BudgetFactor
+		c.forEachLimit = cfg.ForEachLimit
+	}
 }
 
 // WithMode sets the webhook enforcement mode (off, warn, or enforce).
@@ -39,25 +60,34 @@ func WithTimeout(timeout time.Duration) Option {
 // budgetConfig holds the resolved ceilings and webhook checker settings.
 type budgetConfig struct {
 	expressionLimit uint64
+	budgetFactor    uint64
 	budget          uint64
+	forEachLimit    uint64
 	mode            Mode
 	timeout         time.Duration
 }
 
 // resolveBudgetConfig applies opts and fills in defaults:
-//   - expressionLimit defaults to DefaultCELCostLimit;
-//   - budget defaults to limits.ReconcileBudget(expressionLimit)
-//     (MaxCumulativeRenderBudget for the default expression limit).
+//   - expressionLimit defaults to DefaultCELExpressionLimit;
+//   - budgetFactor defaults to DefaultCELBudgetFactor;
+//   - budget defaults to limits.ReconcileBudget(expressionLimit, budgetFactor);
+//   - forEachLimit defaults to DefaultCELForEachLimit.
 func resolveBudgetConfig(opts []Option) budgetConfig {
 	var c budgetConfig
 	for _, opt := range opts {
 		opt(&c)
 	}
 	if c.expressionLimit == 0 {
-		c.expressionLimit = DefaultCELCostLimit
+		c.expressionLimit = DefaultCELExpressionLimit
+	}
+	if c.budgetFactor == 0 {
+		c.budgetFactor = DefaultCELBudgetFactor
 	}
 	if c.budget == 0 {
-		c.budget = limits.ReconcileBudget(c.expressionLimit)
+		c.budget = limits.ReconcileBudget(c.expressionLimit, c.budgetFactor)
+	}
+	if c.forEachLimit == 0 {
+		c.forEachLimit = DefaultCELForEachLimit
 	}
 	return c
 }
@@ -67,9 +97,10 @@ type EstimateFunc func(opts ...Option) (TemplateEstimate, error)
 
 // Runtime render and loop budget constants.
 const (
-	DefaultCELCostLimit              = limits.DefaultCELCostLimit
-	MaxCumulativeRenderBudget        = limits.MaxCumulativeRenderBudget
-	MaxForEachItemsPerRender         = limits.MaxForEachItemsPerRender
+	DefaultCELExpressionLimit        = limits.DefaultCELExpressionLimit
+	DefaultCELBudgetFactor           = limits.DefaultCELBudgetFactor
+	DefaultCELRenderBudget           = limits.DefaultCELRenderBudget
+	DefaultCELForEachLimit           = limits.DefaultCELForEachLimit
 	InterpolationBaseCharge   uint64 = 1
 )
 

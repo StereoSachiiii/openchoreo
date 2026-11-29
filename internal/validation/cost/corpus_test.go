@@ -141,7 +141,7 @@ func evaluateCorpusComponentType(t *testing.T, file, doc string, header corpusDo
 	assert.NoError(t, err, "[%s %s] estimation error", header.Kind, header.Metadata.Name)
 	if strings.Contains(file, "getting-started") {
 		assert.Equal(t, cost.VerdictWithinBudget, tEst.Verdict, "[%s %s] verdict must be WITHIN BUDGET", header.Kind, header.Metadata.Name)
-		assert.LessOrEqual(t, tEst.TotalCost, cost.MaxCumulativeRenderBudget, "[%s %s] cost over budget", header.Kind, header.Metadata.Name)
+		assert.LessOrEqual(t, tEst.TotalCost, cost.DefaultCELRenderBudget, "[%s %s] cost over budget", header.Kind, header.Metadata.Name)
 	} else {
 		t.Logf("[%s %s] estimate: cost=%d, verdict=%s", header.Kind, header.Metadata.Name, tEst.TotalCost, tEst.Verdict)
 	}

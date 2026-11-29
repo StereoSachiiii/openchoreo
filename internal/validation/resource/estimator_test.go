@@ -40,7 +40,7 @@ func TestEstimateResourceTypeSpec_WithinBudget(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, cost.VerdictWithinBudget, est.Verdict)
 	assert.True(t, est.TotalCost > 0)
-	assert.True(t, est.TotalCost <= cost.MaxCumulativeRenderBudget)
+	assert.True(t, est.TotalCost <= cost.DefaultCELRenderBudget)
 }
 
 func TestEstimateResourceTypeSpec_OverBudget(t *testing.T) {

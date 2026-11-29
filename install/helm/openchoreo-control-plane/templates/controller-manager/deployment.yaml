@@ -93,6 +93,18 @@ spec:
         {{- if .Values.controllerManager.manager.celCostMode }}
         - --cel-cost-mode={{ .Values.controllerManager.manager.celCostMode }}
         {{- end }}
+        {{- if not (kindIs "invalid" .Values.controllerManager.manager.celBudgetFactor) }}
+        - --cel-budget-factor={{ int64 .Values.controllerManager.manager.celBudgetFactor }}
+        {{- end }}
+        {{- if not (kindIs "invalid" .Values.controllerManager.manager.celForEachLimit) }}
+        - --cel-foreach-limit={{ int64 .Values.controllerManager.manager.celForEachLimit }}
+        {{- end }}
+        {{- if not (kindIs "invalid" .Values.controllerManager.manager.celPatchLimit) }}
+        - --cel-patch-limit={{ int64 .Values.controllerManager.manager.celPatchLimit }}
+        {{- end }}
+        {{- if not (kindIs "invalid" .Values.controllerManager.manager.celListsRangeLimit) }}
+        - --cel-lists-range-limit={{ int64 .Values.controllerManager.manager.celListsRangeLimit }}
+        {{- end }}
         {{- if and .Values.controllerManager.manager.renderTimeout (ne .Values.controllerManager.manager.renderTimeout "0") }}
         - --render-timeout={{ .Values.controllerManager.manager.renderTimeout }}
         {{- end }}
