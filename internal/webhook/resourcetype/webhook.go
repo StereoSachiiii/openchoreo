@@ -60,18 +60,18 @@ func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (adm
 	}
 	resourcetypelog.Info("Validation for ResourceType upon creation", "name", rt.GetName())
 
-	paramSchema, envConfigSchema, errs := resourcevalidation.ValidateResourceTypeSpecWithSchemas(&rt.Spec, field.NewPath("spec"))
+	valSchemas, errs := resourcevalidation.ValidateResourceTypeSpecWithSchemas(&rt.Spec, field.NewPath("spec"))
 	errs = append(errs, resourcevalidation.ValidateLocalDevAddressesAnnotation(
 		rt.Annotations, rt.Spec.Outputs, field.NewPath("metadata", "annotations"))...)
 	if len(errs) > 0 {
 		return nil, apierrors.NewInvalid(rt.GroupVersionKind().GroupKind(), rt.GetName(), errs)
 	}
 
-	schemas := cost.SchemaPair{Parameters: paramSchema, EnvironmentConfigs: envConfigSchema}
-	return v.costChecker.CheckCreate(ctx, "ResourceType", rt.GetName(), schemas,
+	costWarnings, err := v.costChecker.CheckCreate(ctx, "ResourceType", rt.GetName(),
 		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
-			return resourcevalidation.Estimate(rt.Spec, schemas.Parameters, schemas.EnvironmentConfigs, opts...)
+			return resourcevalidation.Estimate(rt.Spec, valSchemas.Parameters, valSchemas.EnvironmentConfigs, opts...)
 		})
+	return costWarnings, err
 }
 
 // ValidateUpdate re-runs the validator on the new object. Spec immutability
@@ -88,7 +88,7 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 	}
 	resourcetypelog.Info("Validation for ResourceType upon update", "name", rt.GetName())
 
-	paramSchema, envConfigSchema, errs := resourcevalidation.ValidateResourceTypeSpecWithSchemas(&rt.Spec, field.NewPath("spec"))
+	valSchemas, errs := resourcevalidation.ValidateResourceTypeSpecWithSchemas(&rt.Spec, field.NewPath("spec"))
 	errs = append(errs, resourcevalidation.ValidateLocalDevAddressesAnnotation(
 		rt.Annotations, rt.Spec.Outputs, field.NewPath("metadata", "annotations"))...)
 	if len(errs) > 0 {
@@ -99,20 +99,21 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 		return nil, nil
 	}
 
-	oldParamSchema, oldEnvSchema := schemautil.ExtractSchemasBestEffort(
-		oldRT.Spec.Parameters, oldRT.Spec.EnvironmentConfigs,
-	)
-	oldSchemas := cost.SchemaPair{Parameters: oldParamSchema, EnvironmentConfigs: oldEnvSchema}
-	newSchemas := cost.SchemaPair{Parameters: paramSchema, EnvironmentConfigs: envConfigSchema}
-
-	return v.costChecker.CheckUpdate(ctx, "ResourceType", rt.GetName(), newSchemas,
+	costWarnings, err := v.costChecker.CheckUpdate(ctx, "ResourceType", rt.GetName(),
 		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
-			return resourcevalidation.Estimate(oldRT.Spec, oldSchemas.Parameters, oldSchemas.EnvironmentConfigs, opts...)
+			oldParamSchema, oldEnvSchema, err := schemautil.ExtractSchemasStrict(
+				oldRT.Spec.Parameters, oldRT.Spec.EnvironmentConfigs,
+			)
+			if err != nil {
+				return cost.TemplateEstimate{}, err
+			}
+			return resourcevalidation.Estimate(oldRT.Spec, oldParamSchema, oldEnvSchema, opts...)
 		},
 		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
-			return resourcevalidation.Estimate(rt.Spec, newSchemas.Parameters, newSchemas.EnvironmentConfigs, opts...)
+			return resourcevalidation.Estimate(rt.Spec, valSchemas.Parameters, valSchemas.EnvironmentConfigs, opts...)
 		},
 	)
+	return costWarnings, err
 }
 
 // ValidateDelete is a no-op. ResourceType deletion is gated by RBAC and the

@@ -21,7 +21,7 @@ Four layers cover what the others cannot see, plus a wall-clock backstop:
 | `cel.CostLimit` | One expression at runtime | `1,000,000` units | `ErrCostLimitExceeded` |
 | `CostBudget` | Attached: one reconcile; fallback: one `Render` | cost limit × 5 (`5,000,000` units) | `ErrCostBudgetExceeded` |
 | Custom-function estimator | `oc_*` data traversal (static & runtime) | same tracker as the limit | (feeds the bounds above) |
-| `forEach` caps | Per loop / cumulative per render | `500` / `2,500` | `ErrExpansionLimitExceeded` / admission rejection |
+| `forEach` render cap | Cumulative per render | `2,500` | `ErrExpansionLimitExceeded` / admission rejection |
 | Patch operations | Per component render | `2,500` | `ErrExpansionLimitExceeded` |
 | `lists.range` size | Elements per call | `10,000` | plain evaluation error |
 | Render timeout | Wall clock per rendering step | disabled (`0`) | `context.DeadlineExceeded` |
@@ -78,13 +78,13 @@ traverses:
 4. **Multiplicative `forEach` scaling.**
    When a resource template or trait rule declares `forEach: ${...}`, the static cost of
    every inner expression is multiplied by the upper bound of the `forEach` collection
-   (capped at `500` items per loop and `2,500` cumulative expansions per render).
+   (governed by the cumulative `2,500` render cap across all template resources).
 
 ### Universal non-increasing ratchet (compatibility for existing templates)
 
 To ensure existing or legacy templates can be updated safely without downtime, admission
-updates are governed by a 4-rule non-increasing ratchet (`judgeRatchet` in
-`internal/validation/cost/ratchet.go`). When a template update is `WITHIN BUDGET`, it is
+updates are governed by a 4-rule non-increasing ratchet (`Regressions(prev)` in
+`internal/validation/cost/types.go`). When a template update is `WITHIN BUDGET`, it is
 admitted immediately without evaluating the old baseline. Otherwise, `CheckUpdate` evaluates
 the old baseline lazily and admits the update if and only if none of four invariants regress:
 
@@ -106,9 +106,9 @@ the old baseline lazily and admits the update if and only if none of four invari
 
 #### 1. Missing `maxItems` on an iterated parameter
 ```text
-ComponentType "router" CEL cost verdict: OVER BUDGET (estimated cost 14680065 / budget 1000000)
+ComponentType "router" CEL cost verdict: OVER BUDGET (estimated cost 14680065 / budget 5000000)
 Missing OpenAPI Schema Constraints Detected:
-• Field "parameters.routes" has no maxItems in the openAPIV3Schema...
+• Field "parameters.routes": missing maxItems (assumed 524287 items)...
 ```
 **Fix:** Declare an explicit `maxItems` bound in `openAPIV3Schema`:
 ```yaml
@@ -126,9 +126,9 @@ spec:
 
 #### 2. Nested comprehensions ($O(N^2)$ / $O(N^3)$)
 ```text
-ComponentType "heavy-app" CEL cost verdict: OVER BUDGET (estimated cost 2001001 / limit 1000000)
+ComponentType "heavy-app" CEL cost verdict: OVER BUDGET (estimated cost 2001001 / budget 5000000)
 Violations & Remediation Guidance:
-  * Resource "deployment": nested loops over collections: Fix: set maxLength on elements, lower maxItems in openAPIV3Schema, or avoid nesting loops over the same field
+  * Resource "deployment" (resources[deployment].template...): expression "..." cost 2001001 / limit 1000000: cost exceeded single expression limit; simplify nested comprehensions or reduce collection bounds. Fix: reduce maxItems in openAPIV3Schema or split logic across separate resources
 ```
 **Fix:** Avoid nesting `.map()` / `.filter()` over the same collection, or tighten `maxItems`
 on the outer and inner arrays so the product stays well below `1,000,000` units.
@@ -187,18 +187,10 @@ Fan-out happens *between* evaluations, where neither the single-expression limit
 CEL meter tracks resource multiplication: one cheap `forEach` expression can drive
 thousands of sub-renders.
 
-- **`forEach` item cap (`500` per loop, `limits.MaxForEachItemsPerLoop`).** Checked both
-  statically at admission and before any copying or fan-out at runtime, so an oversized
-  collection costs only the length check. It applies to every `forEach` — resource-level,
-  trait create, trait patch and trait remove alike — because all of them funnel through
-  `renderer.ToIterableItems`. `500` covers what templates actually iterate over: a
-  component's config files, mounts, routes and containers (~13.5 ms resource materialization).
-- **Cumulative `forEach` cap (`2,500` per render, `limits.MaxForEachItemsPerRender`).**
-  Many legal loops can recreate a large workload in total; this bounds their sum (~56 ms
-  resource materialization) so a full reconcile stays under 500 ms. The per-loop cap cannot stand in for
-  it, because the number of `forEach` sites is a product of nested arrays — a
-  ComponentType's `resources`, and the `creates` of each trait bound to the component — and
-  bounding each array on its own leaves their product free to grow.
+- **Cumulative `forEach` render cap (`2,500` per render, `limits.MaxForEachItemsPerRender`).**
+  Bounded both statically at admission and before sub-render fan-out at runtime, so an oversized
+  collection costs only the length check. It bounds worst-case materialization work (~56 ms
+  resource materialization) across all `forEach` expansions in a template reconcile.
 - **Patch operation cap (`2,500` per component render, `limits.MaxPatchOperations`).**
   Counts targets × operations, so a trait patching many targets is bounded even when each
   patch is small. The error names the running total the batch would have reached, which is
@@ -264,13 +256,14 @@ Settings are cluster-wide, applied to the admission webhooks and rendering recon
 |---|---|---|---|---|
 | `--cel-cost-limit` | `CEL_COST_LIMIT` | `controllerManager.manager.celCostLimit` | `0` (built-in `1000000`) | `1000000` |
 | `--render-timeout` | `RENDER_TIMEOUT` | `controllerManager.manager.renderTimeout` | `0` (disabled) | `"0"` |
-| `--cel-cost-mode` | `CEL_COST_MODE` | N/A | `warn` (`warn`, `enforce`, `off`) | N/A |
+| `--cel-cost-mode` | `CEL_COST_MODE` | `controllerManager.manager.celCostMode` | `warn` (`warn`, `enforce`, `off`) | `warn` |
 
 The two cost-limit defaults describe the same bound. `0` means "use the built-in limit",
 and the chart states that limit — `limits.DefaultCELCostLimit` in `internal/limits/limits.go`
 — outright, so an operator reading `values.yaml` sees the number rather than an indirection.
-The two therefore have to be changed together. The chart omits the flag entirely when the
-value is `0`, so an operator can still hand the decision back to the controller.
+The two therefore have to be changed together. Setting `celCostLimit: 0` in the chart
+passes `--cel-cost-limit=0` explicitly so the controller uses its built-in default even
+when `CEL_COST_LIMIT` is present in the pod environment.
 
 To switch admission enforcement between warning and blocking modes during rollout:
 
@@ -289,6 +282,8 @@ escape hatch for a legitimate template, not a tuning knob.
 
 ## Known limitations
 
+- **Project-scoped templates (`ProjectType` / `ClusterProjectType`):** Handled at runtime
+  via controller execution budgets rather than statically cost-checked by admission webhooks.
 - **Mutually exclusive `includeWhen` resources:** When a template defines mutually exclusive
   resources (for example, `includeWhen: ${parameters.mode == "a"}` vs
   `includeWhen: ${parameters.mode == "b"}`), the static aggregator conservatively sums the
@@ -298,12 +293,6 @@ escape hatch for a legitimate template, not a tuning knob.
   onto the enclosing type; branch-specific field discrimination falls back to worst-case
   branch bounds. (`allOf` intersections take the minimum explicitly declared bound across
   branches, recursively across overlapping properties.)
-- **Explicitly bounded `forEach` loops with `maxItems > 500`:** When an author omits
-  `maxItems`/`maxProperties` on a `forEach` parameter, the loop retains the ~1.5 MiB physical
-  ceiling and is rejected in `enforce` mode with missing-bound remediation. When an author
-  *explicitly* declares `maxItems > 500` (for example, on a `.filter(...)` loop whose runtime
-  output is smaller), static estimation clamps the loop multiplier to the 500-item runtime
-  per-loop cap and emits a non-blocking admission warning instead of false-positiving.
 - **Authorization CEL runtime:** The authorization engine (`internal/authz`) is separate
   from template rendering and is not covered by these template guards.
 - **Whole-collection copy-through:** Whole-collection identifier references

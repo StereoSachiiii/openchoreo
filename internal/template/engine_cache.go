@@ -64,28 +64,11 @@ const (
 	interruptCheckFrequency uint   = 100 // internal; how often ContextEval checks ctx. Not user-configurable.
 )
 
-// renderBudgetFactor scales the resolved per-expression cost limit into the
-// per-reconcile (or per-Render fallback) cumulative budget. An operator raising the
-// cost limit proportionally raises the budget.
-//
-// Sized so the budget leaves at least 10x headroom over the heaviest legitimate
-// reconcile measured across all four pipelines:
-// ceil((Rmax_global x 10) / defaultCELCostLimit) = ceil(694,370 / 2,000,000) = 1.
-// Rmax_global is 69,437, the component pipeline's heaviest whole render. Whole reconciles
-// of the other three pipelines, each driven through its real entry-point sequence on one
-// shared budget, top out at 4,351. The resulting budget of 2,000,000 leaves 28.8x headroom.
-//
-// Rmax_global rose from 68,966 when the oc_* custom functions gained runtime cost
-// trackers (see CustomFunctionCostOptions): the samples call oc_generate_name and
-// oc_dns_label throughout, and each call now charges for the bytes it walks instead of
-// a single unit. The factor is unchanged - 10x headroom needs only 694,370 of the
-// 2,000,000 budget.
-const renderBudgetFactor uint64 = 1
-
 // renderBudgetDefault is the fallback budget used when the caller's context carries none.
-// It bounds a single Render rather than a whole reconcile.
+// It bounds a single Render rather than a whole reconcile, scaling from e.costLimit via
+// limits.ReconcileBudget (5x per-expression limit, saturated on overflow).
 func (e *Engine) renderBudgetDefault() uint64 {
-	return e.costLimit * renderBudgetFactor
+	return limits.ReconcileBudget(e.costLimit)
 }
 
 // WithCostLimit sets the maximum accumulated cost for a single CEL expression evaluation.

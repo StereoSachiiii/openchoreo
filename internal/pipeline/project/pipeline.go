@@ -89,7 +89,7 @@ func (p *Pipeline) Render(ctx context.Context, input *RenderInput) (*RenderOutpu
 	ctx, cancel := template.WithRenderTimeout(ctx, p.renderTimeout)
 	defer cancel()
 
-	ctx = renderer.WithForEachBudget(ctx)
+	ctx = template.WithForEachBudget(ctx)
 
 	if err := validateInput(input); err != nil {
 		return nil, err
@@ -145,7 +145,7 @@ func (p *Pipeline) expandForEach(
 	tmpl *v1alpha1.ResourceTemplate,
 	celContext map[string]any,
 ) ([]RenderedEntry, error) {
-	itemContexts, err := renderer.EvalForEach(ctx, p.templateEngine, tmpl.ForEach, tmpl.Var, celContext)
+	itemContexts, err := p.templateEngine.RenderForEach(ctx, tmpl.ForEach, tmpl.Var, celContext)
 	if err != nil {
 		return nil, fmt.Errorf("evaluate forEach for resource %q: %w", tmpl.ID, err)
 	}
@@ -277,7 +277,7 @@ func extractAndDefault(raw *runtime.RawExtension, section *v1alpha1.SchemaSectio
 	if err != nil {
 		return nil, err
 	}
-	return applySchemaDefaults(target, section)
+	return schema.ApplySectionDefaultsAndValidate(target, section)
 }
 
 // unmarshalRaw decodes a RawExtension into a map. Empty input yields an
@@ -294,27 +294,6 @@ func unmarshalRaw(raw *runtime.RawExtension) (map[string]any, error) {
 		out = map[string]any{}
 	}
 	return out, nil
-}
-
-// applySchemaDefaults overlays schema defaults onto target and validates against the schema.
-func applySchemaDefaults(target map[string]any, section *v1alpha1.SchemaSection) (map[string]any, error) {
-	if target == nil {
-		target = map[string]any{}
-	}
-	structural, jsonSchema, err := schema.ResolveSectionToBundle(section)
-	if err != nil {
-		return nil, err
-	}
-	if structural == nil {
-		return target, nil
-	}
-	defaulted := schema.ApplyDefaults(target, structural)
-	if jsonSchema != nil {
-		if err := schema.ValidateWithJSONSchema(defaulted, jsonSchema); err != nil {
-			return nil, fmt.Errorf("parameters validation failed: %w", err)
-		}
-	}
-	return defaulted, nil
 }
 
 // structToMap converts typed Go structs to map[string]any for CEL evaluation

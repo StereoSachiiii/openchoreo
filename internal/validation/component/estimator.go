@@ -33,9 +33,11 @@ func EstimateComponentType(
 
 	// 1. Validations and PreRenderValidations
 	//nolint:staticcheck // SA1019: spec.Validations retained for backward compatibility
-	allValidations := append(append([]v1alpha1.ValidationRule(nil), spec.Validations...), spec.PreRenderValidations...)
-	for i, v := range allValidations {
-		est.AddValidation(baseEnv, cost.ItemPath("validations", i, ""), v.Rule)
+	for i, v := range spec.Validations {
+		est.AddValidation(baseEnv, cost.ItemPath("validations", i, "")+".rule", v.Rule)
+	}
+	for i, v := range spec.PreRenderValidations {
+		est.AddValidation(baseEnv, cost.ItemPath("preRenderValidations", i, "")+".rule", v.Rule)
 	}
 
 	// 2. Resources
@@ -78,21 +80,24 @@ func EstimateTrait(
 
 	// 1. Validations and PreRenderValidations
 	//nolint:staticcheck // SA1019: spec.Validations retained for backward compatibility
-	allValidations := append(append([]v1alpha1.ValidationRule(nil), spec.Validations...), spec.PreRenderValidations...)
-	for i, v := range allValidations {
-		est.AddValidation(baseEnv, cost.ItemPath("validations", i, ""), v.Rule)
+	for i, v := range spec.Validations {
+		est.AddValidation(baseEnv, cost.ItemPath("validations", i, "")+".rule", v.Rule)
+	}
+	for i, v := range spec.PreRenderValidations {
+		est.AddValidation(baseEnv, cost.ItemPath("preRenderValidations", i, "")+".rule", v.Rule)
 	}
 
 	// 2. Creates
 	for i, create := range spec.Creates {
+		createPath := cost.ItemPath("creates", i, "")
 		res := v1alpha1.ResourceTemplate{
-			ID:          cost.ItemPath("creates", i, ""),
+			ID:          createPath,
 			IncludeWhen: create.IncludeWhen,
 			ForEach:     create.ForEach,
 			Var:         create.Var,
 			Template:    create.Template,
 		}
-		if err := AddResourceTemplate(est, baseEnv, typeProvider, res); err != nil {
+		if err := addResourceTemplateWithPath(est, baseEnv, typeProvider, res, createPath); err != nil {
 			return est.Result(), err
 		}
 	}
@@ -147,15 +152,29 @@ func AddResourceTemplate(
 	typeProvider *apiservercel.DeclTypeProvider,
 	res v1alpha1.ResourceTemplate,
 ) error {
-	resPath := "resources[" + res.ID + "]"
+	return addResourceTemplateWithPath(est, baseEnv, typeProvider, res, "resources["+res.ID+"]")
+}
+
+func addResourceTemplateWithPath(
+	est *cost.SpecEstimator,
+	baseEnv *cel.Env,
+	typeProvider *apiservercel.DeclTypeProvider,
+	res v1alpha1.ResourceTemplate,
+	resPath string,
+) error {
 	r := est.Resource(res.ID)
 	r.AddWhen(baseEnv, resPath+".includeWhen", res.IncludeWhen)
 
-	bodyEnv, loop, err := resolveForEachLoop(est, baseEnv, typeProvider, res.ID, res.ForEach, res.Var, resPath+".forEach")
-	if err != nil {
-		return err
+	bodyEnv := baseEnv
+	if res.ForEach != "" {
+		var loop cost.LoopInfo
+		var err error
+		bodyEnv, loop, err = resolveForEachLoop(est, baseEnv, typeProvider, res.ID, res.ForEach, res.Var, resPath+".forEach")
+		if err != nil {
+			return err
+		}
+		r.SetLoop(loop)
 	}
-	r.SetLoop(loop)
 	r.AddTemplate(bodyEnv, resPath+".template", res.Template)
 	return nil
 }
@@ -168,11 +187,16 @@ func addTraitPatch(
 	id string,
 ) error {
 	r := est.Resource(id)
-	bodyEnv, loop, err := resolveForEachLoop(est, baseEnv, typeProvider, id, patch.ForEach, patch.Var, id+".forEach")
-	if err != nil {
-		return err
+	bodyEnv := baseEnv
+	if patch.ForEach != "" {
+		var loop cost.LoopInfo
+		var err error
+		bodyEnv, loop, err = resolveForEachLoop(est, baseEnv, typeProvider, id, patch.ForEach, patch.Var, id+".forEach")
+		if err != nil {
+			return err
+		}
+		r.SetLoop(loop)
 	}
-	r.SetLoop(loop)
 
 	if patch.Target.Where != "" {
 		whereEnv, err := bodyEnv.Extend(cel.Variable("resource", cel.DynType))
@@ -198,11 +222,16 @@ func addTraitRemove(
 	id string,
 ) error {
 	r := est.Resource(id)
-	bodyEnv, loop, err := resolveForEachLoop(est, baseEnv, typeProvider, id, remove.ForEach, remove.Var, id+".forEach")
-	if err != nil {
-		return err
+	bodyEnv := baseEnv
+	if remove.ForEach != "" {
+		var loop cost.LoopInfo
+		var err error
+		bodyEnv, loop, err = resolveForEachLoop(est, baseEnv, typeProvider, id, remove.ForEach, remove.Var, id+".forEach")
+		if err != nil {
+			return err
+		}
+		r.SetLoop(loop)
 	}
-	r.SetLoop(loop)
 
 	if remove.Target.Where != "" {
 		whereEnv, err := bodyEnv.Extend(cel.Variable("resource", cel.DynType))
@@ -225,11 +254,16 @@ func addPostRenderValidation(
 	r := est.Resource(id)
 	r.AddWhen(baseEnv, id+".when", prv.When)
 
-	bodyEnv, loop, err := resolveForEachLoop(est, baseEnv, typeProvider, id, prv.ForEach, prv.Var, id+".forEach")
-	if err != nil {
-		return err
+	bodyEnv := baseEnv
+	if prv.ForEach != "" {
+		var loop cost.LoopInfo
+		var err error
+		bodyEnv, loop, err = resolveForEachLoop(est, baseEnv, typeProvider, id, prv.ForEach, prv.Var, id+".forEach")
+		if err != nil {
+			return err
+		}
+		r.SetLoop(loop)
 	}
-	r.SetLoop(loop)
 
 	ruleEnv, err := bodyEnv.Extend(cel.Variable("resource", cel.DynType))
 	if err != nil {

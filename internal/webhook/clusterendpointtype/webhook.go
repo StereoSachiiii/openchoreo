@@ -7,7 +7,6 @@ import (
 	"context"
 	"fmt"
 
-	apiextschema "k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -62,16 +61,16 @@ func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (adm
 	}
 	clusterendpointtypelog.Info("Validation for ClusterEndpointType upon creation", "name", cet.GetName())
 
-	paramSchema, envConfigSchema, err := validate(cet)
+	valSchemas, err := validate(cet)
 	if err != nil {
 		return nil, err
 	}
 
-	schemas := cost.SchemaPair{Parameters: paramSchema, EnvironmentConfigs: envConfigSchema}
-	return v.costChecker.CheckCreate(ctx, "EndpointType", cet.GetName(), schemas,
+	costWarnings, err := v.costChecker.CheckCreate(ctx, "ClusterEndpointType", cet.GetName(),
 		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
-			return endpointvalidation.Estimate(toEndpointTypeSpec(cet.Spec), schemas.Parameters, schemas.EnvironmentConfigs, opts...)
+			return endpointvalidation.Estimate(toEndpointTypeSpec(cet.Spec), valSchemas.Parameters, valSchemas.EnvironmentConfigs, opts...)
 		})
+	return costWarnings, err
 }
 
 // ValidateUpdate re-runs the validator on the new object. Endpoints pin a
@@ -88,7 +87,7 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 	}
 	clusterendpointtypelog.Info("Validation for ClusterEndpointType upon update", "name", cet.GetName())
 
-	paramSchema, envConfigSchema, err := validate(cet)
+	valSchemas, err := validate(cet)
 	if err != nil {
 		return nil, err
 	}
@@ -97,20 +96,21 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 		return nil, nil
 	}
 
-	oldParamSchema, oldEnvSchema := schemautil.ExtractSchemasBestEffort(
-		oldCET.Spec.Parameters, oldCET.Spec.EnvironmentConfigs,
-	)
-	oldSchemas := cost.SchemaPair{Parameters: oldParamSchema, EnvironmentConfigs: oldEnvSchema}
-	newSchemas := cost.SchemaPair{Parameters: paramSchema, EnvironmentConfigs: envConfigSchema}
-
-	return v.costChecker.CheckUpdate(ctx, "EndpointType", cet.GetName(), newSchemas,
+	costWarnings, err := v.costChecker.CheckUpdate(ctx, "ClusterEndpointType", cet.GetName(),
 		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
-			return endpointvalidation.Estimate(toEndpointTypeSpec(oldCET.Spec), oldSchemas.Parameters, oldSchemas.EnvironmentConfigs, opts...)
+			oldParamSchema, oldEnvSchema, err := schemautil.ExtractSchemasStrict(
+				oldCET.Spec.Parameters, oldCET.Spec.EnvironmentConfigs,
+			)
+			if err != nil {
+				return cost.TemplateEstimate{}, err
+			}
+			return endpointvalidation.Estimate(toEndpointTypeSpec(oldCET.Spec), oldParamSchema, oldEnvSchema, opts...)
 		},
 		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
-			return endpointvalidation.Estimate(toEndpointTypeSpec(cet.Spec), newSchemas.Parameters, newSchemas.EnvironmentConfigs, opts...)
+			return endpointvalidation.Estimate(toEndpointTypeSpec(cet.Spec), valSchemas.Parameters, valSchemas.EnvironmentConfigs, opts...)
 		},
 	)
+	return costWarnings, err
 }
 
 // ValidateDelete is a no-op. Existing Endpoints keep rendering from the
@@ -122,16 +122,10 @@ func (v *Validator) ValidateDelete(_ context.Context, obj runtime.Object) (admis
 	return nil, nil
 }
 
-func validate(cet *openchoreodevv1alpha1.ClusterEndpointType) (*apiextschema.Structural, *apiextschema.Structural, error) {
-	paramSchema, envConfigSchema, schemaErrs := schemautil.ExtractAndValidateSchemas(
-		cet.Spec.Parameters, cet.Spec.EnvironmentConfigs, field.NewPath("spec"),
-	)
-	if len(schemaErrs) > 0 {
-		return nil, nil, apierrors.NewInvalid(cet.GroupVersionKind().GroupKind(), cet.GetName(), schemaErrs)
+func validate(cet *openchoreodevv1alpha1.ClusterEndpointType) (schemautil.ValidatedSchemas, error) {
+	valSchemas, errs := endpointvalidation.ValidateClusterEndpointTypeSpecWithSchemas(&cet.Spec, field.NewPath("spec"))
+	if len(errs) > 0 {
+		return schemautil.ValidatedSchemas{}, apierrors.NewInvalid(cet.GroupVersionKind().GroupKind(), cet.GetName(), errs)
 	}
-
-	if errs := endpointvalidation.ValidateClusterEndpointTypeSpec(&cet.Spec, field.NewPath("spec")); len(errs) > 0 {
-		return nil, nil, apierrors.NewInvalid(cet.GroupVersionKind().GroupKind(), cet.GetName(), errs)
-	}
-	return paramSchema, envConfigSchema, nil
+	return valSchemas, nil
 }

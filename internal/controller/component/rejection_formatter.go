@@ -76,16 +76,23 @@ func FormatAutoDeployError(comp *openchoreov1alpha1.Component, ct *openchoreov1a
 
 	// Class 2: ComponentType itself can't be used as written
 	if len(ctItems) > 0 && len(devItems) == 0 {
-		return formatComponentTypeRejection(ctName, ctItems)
+		msg := formatComponentTypeRejection(ctName, ctItems)
+		if len(platformItems) > 0 {
+			msg += "\n" + formatPlatformLimitRejection(platformItems)
+		}
+		return msg
 	}
 
 	// Class 1: Developer parameters don't match ComponentType rules
-	lines := make([]string, 0, 2+len(devItems)+len(platformItems))
+	lines := make([]string, 0, 2+len(devItems)+len(platformItems)+len(ctItems))
 	lines = append(lines, "Failed to handle autoDeploy: Component parameters don't match the ComponentType's rules:")
 	for _, item := range devItems {
 		lines = append(lines, fmt.Sprintf("  • %s: %s", item.fieldPath, item.message))
 	}
 	for _, item := range platformItems {
+		lines = append(lines, fmt.Sprintf("  • %s: %s", item.fieldPath, item.message))
+	}
+	for _, item := range ctItems {
 		lines = append(lines, fmt.Sprintf("  • %s: %s", item.fieldPath, item.message))
 	}
 	lines = append(lines, "To fix: edit these fields in your Component.")

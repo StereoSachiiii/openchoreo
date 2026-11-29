@@ -20,6 +20,14 @@ import (
 // omitValue is used to omit the value from field.Invalid error messages
 var omitValue = field.OmitValueType{}
 
+// ValidatedSchemas holds the structural schemas and any schema validation errors
+// extracted from a template's SchemaSections.
+type ValidatedSchemas struct {
+	Parameters         *apiextschema.Structural
+	EnvironmentConfigs *apiextschema.Structural
+	Errors             field.ErrorList
+}
+
 // ExtractStructuralSchemas extracts and builds structural schemas from SchemaSection inputs.
 // Returns parameters schema, environmentConfigs schema, and any validation errors.
 func ExtractStructuralSchemas(
@@ -29,7 +37,6 @@ func ExtractStructuralSchemas(
 ) (*apiextschema.Structural, *apiextschema.Structural, field.ErrorList) {
 	allErrs := field.ErrorList{}
 
-	// Extract and build parameters structural schema
 	parametersSchema, err := schema.ResolveSectionToStructural(parameters)
 	if err != nil {
 		allErrs = append(allErrs, field.Invalid(
@@ -38,7 +45,6 @@ func ExtractStructuralSchemas(
 			fmt.Sprintf("failed to parse parameters schema: %v", err)))
 	}
 
-	// Extract and build environmentConfigs structural schema
 	envConfigsSchema, err := schema.ResolveSectionToStructural(environmentConfigs)
 	if err != nil {
 		allErrs = append(allErrs, field.Invalid(
@@ -50,31 +56,30 @@ func ExtractStructuralSchemas(
 	return parametersSchema, envConfigsSchema, allErrs
 }
 
-// ExtractSchemasBestEffort extracts structural schemas without failing on legacy schema errors.
-// Any section that fails to resolve is returned as nil so update ratchets treat it conservatively.
-func ExtractSchemasBestEffort(
+// ExtractSchemasStrict extracts structural schemas and returns an error if either section fails to resolve.
+// Used by update webhooks inside the lazy estimateOld closure so schema failures fail closed.
+func ExtractSchemasStrict(
 	parameters *v1alpha1.SchemaSection,
 	environmentConfigs *v1alpha1.SchemaSection,
-) (*apiextschema.Structural, *apiextschema.Structural) {
+) (*apiextschema.Structural, *apiextschema.Structural, error) {
 	parametersSchema, err := schema.ResolveSectionToStructural(parameters)
 	if err != nil {
-		parametersSchema = nil
+		return nil, nil, fmt.Errorf("failed to resolve previous parameters schema: %w", err)
 	}
 	envConfigsSchema, err := schema.ResolveSectionToStructural(environmentConfigs)
 	if err != nil {
-		envConfigsSchema = nil
+		return nil, nil, fmt.Errorf("failed to resolve previous environmentConfigs schema: %w", err)
 	}
-	return parametersSchema, envConfigsSchema
+	return parametersSchema, envConfigsSchema, nil
 }
 
 // ExtractAndValidateSchemas extracts structural schemas and validates openAPIV3Schema fields.
-// Combines ExtractStructuralSchemas and ValidateOpenAPIV3SchemaFields into a single call.
 func ExtractAndValidateSchemas(
 	parameters *v1alpha1.SchemaSection,
 	environmentConfigs *v1alpha1.SchemaSection,
 	basePath *field.Path,
-) (*apiextschema.Structural, *apiextschema.Structural, field.ErrorList) {
-	parametersSchema, envConfigsSchema, allErrs := ExtractStructuralSchemas(
+) ValidatedSchemas {
+	paramStructural, envStructural, allErrs := ExtractStructuralSchemas(
 		parameters, environmentConfigs, basePath,
 	)
 
@@ -85,7 +90,11 @@ func ExtractAndValidateSchemas(
 		environmentConfigs, basePath.Child("environmentConfigs"),
 	)...)
 
-	return parametersSchema, envConfigsSchema, allErrs
+	return ValidatedSchemas{
+		Parameters:         paramStructural,
+		EnvironmentConfigs: envStructural,
+		Errors:             allErrs,
+	}
 }
 
 // ValidateOpenAPIV3SchemaFields performs strict field validation on an openAPIV3Schema.
@@ -96,24 +105,18 @@ func ValidateOpenAPIV3SchemaFields(section *v1alpha1.SchemaSection, fieldPath *f
 		return nil
 	}
 
-	// Parse raw schema into map
 	var rawSchema map[string]any
 	if err := json.Unmarshal(section.OpenAPIV3Schema.Raw, &rawSchema); err != nil {
-		// Parse errors are already caught by ExtractStructuralSchemas
 		return nil
 	}
 
-	// Resolve $ref/$defs so they don't appear as unknown fields
 	resolved, err := schema.ResolveRefs(rawSchema)
 	if err != nil {
-		// Ref resolution errors are already caught by ExtractStructuralSchemas
 		return nil
 	}
 
-	// Strip vendor extensions (x-*) which are valid but not in JSONSchemaProps
 	stripped := schema.StripVendorExtensions(resolved)
 
-	// Re-marshal and strict-decode to catch unknown fields
 	data, err := json.Marshal(stripped)
 	if err != nil {
 		return nil

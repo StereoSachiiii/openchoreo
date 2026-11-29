@@ -4,9 +4,12 @@
 package cost_test
 
 import (
+	"context"
 	"fmt"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	apiextschema "k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -14,7 +17,6 @@ import (
 	"github.com/openchoreo/openchoreo/api/v1alpha1"
 	"github.com/openchoreo/openchoreo/internal/validation/component"
 	"github.com/openchoreo/openchoreo/internal/validation/cost"
-	"github.com/openchoreo/openchoreo/internal/validation/cost/costtest"
 	"github.com/openchoreo/openchoreo/internal/validation/endpoint"
 	"github.com/openchoreo/openchoreo/internal/validation/resource"
 	"github.com/openchoreo/openchoreo/internal/validation/workflow"
@@ -22,7 +24,155 @@ import (
 
 const contractQuadExpr = `${string(size(parameters.items.map(a, parameters.items.map(b, a + b))))}`
 
-func contractSchema(maxItems *int64) (*v1alpha1.SchemaSection, cost.SchemaPair) {
+// objectWithSchemas pairs a runtime object with the structural OpenAPI schemas extracted from it.
+type objectWithSchemas struct {
+	object runtime.Object
+	schema *apiextschema.Structural
+}
+
+// domainContractSpec supplies domain fixtures to verify that a domain estimator
+// satisfies every Project 701 admission, ratchet, diagnostic, and dual-budget invariant.
+type domainContractSpec struct {
+	kind              string
+	estimate          func(obj runtime.Object, schema *apiextschema.Structural, opts ...cost.Option) (cost.TemplateEstimate, error)
+	withinBudget      objectWithSchemas
+	overBudget        objectWithSchemas
+	unboundedIterated objectWithSchemas
+	relaxedSchema     objectWithSchemas
+	between1MAnd2M    objectWithSchemas
+}
+
+func objectName(obj runtime.Object) string {
+	if meta, ok := obj.(metav1.Object); ok {
+		return meta.GetName()
+	}
+	return ""
+}
+
+func runDomainEstimatorContract(t *testing.T, spec domainContractSpec) {
+	t.Helper()
+
+	require.NotEmpty(t, spec.kind, "domainContractSpec.kind must not be empty")
+	require.NotNil(t, spec.estimate, "domainContractSpec.estimate must not be nil")
+	ctx := context.Background()
+
+	newChecker := func(mode cost.Mode, opts ...cost.Option) *cost.WebhookCostChecker {
+		return cost.NewWebhookCostChecker(append([]cost.Option{cost.WithMode(mode)}, opts...)...)
+	}
+	estFor := func(f objectWithSchemas) cost.EstimateFunc {
+		return func(opts ...cost.Option) (cost.TemplateEstimate, error) {
+			return spec.estimate(f.object, f.schema, opts...)
+		}
+	}
+
+	t.Run("ValidateCreate_Enforce_AdmitsWithinBudget", func(t *testing.T) {
+		checker := newChecker(cost.ModeEnforce)
+		warnings, err := checker.CheckCreate(ctx, spec.kind, objectName(spec.withinBudget.object), estFor(spec.withinBudget))
+		assert.NoError(t, err, "bounded template within budget must be admitted in enforce mode")
+		assert.Empty(t, warnings)
+	})
+
+	t.Run("ValidateCreate_Enforce_RejectsOverBudget", func(t *testing.T) {
+		checker := newChecker(cost.ModeEnforce)
+		warnings, err := checker.CheckCreate(ctx, spec.kind, objectName(spec.overBudget.object), estFor(spec.overBudget))
+		require.Error(t, err, "over-budget template must be rejected in enforce mode")
+		assert.Empty(t, warnings)
+		assert.Contains(t, err.Error(), "CEL cost verdict: OVER BUDGET")
+		assert.Contains(t, err.Error(), "Violations & Remediation Guidance:")
+	})
+
+	t.Run("ValidateCreate_Enforce_RejectsUnboundedWithRemediation", func(t *testing.T) {
+		checker := newChecker(cost.ModeEnforce)
+		warnings, err := checker.CheckCreate(ctx, spec.kind, objectName(spec.unboundedIterated.object), estFor(spec.unboundedIterated))
+		require.Error(t, err, "iterating over an unbounded parameter collection must be rejected in enforce mode")
+		assert.Empty(t, warnings)
+		assert.Contains(t, err.Error(), "Missing OpenAPI Schema Constraints Detected:")
+		assert.Contains(t, err.Error(), "maxItems")
+	})
+
+	t.Run("ValidateCreate_Warn_AdmitsOverBudgetWithWarning", func(t *testing.T) {
+		checker := newChecker(cost.ModeWarn)
+		warnings, err := checker.CheckCreate(ctx, spec.kind, objectName(spec.overBudget.object), estFor(spec.overBudget))
+		assert.NoError(t, err, "warn mode must admit over-budget template without error")
+		require.NotEmpty(t, warnings, "warn mode must emit an admission warning for over-budget template")
+		assert.Contains(t, warnings[0], "CEL cost verdict: OVER BUDGET")
+	})
+
+	t.Run("ValidateUpdate_Ratchet_RejectsSchemaRelaxation", func(t *testing.T) {
+		checker := newChecker(cost.ModeEnforce)
+		_, err := checker.CheckUpdate(
+			ctx,
+			spec.kind,
+			objectName(spec.relaxedSchema.object),
+			estFor(spec.withinBudget),
+			estFor(spec.relaxedSchema),
+		)
+		require.Error(t, err,
+			"ratchet bypass detected: CheckUpdate must cost oldObj against oldSchemas and reject schema relaxations that exceed budget")
+		assert.Contains(t, err.Error(), "CEL cost ratchet violated")
+	})
+
+	t.Run("ValidateUpdate_Ratchet_AllowsImprovementAndRetention", func(t *testing.T) {
+		checker := newChecker(cost.ModeEnforce)
+
+		warnings, err := checker.CheckUpdate(
+			ctx,
+			spec.kind,
+			objectName(spec.withinBudget.object),
+			estFor(spec.overBudget),
+			estFor(spec.withinBudget),
+		)
+		assert.NoError(t, err, "ratchet must allow improving from OverBudget to WithinBudget")
+		assert.Empty(t, warnings)
+
+		warnings, err = checker.CheckUpdate(
+			ctx,
+			spec.kind,
+			objectName(spec.overBudget.object),
+			estFor(spec.overBudget),
+			estFor(spec.overBudget),
+		)
+		assert.NoError(t, err, "ratchet must allow updating an OverBudget template when cost does not increase")
+		require.NotEmpty(t, warnings)
+		assert.Contains(t, warnings[0], "allowed by ratchet")
+
+		legacy := objectWithSchemas{object: spec.unboundedIterated.object, schema: nil}
+		warnings, err = checker.CheckUpdate(
+			ctx,
+			spec.kind,
+			objectName(spec.withinBudget.object),
+			estFor(legacy),
+			estFor(spec.withinBudget),
+		)
+		assert.NoError(t, err, "ratchet must allow replacing a legacy object with an unextractable schema by a valid within-budget template")
+		assert.Empty(t, warnings)
+	})
+
+	t.Run("CustomCostLimit_ScalesExpressionLimitAndBudget", func(t *testing.T) {
+		defaultChecker := newChecker(cost.ModeEnforce, cost.WithExpressionLimit(0))
+		_, err := defaultChecker.CheckCreate(ctx, spec.kind, objectName(spec.between1MAnd2M.object), estFor(spec.between1MAnd2M))
+		require.Error(t, err, "fixture between1MAnd2M must exceed the default 1,000,000 expression ceiling")
+
+		raisedChecker := newChecker(cost.ModeEnforce, cost.WithExpressionLimit(2_000_000))
+		warnings, err := raisedChecker.CheckCreate(ctx, spec.kind, objectName(spec.between1MAnd2M.object), estFor(spec.between1MAnd2M))
+		assert.NoError(t, err,
+			"dual-budget drift: estimator must honor cost.WithExpressionLimit instead of hardcoding DefaultCELCostLimit")
+		assert.Empty(t, warnings)
+	})
+
+	t.Run("ContextCancellation_Respected", func(t *testing.T) {
+		cancelledCtx, cancel := context.WithCancel(ctx)
+		cancel()
+
+		enforceChecker := newChecker(cost.ModeEnforce)
+		_, err := enforceChecker.CheckCreate(cancelledCtx, spec.kind, objectName(spec.withinBudget.object), estFor(spec.withinBudget))
+		if err != nil {
+			assert.Contains(t, err.Error(), "cancelled")
+		}
+	})
+}
+
+func contractSchema(maxItems *int64) (*v1alpha1.SchemaSection, *apiextschema.Structural) {
 	var raw string
 	var vv *apiextschema.ValueValidation
 	if maxItems != nil {
@@ -49,7 +199,7 @@ func contractSchema(maxItems *int64) (*v1alpha1.SchemaSection, cost.SchemaPair) 
 	sec := &v1alpha1.SchemaSection{
 		OpenAPIV3Schema: &runtime.RawExtension{Raw: []byte(raw)},
 	}
-	return sec, cost.SchemaPair{Parameters: structural}
+	return sec, structural
 }
 
 func contractTemplateBody() *runtime.RawExtension {
@@ -79,16 +229,16 @@ func TestAllDomainCostEstimators_Contract(t *testing.T) {
 				},
 			}
 		}
-		costtest.RunDomainEstimatorContract(t, costtest.DomainContractSpec{
-			Kind: "ComponentType",
-			Estimate: func(obj runtime.Object, schemas cost.SchemaPair, opts ...cost.Option) (cost.TemplateEstimate, error) {
-				return component.EstimateComponentType(obj.(*v1alpha1.ComponentType).Spec, schemas.Parameters, schemas.EnvironmentConfigs, opts...)
+		runDomainEstimatorContract(t, domainContractSpec{
+			kind: "ComponentType",
+			estimate: func(obj runtime.Object, schema *apiextschema.Structural, opts ...cost.Option) (cost.TemplateEstimate, error) {
+				return component.EstimateComponentType(obj.(*v1alpha1.ComponentType).Spec, schema, nil, opts...)
 			},
-			WithinBudget:      costtest.ObjectWithSchemas{Object: mk(secSmall), Schemas: pairSmall},
-			OverBudget:        costtest.ObjectWithSchemas{Object: mk(secHuge), Schemas: pairHuge},
-			UnboundedIterated: costtest.ObjectWithSchemas{Object: mk(secUnbounded), Schemas: pairUnbounded},
-			RelaxedSchema:     costtest.ObjectWithSchemas{Object: mk(secHuge), Schemas: pairHuge},
-			Between1MAnd2M:    costtest.ObjectWithSchemas{Object: mk(secBetween), Schemas: pairBetween},
+			withinBudget:      objectWithSchemas{object: mk(secSmall), schema: pairSmall},
+			overBudget:        objectWithSchemas{object: mk(secHuge), schema: pairHuge},
+			unboundedIterated: objectWithSchemas{object: mk(secUnbounded), schema: pairUnbounded},
+			relaxedSchema:     objectWithSchemas{object: mk(secHuge), schema: pairHuge},
+			between1MAnd2M:    objectWithSchemas{object: mk(secBetween), schema: pairBetween},
 		})
 	})
 
@@ -103,16 +253,16 @@ func TestAllDomainCostEstimators_Contract(t *testing.T) {
 				},
 			}
 		}
-		costtest.RunDomainEstimatorContract(t, costtest.DomainContractSpec{
-			Kind: "ComponentType",
-			Estimate: func(obj runtime.Object, schemas cost.SchemaPair, opts ...cost.Option) (cost.TemplateEstimate, error) {
-				return component.EstimateComponentType(obj.(*v1alpha1.ClusterComponentType).Spec.ToComponentTypeSpec(), schemas.Parameters, schemas.EnvironmentConfigs, opts...)
+		runDomainEstimatorContract(t, domainContractSpec{
+			kind: "ComponentType",
+			estimate: func(obj runtime.Object, schema *apiextschema.Structural, opts ...cost.Option) (cost.TemplateEstimate, error) {
+				return component.EstimateComponentType(obj.(*v1alpha1.ClusterComponentType).Spec.ToComponentTypeSpec(), schema, nil, opts...)
 			},
-			WithinBudget:      costtest.ObjectWithSchemas{Object: mk(secSmall), Schemas: pairSmall},
-			OverBudget:        costtest.ObjectWithSchemas{Object: mk(secHuge), Schemas: pairHuge},
-			UnboundedIterated: costtest.ObjectWithSchemas{Object: mk(secUnbounded), Schemas: pairUnbounded},
-			RelaxedSchema:     costtest.ObjectWithSchemas{Object: mk(secHuge), Schemas: pairHuge},
-			Between1MAnd2M:    costtest.ObjectWithSchemas{Object: mk(secBetween), Schemas: pairBetween},
+			withinBudget:      objectWithSchemas{object: mk(secSmall), schema: pairSmall},
+			overBudget:        objectWithSchemas{object: mk(secHuge), schema: pairHuge},
+			unboundedIterated: objectWithSchemas{object: mk(secUnbounded), schema: pairUnbounded},
+			relaxedSchema:     objectWithSchemas{object: mk(secHuge), schema: pairHuge},
+			between1MAnd2M:    objectWithSchemas{object: mk(secBetween), schema: pairBetween},
 		})
 	})
 
@@ -126,16 +276,16 @@ func TestAllDomainCostEstimators_Contract(t *testing.T) {
 				},
 			}
 		}
-		costtest.RunDomainEstimatorContract(t, costtest.DomainContractSpec{
-			Kind: "Trait",
-			Estimate: func(obj runtime.Object, schemas cost.SchemaPair, opts ...cost.Option) (cost.TemplateEstimate, error) {
-				return component.EstimateTrait(obj.(*v1alpha1.Trait).Spec, schemas.Parameters, schemas.EnvironmentConfigs, opts...)
+		runDomainEstimatorContract(t, domainContractSpec{
+			kind: "Trait",
+			estimate: func(obj runtime.Object, schema *apiextschema.Structural, opts ...cost.Option) (cost.TemplateEstimate, error) {
+				return component.EstimateTrait(obj.(*v1alpha1.Trait).Spec, schema, nil, opts...)
 			},
-			WithinBudget:      costtest.ObjectWithSchemas{Object: mk(secSmall), Schemas: pairSmall},
-			OverBudget:        costtest.ObjectWithSchemas{Object: mk(secHuge), Schemas: pairHuge},
-			UnboundedIterated: costtest.ObjectWithSchemas{Object: mk(secUnbounded), Schemas: pairUnbounded},
-			RelaxedSchema:     costtest.ObjectWithSchemas{Object: mk(secHuge), Schemas: pairHuge},
-			Between1MAnd2M:    costtest.ObjectWithSchemas{Object: mk(secBetween), Schemas: pairBetween},
+			withinBudget:      objectWithSchemas{object: mk(secSmall), schema: pairSmall},
+			overBudget:        objectWithSchemas{object: mk(secHuge), schema: pairHuge},
+			unboundedIterated: objectWithSchemas{object: mk(secUnbounded), schema: pairUnbounded},
+			relaxedSchema:     objectWithSchemas{object: mk(secHuge), schema: pairHuge},
+			between1MAnd2M:    objectWithSchemas{object: mk(secBetween), schema: pairBetween},
 		})
 	})
 
@@ -149,16 +299,16 @@ func TestAllDomainCostEstimators_Contract(t *testing.T) {
 				},
 			}
 		}
-		costtest.RunDomainEstimatorContract(t, costtest.DomainContractSpec{
-			Kind: "Trait",
-			Estimate: func(obj runtime.Object, schemas cost.SchemaPair, opts ...cost.Option) (cost.TemplateEstimate, error) {
-				return component.EstimateTrait(obj.(*v1alpha1.ClusterTrait).Spec.ToTraitSpec(), schemas.Parameters, schemas.EnvironmentConfigs, opts...)
+		runDomainEstimatorContract(t, domainContractSpec{
+			kind: "Trait",
+			estimate: func(obj runtime.Object, schema *apiextschema.Structural, opts ...cost.Option) (cost.TemplateEstimate, error) {
+				return component.EstimateTrait(obj.(*v1alpha1.ClusterTrait).Spec.ToTraitSpec(), schema, nil, opts...)
 			},
-			WithinBudget:      costtest.ObjectWithSchemas{Object: mk(secSmall), Schemas: pairSmall},
-			OverBudget:        costtest.ObjectWithSchemas{Object: mk(secHuge), Schemas: pairHuge},
-			UnboundedIterated: costtest.ObjectWithSchemas{Object: mk(secUnbounded), Schemas: pairUnbounded},
-			RelaxedSchema:     costtest.ObjectWithSchemas{Object: mk(secHuge), Schemas: pairHuge},
-			Between1MAnd2M:    costtest.ObjectWithSchemas{Object: mk(secBetween), Schemas: pairBetween},
+			withinBudget:      objectWithSchemas{object: mk(secSmall), schema: pairSmall},
+			overBudget:        objectWithSchemas{object: mk(secHuge), schema: pairHuge},
+			unboundedIterated: objectWithSchemas{object: mk(secUnbounded), schema: pairUnbounded},
+			relaxedSchema:     objectWithSchemas{object: mk(secHuge), schema: pairHuge},
+			between1MAnd2M:    objectWithSchemas{object: mk(secBetween), schema: pairBetween},
 		})
 	})
 
@@ -172,16 +322,16 @@ func TestAllDomainCostEstimators_Contract(t *testing.T) {
 				},
 			}
 		}
-		costtest.RunDomainEstimatorContract(t, costtest.DomainContractSpec{
-			Kind: "EndpointType",
-			Estimate: func(obj runtime.Object, schemas cost.SchemaPair, opts ...cost.Option) (cost.TemplateEstimate, error) {
-				return endpoint.Estimate(obj.(*v1alpha1.EndpointType).Spec, schemas.Parameters, schemas.EnvironmentConfigs, opts...)
+		runDomainEstimatorContract(t, domainContractSpec{
+			kind: "EndpointType",
+			estimate: func(obj runtime.Object, schema *apiextschema.Structural, opts ...cost.Option) (cost.TemplateEstimate, error) {
+				return endpoint.Estimate(obj.(*v1alpha1.EndpointType).Spec, schema, nil, opts...)
 			},
-			WithinBudget:      costtest.ObjectWithSchemas{Object: mk(secSmall), Schemas: pairSmall},
-			OverBudget:        costtest.ObjectWithSchemas{Object: mk(secHuge), Schemas: pairHuge},
-			UnboundedIterated: costtest.ObjectWithSchemas{Object: mk(secUnbounded), Schemas: pairUnbounded},
-			RelaxedSchema:     costtest.ObjectWithSchemas{Object: mk(secHuge), Schemas: pairHuge},
-			Between1MAnd2M:    costtest.ObjectWithSchemas{Object: mk(secBetween), Schemas: pairBetween},
+			withinBudget:      objectWithSchemas{object: mk(secSmall), schema: pairSmall},
+			overBudget:        objectWithSchemas{object: mk(secHuge), schema: pairHuge},
+			unboundedIterated: objectWithSchemas{object: mk(secUnbounded), schema: pairUnbounded},
+			relaxedSchema:     objectWithSchemas{object: mk(secHuge), schema: pairHuge},
+			between1MAnd2M:    objectWithSchemas{object: mk(secBetween), schema: pairBetween},
 		})
 	})
 
@@ -195,18 +345,18 @@ func TestAllDomainCostEstimators_Contract(t *testing.T) {
 				},
 			}
 		}
-		costtest.RunDomainEstimatorContract(t, costtest.DomainContractSpec{
-			Kind: "EndpointType",
-			Estimate: func(obj runtime.Object, schemas cost.SchemaPair, opts ...cost.Option) (cost.TemplateEstimate, error) {
+		runDomainEstimatorContract(t, domainContractSpec{
+			kind: "EndpointType",
+			estimate: func(obj runtime.Object, schema *apiextschema.Structural, opts ...cost.Option) (cost.TemplateEstimate, error) {
 				s := obj.(*v1alpha1.ClusterEndpointType).Spec
 				spec := v1alpha1.EndpointTypeSpec(s)
-				return endpoint.Estimate(spec, schemas.Parameters, schemas.EnvironmentConfigs, opts...)
+				return endpoint.Estimate(spec, schema, nil, opts...)
 			},
-			WithinBudget:      costtest.ObjectWithSchemas{Object: mk(secSmall), Schemas: pairSmall},
-			OverBudget:        costtest.ObjectWithSchemas{Object: mk(secHuge), Schemas: pairHuge},
-			UnboundedIterated: costtest.ObjectWithSchemas{Object: mk(secUnbounded), Schemas: pairUnbounded},
-			RelaxedSchema:     costtest.ObjectWithSchemas{Object: mk(secHuge), Schemas: pairHuge},
-			Between1MAnd2M:    costtest.ObjectWithSchemas{Object: mk(secBetween), Schemas: pairBetween},
+			withinBudget:      objectWithSchemas{object: mk(secSmall), schema: pairSmall},
+			overBudget:        objectWithSchemas{object: mk(secHuge), schema: pairHuge},
+			unboundedIterated: objectWithSchemas{object: mk(secUnbounded), schema: pairUnbounded},
+			relaxedSchema:     objectWithSchemas{object: mk(secHuge), schema: pairHuge},
+			between1MAnd2M:    objectWithSchemas{object: mk(secBetween), schema: pairBetween},
 		})
 	})
 
@@ -220,16 +370,16 @@ func TestAllDomainCostEstimators_Contract(t *testing.T) {
 				},
 			}
 		}
-		costtest.RunDomainEstimatorContract(t, costtest.DomainContractSpec{
-			Kind: "ResourceType",
-			Estimate: func(obj runtime.Object, schemas cost.SchemaPair, opts ...cost.Option) (cost.TemplateEstimate, error) {
-				return resource.Estimate(obj.(*v1alpha1.ResourceType).Spec, schemas.Parameters, schemas.EnvironmentConfigs, opts...)
+		runDomainEstimatorContract(t, domainContractSpec{
+			kind: "ResourceType",
+			estimate: func(obj runtime.Object, schema *apiextschema.Structural, opts ...cost.Option) (cost.TemplateEstimate, error) {
+				return resource.Estimate(obj.(*v1alpha1.ResourceType).Spec, schema, nil, opts...)
 			},
-			WithinBudget:      costtest.ObjectWithSchemas{Object: mk(secSmall), Schemas: pairSmall},
-			OverBudget:        costtest.ObjectWithSchemas{Object: mk(secHuge), Schemas: pairHuge},
-			UnboundedIterated: costtest.ObjectWithSchemas{Object: mk(secUnbounded), Schemas: pairUnbounded},
-			RelaxedSchema:     costtest.ObjectWithSchemas{Object: mk(secHuge), Schemas: pairHuge},
-			Between1MAnd2M:    costtest.ObjectWithSchemas{Object: mk(secBetween), Schemas: pairBetween},
+			withinBudget:      objectWithSchemas{object: mk(secSmall), schema: pairSmall},
+			overBudget:        objectWithSchemas{object: mk(secHuge), schema: pairHuge},
+			unboundedIterated: objectWithSchemas{object: mk(secUnbounded), schema: pairUnbounded},
+			relaxedSchema:     objectWithSchemas{object: mk(secHuge), schema: pairHuge},
+			between1MAnd2M:    objectWithSchemas{object: mk(secBetween), schema: pairBetween},
 		})
 	})
 
@@ -243,18 +393,18 @@ func TestAllDomainCostEstimators_Contract(t *testing.T) {
 				},
 			}
 		}
-		costtest.RunDomainEstimatorContract(t, costtest.DomainContractSpec{
-			Kind: "ResourceType",
-			Estimate: func(obj runtime.Object, schemas cost.SchemaPair, opts ...cost.Option) (cost.TemplateEstimate, error) {
+		runDomainEstimatorContract(t, domainContractSpec{
+			kind: "ResourceType",
+			estimate: func(obj runtime.Object, schema *apiextschema.Structural, opts ...cost.Option) (cost.TemplateEstimate, error) {
 				s := obj.(*v1alpha1.ClusterResourceType).Spec
 				spec := v1alpha1.ResourceTypeSpec{Parameters: s.Parameters, EnvironmentConfigs: s.EnvironmentConfigs, Resources: s.Resources, Outputs: s.Outputs}
-				return resource.Estimate(spec, schemas.Parameters, schemas.EnvironmentConfigs, opts...)
+				return resource.Estimate(spec, schema, nil, opts...)
 			},
-			WithinBudget:      costtest.ObjectWithSchemas{Object: mk(secSmall), Schemas: pairSmall},
-			OverBudget:        costtest.ObjectWithSchemas{Object: mk(secHuge), Schemas: pairHuge},
-			UnboundedIterated: costtest.ObjectWithSchemas{Object: mk(secUnbounded), Schemas: pairUnbounded},
-			RelaxedSchema:     costtest.ObjectWithSchemas{Object: mk(secHuge), Schemas: pairHuge},
-			Between1MAnd2M:    costtest.ObjectWithSchemas{Object: mk(secBetween), Schemas: pairBetween},
+			withinBudget:      objectWithSchemas{object: mk(secSmall), schema: pairSmall},
+			overBudget:        objectWithSchemas{object: mk(secHuge), schema: pairHuge},
+			unboundedIterated: objectWithSchemas{object: mk(secUnbounded), schema: pairUnbounded},
+			relaxedSchema:     objectWithSchemas{object: mk(secHuge), schema: pairHuge},
+			between1MAnd2M:    objectWithSchemas{object: mk(secBetween), schema: pairBetween},
 		})
 	})
 
@@ -268,16 +418,16 @@ func TestAllDomainCostEstimators_Contract(t *testing.T) {
 				},
 			}
 		}
-		costtest.RunDomainEstimatorContract(t, costtest.DomainContractSpec{
-			Kind: "Workflow",
-			Estimate: func(obj runtime.Object, schemas cost.SchemaPair, opts ...cost.Option) (cost.TemplateEstimate, error) {
-				return workflow.Estimate(obj.(*v1alpha1.Workflow).Spec, schemas.Parameters, opts...)
+		runDomainEstimatorContract(t, domainContractSpec{
+			kind: "Workflow",
+			estimate: func(obj runtime.Object, schema *apiextschema.Structural, opts ...cost.Option) (cost.TemplateEstimate, error) {
+				return workflow.Estimate(obj.(*v1alpha1.Workflow).Spec, schema, opts...)
 			},
-			WithinBudget:      costtest.ObjectWithSchemas{Object: mk(secSmall), Schemas: pairSmall},
-			OverBudget:        costtest.ObjectWithSchemas{Object: mk(secHuge), Schemas: pairHuge},
-			UnboundedIterated: costtest.ObjectWithSchemas{Object: mk(secUnbounded), Schemas: pairUnbounded},
-			RelaxedSchema:     costtest.ObjectWithSchemas{Object: mk(secHuge), Schemas: pairHuge},
-			Between1MAnd2M:    costtest.ObjectWithSchemas{Object: mk(secBetween), Schemas: pairBetween},
+			withinBudget:      objectWithSchemas{object: mk(secSmall), schema: pairSmall},
+			overBudget:        objectWithSchemas{object: mk(secHuge), schema: pairHuge},
+			unboundedIterated: objectWithSchemas{object: mk(secUnbounded), schema: pairUnbounded},
+			relaxedSchema:     objectWithSchemas{object: mk(secHuge), schema: pairHuge},
+			between1MAnd2M:    objectWithSchemas{object: mk(secBetween), schema: pairBetween},
 		})
 	})
 
@@ -291,18 +441,18 @@ func TestAllDomainCostEstimators_Contract(t *testing.T) {
 				},
 			}
 		}
-		costtest.RunDomainEstimatorContract(t, costtest.DomainContractSpec{
-			Kind: "Workflow",
-			Estimate: func(obj runtime.Object, schemas cost.SchemaPair, opts ...cost.Option) (cost.TemplateEstimate, error) {
+		runDomainEstimatorContract(t, domainContractSpec{
+			kind: "Workflow",
+			estimate: func(obj runtime.Object, schema *apiextschema.Structural, opts ...cost.Option) (cost.TemplateEstimate, error) {
 				s := obj.(*v1alpha1.ClusterWorkflow).Spec
 				spec := v1alpha1.WorkflowSpec{Parameters: s.Parameters, RunTemplate: s.RunTemplate, Resources: s.Resources, ExternalRefs: s.ExternalRefs, TTLAfterCompletion: s.TTLAfterCompletion}
-				return workflow.Estimate(spec, schemas.Parameters, opts...)
+				return workflow.Estimate(spec, schema, opts...)
 			},
-			WithinBudget:      costtest.ObjectWithSchemas{Object: mk(secSmall), Schemas: pairSmall},
-			OverBudget:        costtest.ObjectWithSchemas{Object: mk(secHuge), Schemas: pairHuge},
-			UnboundedIterated: costtest.ObjectWithSchemas{Object: mk(secUnbounded), Schemas: pairUnbounded},
-			RelaxedSchema:     costtest.ObjectWithSchemas{Object: mk(secHuge), Schemas: pairHuge},
-			Between1MAnd2M:    costtest.ObjectWithSchemas{Object: mk(secBetween), Schemas: pairBetween},
+			withinBudget:      objectWithSchemas{object: mk(secSmall), schema: pairSmall},
+			overBudget:        objectWithSchemas{object: mk(secHuge), schema: pairHuge},
+			unboundedIterated: objectWithSchemas{object: mk(secUnbounded), schema: pairUnbounded},
+			relaxedSchema:     objectWithSchemas{object: mk(secHuge), schema: pairHuge},
+			between1MAnd2M:    objectWithSchemas{object: mk(secBetween), schema: pairBetween},
 		})
 	})
 }

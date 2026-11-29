@@ -13,11 +13,34 @@ import (
 
 	"github.com/google/cel-go/cel"
 	"github.com/google/cel-go/checker"
+	celast "github.com/google/cel-go/common/ast"
+	"github.com/google/cel-go/common/types"
 	"k8s.io/apimachinery/pkg/runtime"
 	apiservercel "k8s.io/apiserver/pkg/cel"
 
 	"github.com/openchoreo/openchoreo/internal/template"
 )
+
+// pathAstNode implements checker.AstNode for path-based and typed size lookups.
+type pathAstNode struct {
+	pathParts []string
+	nodeType  *types.Type
+}
+
+var _ checker.AstNode = pathAstNode{}
+
+func (p pathAstNode) Path() []string                      { return p.pathParts }
+func (p pathAstNode) Type() *types.Type                   { return p.nodeType }
+func (p pathAstNode) Expr() celast.Expr                   { return nil }
+func (p pathAstNode) ComputedSize() *checker.SizeEstimate { return nil }
+
+func newPathAstNode(path ...string) checker.AstNode {
+	return pathAstNode{pathParts: path}
+}
+
+func newTypedAstNode(t *types.Type, path ...string) checker.AstNode {
+	return pathAstNode{pathParts: path, nodeType: t}
+}
 
 // LoopInfo configures a forEach loop on a ResourceScope.
 type LoopInfo struct {
@@ -57,12 +80,93 @@ func (e *SpecEstimator) EstimateExpr(env *cel.Env, fieldPath, rawExpr string) Ex
 	return e.estimateExpr(env, e.coster, fieldPath, rawExpr)
 }
 
-// EstimateSize estimates the bounded size of a schema path using the root coster.
-func (e *SpecEstimator) EstimateSize(path ...string) *checker.SizeEstimate {
-	if e == nil || e.coster == nil {
-		return nil
+// EstimateCollectionSize computes the worst-case iteration count for a forEach collection expression
+// using cel-go's static cost size propagation (literals, comprehensions, +, ternaries, and custom functions).
+// Returns (MaxForEachItemsPerRender, true, nil) when the expression cannot be compiled, is not a collection,
+// or has no resolvable size bound.
+func (e *SpecEstimator) EstimateCollectionSize(env *cel.Env, rawExpr string) (uint64, bool, []MissingBound) {
+	checked, argID, ok := compileCollectionSize(env, rawExpr)
+	if !ok || e == nil || e.coster == nil {
+		return MaxForEachItemsPerRender, true, nil
 	}
-	return e.coster.EstimateSize(newPathAstNode(path...))
+
+	recCoster, rec := e.coster.withRecorder()
+	capture := &collectionSizeCapture{CostEstimator: recCoster, targetID: argID}
+	if _, err := checker.Cost(checked, capture); err != nil {
+		return MaxForEachItemsPerRender, true, nil
+	}
+	if capture.size == nil {
+		return MaxForEachItemsPerRender, true, rec.bounds
+	}
+	return capture.size.Max, false, rec.bounds
+}
+
+func compileCollectionSize(env *cel.Env, rawExpr string) (*celast.AST, int64, bool) {
+	if env == nil {
+		return nil, 0, false
+	}
+	ast, issues := env.Compile(fmt.Sprintf("size(%s)", UnwrapCEL(rawExpr)))
+	if issues.Err() != nil {
+		return nil, 0, false
+	}
+	argID, ok := collectionSizeArgID(ast.NativeRep())
+	return ast.NativeRep(), argID, ok
+}
+
+func collectionSizeArgID(checked *celast.AST) (int64, bool) {
+	root := checked.Expr()
+	if root.Kind() != celast.CallKind || len(root.AsCall().Args()) != 1 {
+		return 0, false
+	}
+	arg := root.AsCall().Args()[0]
+	if !isCollectionType(checked.GetType(arg.ID())) {
+		return 0, false
+	}
+	return arg.ID(), true
+}
+
+func isCollectionType(t *types.Type) bool {
+	if t == nil {
+		return false
+	}
+	switch t.Kind() {
+	case types.ListKind, types.MapKind, types.DynKind:
+		return true
+	default:
+		return false
+	}
+}
+
+type collectionSizeCapture struct {
+	checker.CostEstimator
+	targetID int64
+	size     *checker.SizeEstimate
+}
+
+func (c *collectionSizeCapture) EstimateCallCost(
+	function, overloadID string,
+	target *checker.AstNode,
+	args []checker.AstNode,
+) *checker.CallEstimate {
+	if c.matchesTarget(function, args) {
+		c.size = resolveNodeSize(args[0], c.CostEstimator)
+	}
+	return c.CostEstimator.EstimateCallCost(function, overloadID, target, args)
+}
+
+func (c *collectionSizeCapture) matchesTarget(function string, args []checker.AstNode) bool {
+	if function != "size" || len(args) != 1 {
+		return false
+	}
+	expr := args[0].Expr()
+	return expr != nil && expr.ID() == c.targetID
+}
+
+func resolveNodeSize(node checker.AstNode, est checker.CostEstimator) *checker.SizeEstimate {
+	if sz := node.ComputedSize(); sz != nil {
+		return sz
+	}
+	return est.EstimateSize(node)
 }
 
 // AddValidation estimates a spec-level validation rule (spec.validations / spec.preRenderValidations)
@@ -94,6 +198,7 @@ func (e *SpecEstimator) Resource(id string) *ResourceScope {
 func (e *SpecEstimator) Result() TemplateEstimate {
 	var (
 		resEstimates    = make([]ResourceEstimate, 0, len(e.resources))
+		violations      []Violation
 		totalCost       uint64
 		totalExpansions uint64
 		anyUnknown      bool
@@ -110,11 +215,25 @@ func (e *SpecEstimator) Result() TemplateEstimate {
 			anyOverBudget = true
 		}
 		totalCost = satAdd(totalCost, rEst.TotalCost)
-		totalExpansions = satAdd(totalExpansions, rEst.LoopBound)
+		if r.hasLoop {
+			totalExpansions = satAdd(totalExpansions, rEst.LoopBound)
+		}
+
+		violations = append(violations, r.violations(rEst, e.expressionLimit)...)
 	}
 
 	if totalExpansions > MaxForEachItemsPerRender {
 		anyOverBudget = true
+		violations = append(violations, buildRenderCapViolation(e.resources, totalExpansions))
+	}
+
+	if totalCost > e.budget {
+		violations = append(violations, Violation{
+			Key:    "template:budget",
+			Kind:   ViolationKindTotalBudget,
+			Actual: totalCost,
+			Limit:  e.budget,
+		})
 	}
 
 	return TemplateEstimate{
@@ -122,7 +241,30 @@ func (e *SpecEstimator) Result() TemplateEstimate {
 		TotalForEachExpansions: totalExpansions,
 		Verdict:                budgetVerdict(totalCost, anyUnknown, e.budget, anyOverBudget),
 		Resources:              resEstimates,
+		Violations:             violations,
 	}
+}
+
+func buildRenderCapViolation(resources []*ResourceScope, totalExpansions uint64) Violation {
+	v := Violation{
+		Key:    "template:renderCap",
+		Kind:   ViolationKindRenderCap,
+		Actual: totalExpansions,
+		Limit:  MaxForEachItemsPerRender,
+	}
+	var maxBound uint64
+	for _, r := range resources {
+		if !r.hasLoop || r.loopExprEst == nil {
+			continue
+		}
+		if v.Expression == "" || r.loopBound > maxBound {
+			maxBound = r.loopBound
+			v.Expression = r.loopExprEst.Expression
+			v.FieldPath = r.loopExprEst.FieldPath
+		}
+		v.MissingBounds = append(v.MissingBounds, r.loopExprEst.MissingBounds...)
+	}
+	return v
 }
 
 // estimateExpr is the single atomic CEL expression coster: unwraps ${...}, compiles against env,
@@ -134,20 +276,22 @@ func (e *SpecEstimator) estimateExpr(env *cel.Env, coster *declTypeCostEstimator
 		coster = e.coster
 	}
 
+	recCoster, rec := coster.withRecorder()
 	ast, issues := env.Compile(expr)
 	if issues != nil && issues.Err() != nil {
 		return unknownExpressionEstimate(fieldPath, expr)
 	}
-	est, err := checker.Cost(ast.NativeRep(), coster)
+	est, err := checker.Cost(ast.NativeRep(), recCoster)
 	if err != nil {
 		return unknownExpressionEstimate(fieldPath, expr)
 	}
 
 	return ExpressionEstimate{
-		FieldPath:  fieldPath,
-		Expression: expr,
-		Cost:       est.Max,
-		Verdict:    budgetVerdict(est.Max, false, e.expressionLimit, false),
+		FieldPath:     fieldPath,
+		Expression:    expr,
+		Cost:          est.Max,
+		Verdict:       budgetVerdict(est.Max, false, e.expressionLimit, false),
+		MissingBounds: rec.bounds,
 	}
 }
 
@@ -171,7 +315,8 @@ type ResourceScope struct {
 	id          string
 	est         *SpecEstimator
 	coster      *declTypeCostEstimator
-	whenEst     *ExpressionEstimate
+	whenExprs   []ExpressionEstimate
+	hasLoop     bool
 	loopBound   uint64
 	loopUnknown bool
 	loopExprEst *ExpressionEstimate
@@ -180,6 +325,7 @@ type ResourceScope struct {
 
 // SetLoop configures forEach loop expansion and optional loop variable typing for this resource.
 func (r *ResourceScope) SetLoop(loop LoopInfo) {
+	r.hasLoop = true
 	r.loopBound = loop.Bound
 	r.loopUnknown = loop.Unknown
 	r.loopExprEst = loop.Expr
@@ -194,7 +340,7 @@ func (r *ResourceScope) AddWhen(env *cel.Env, fieldPath, rawExpr string) {
 		return
 	}
 	est := r.est.estimateExpr(env, r.est.coster, fieldPath, rawExpr)
-	r.whenEst = &est
+	r.whenExprs = append(r.whenExprs, est)
 }
 
 // AddExpr adds a single expression evaluated in the resource body.
@@ -229,6 +375,7 @@ func (r *ResourceScope) AddTemplate(env *cel.Env, fieldPath string, raw *runtime
 func (r *ResourceScope) build(budget uint64) ResourceEstimate {
 	out := ResourceEstimate{
 		ID:        r.id,
+		HasLoop:   r.hasLoop,
 		LoopBound: r.loopBound,
 	}
 
@@ -236,9 +383,9 @@ func (r *ResourceScope) build(budget uint64) ResourceEstimate {
 	anyOverBudget := false
 
 	var whenCost uint64
-	if r.whenEst != nil {
-		out.Expressions = append(out.Expressions, *r.whenEst)
-		whenCost = r.whenEst.Cost
+	for _, we := range r.whenExprs {
+		out.Expressions = append(out.Expressions, we)
+		whenCost = satAdd(whenCost, we.Cost)
 	}
 
 	var forEachCost uint64
@@ -265,13 +412,39 @@ func (r *ResourceScope) build(budget uint64) ResourceEstimate {
 		}
 	}
 
-	if out.LoopBound > MaxForEachItemsPerLoop {
-		anyOverBudget = true
-	}
-
 	out.TotalCost = satAdd(satAdd(whenCost, forEachCost), satMul(out.LoopBound, bodyCost))
 	out.Verdict = budgetVerdict(out.TotalCost, unknown, budget, anyOverBudget)
 	return out
+}
+
+func (r *ResourceScope) violations(rEst ResourceEstimate, exprLimit uint64) []Violation {
+	var viols []Violation
+	for _, expr := range rEst.Expressions {
+		if expr.Verdict == VerdictUnknown {
+			viols = append(viols, Violation{
+				Key:           fmt.Sprintf("expr:%s:%s", r.id, expr.FieldPath),
+				Kind:          ViolationKindExprUnknown,
+				ResourceID:    r.id,
+				FieldPath:     expr.FieldPath,
+				Expression:    expr.Expression,
+				Actual:        expr.Cost,
+				Limit:         exprLimit,
+				MissingBounds: expr.MissingBounds,
+			})
+		} else if expr.Verdict == VerdictOverBudget || (exprLimit > 0 && expr.Cost > exprLimit) {
+			viols = append(viols, Violation{
+				Key:           fmt.Sprintf("expr:%s:%s", r.id, expr.FieldPath),
+				Kind:          ViolationKindExprOverBudget,
+				ResourceID:    r.id,
+				FieldPath:     expr.FieldPath,
+				Expression:    expr.Expression,
+				Actual:        expr.Cost,
+				Limit:         exprLimit,
+				MissingBounds: expr.MissingBounds,
+			})
+		}
+	}
+	return viols
 }
 
 // templateWalker carries the fixed inputs and collected output of a single JSON template walk.
@@ -305,7 +478,11 @@ func (w *templateWalker) estimate(expr, path string) ExpressionEstimate {
 //     checked against the per-expression limit.
 func (w *templateWalker) walkString(s, path string) {
 	matches, err := template.FindCELExpressions(s)
-	if err != nil || len(matches) == 0 {
+	if err != nil {
+		w.out = append(w.out, unknownExpressionEstimate(path, s))
+		return
+	}
+	if len(matches) == 0 {
 		return
 	}
 	if len(matches) == 1 && strings.TrimSpace(s) == matches[0].FullExpr {
@@ -316,9 +493,11 @@ func (w *templateWalker) walkString(s, path string) {
 	totalCost := uint64(len(matches)) * InterpolationBaseCharge
 	unknown := false
 	anyOverBudget := false
+	var missing []MissingBound
 	for _, m := range matches {
 		est := w.estimate(m.InnerExpr, path)
 		totalCost = satAdd(totalCost, est.Cost)
+		missing = append(missing, est.MissingBounds...)
 		if est.Verdict == VerdictUnknown {
 			unknown = true
 		} else if est.Verdict == VerdictOverBudget {
@@ -327,10 +506,11 @@ func (w *templateWalker) walkString(s, path string) {
 	}
 
 	w.out = append(w.out, ExpressionEstimate{
-		FieldPath:  path,
-		Expression: s,
-		Cost:       totalCost,
-		Verdict:    budgetVerdict(totalCost, unknown, w.est.expressionLimit, anyOverBudget),
+		FieldPath:     path,
+		Expression:    s,
+		Cost:          totalCost,
+		Verdict:       budgetVerdict(totalCost, unknown, w.est.expressionLimit, anyOverBudget),
+		MissingBounds: missing,
 	})
 }
 
@@ -339,11 +519,7 @@ func (w *templateWalker) walkString(s, path string) {
 func (w *templateWalker) walkMap(m map[string]any, path string) {
 	for _, key := range slices.Sorted(maps.Keys(m)) {
 		if strings.Contains(key, "${") {
-			if matches, err := template.FindCELExpressions(key); err == nil {
-				for _, match := range matches {
-					w.out = append(w.out, w.estimate(match.InnerExpr, path+"[key]"))
-				}
-			}
+			w.walkString(key, fmt.Sprintf("%s[key:%s]", path, key))
 		}
 		w.walk(m[key], path+"."+key)
 	}
@@ -374,11 +550,12 @@ func ItemPath(list string, index int, key string) string {
 	return fmt.Sprintf("%s[%d]", list, index)
 }
 
-// UnwrapCEL strips an enclosing ${...} wrapper if present.
+// UnwrapCEL strips an enclosing ${...} wrapper only when the entire trimmed string is one expression.
 func UnwrapCEL(s string) string {
 	trimmed := strings.TrimSpace(s)
-	if strings.HasPrefix(trimmed, "${") && strings.HasSuffix(trimmed, "}") {
-		return strings.TrimSpace(trimmed[2 : len(trimmed)-1])
+	matches, err := template.FindCELExpressions(trimmed)
+	if err == nil && len(matches) == 1 && matches[0].FullExpr == trimmed {
+		return strings.TrimSpace(matches[0].InnerExpr)
 	}
 	return trimmed
 }

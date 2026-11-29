@@ -132,18 +132,10 @@ func FromGoType(t reflect.Type) *apiservercel.DeclType {
 	return typeToDecl(t, make(map[reflect.Type]*apiservercel.DeclType))
 }
 
-// fromGoType is an internal alias for FromGoType.
-func fromGoType(t reflect.Type) *apiservercel.DeclType {
-	return FromGoType(t)
-}
-
 func typeToDecl(t reflect.Type, seen map[reflect.Type]*apiservercel.DeclType) *apiservercel.DeclType {
-	// Handle pointers
 	if t.Kind() == reflect.Ptr {
 		return typeToDecl(t.Elem(), seen)
 	}
-
-	// Handle cycles
 	if existing, ok := seen[t]; ok {
 		return existing
 	}
@@ -159,130 +151,116 @@ func typeToDecl(t reflect.Type, seen map[reflect.Type]*apiservercel.DeclType) *a
 		return apiservercel.DoubleType
 	case reflect.Bool:
 		return apiservercel.BoolType
-
 	case reflect.Slice:
-		elemType := typeToDecl(t.Elem(), seen)
-		sliceLimit := maxListSize
-		switch t.Elem().Name() {
-		case "EnvVar", "EnvConfiguration", "EnvVarEntry":
-			sliceLimit = workloadBounds.EnvVars
-		case "FileVar", "ConfigFileListEntry", "SecretFileListEntry", "FileConfiguration", "VolumeMountEntry", "VolumeEntry":
-			sliceLimit = workloadBounds.FileVars
-		case "EnvsByContainerEntry":
-			sliceLimit = limits.MaxEnvsByContainerEntries
-		case "EndpointVisibility":
-			sliceLimit = workloadBounds.Visibilities
-		case "Backend", "EndpointBackendRef":
-			sliceLimit = limits.MaxEndpointBackendRefs
-		case "ServicePortEntry":
-			sliceLimit = workloadBounds.Endpoints
-		case "ConnectionItem":
-			sliceLimit = workloadBounds.EndpointDependencies
-		case "ResourceDependencyItem":
-			sliceLimit = workloadBounds.ResourceDependencies
-		}
-		return apiservercel.NewListType(elemType, sliceLimit)
-
+		return apiservercel.NewListType(typeToDecl(t.Elem(), seen), maxListSize)
 	case reflect.Map:
-		keyType := typeToDecl(t.Key(), seen)
-		elemType := typeToDecl(t.Elem(), seen)
-		mapLimit := maxMapSize
-		if t.Elem().Name() == "WorkloadEndpoint" || t.Elem().Name() == "EndpointData" {
-			mapLimit = workloadBounds.Endpoints
-		}
-		return apiservercel.NewMapType(keyType, elemType, mapLimit)
-
+		return apiservercel.NewMapType(typeToDecl(t.Key(), seen), typeToDecl(t.Elem(), seen), maxMapSize)
 	case reflect.Struct:
 		return structToDecl(t, seen)
-
-	case reflect.Interface:
-		// interface{} or any → DynType
-		return apiservercel.DynType
-
 	default:
 		return apiservercel.DynType
 	}
 }
 
+var stringBoundsByJSONName = map[string]int64{
+	"namespace":          dnsLabelStringLimit,
+	"namespaceName":      dnsLabelStringLimit,
+	"componentNamespace": dnsLabelStringLimit,
+	"endpointNamespace":  dnsLabelStringLimit,
+	"projectName":        dnsLabelStringLimit,
+	"environmentName":    dnsLabelStringLimit,
+	"image":              workloadBounds.ImageLength,
+}
+
+var sliceBoundsByJSONName = map[string]int64{
+	"items":                  workloadBounds.EndpointDependencies,
+	"resources":              workloadBounds.ResourceDependencies,
+	"envVars":                workloadBounds.EnvVars,
+	"envs":                   workloadBounds.EnvVars,
+	"env":                    workloadBounds.EnvVars,
+	"dependencyEnvVars":      workloadBounds.EnvVars,
+	"configEnvs":             limits.MaxEnvsByContainerEntries,
+	"secretEnvs":             limits.MaxEnvsByContainerEntries,
+	"files":                  workloadBounds.FileVars,
+	"configFileList":         workloadBounds.FileVars,
+	"secretFileList":         workloadBounds.FileVars,
+	"volumeMounts":           workloadBounds.FileVars,
+	"volumes":                workloadBounds.FileVars,
+	"dependencyVolumeMounts": workloadBounds.FileVars,
+	"dependencyVolumes":      workloadBounds.FileVars,
+	"configVolumeMounts":     limits.MaxConfigVolumeMounts,
+	"configVolumes":          limits.MaxConfigVolumeMounts,
+	"containerEnvFrom":       limits.MaxContainerEnvFromEntries,
+	"servicePorts":           workloadBounds.Endpoints,
+	"visibility":             workloadBounds.Visibilities,
+	"backends":               limits.MaxEndpointBackendRefs,
+	"backendRefs":            limits.MaxEndpointBackendRefs,
+	"command":                workloadBounds.Commands,
+	"args":                   workloadBounds.Args,
+}
+
+func applyFieldBounds(t reflect.Type, field reflect.StructField, jsonName string, fieldType *apiservercel.DeclType) *apiservercel.DeclType {
+	k := field.Type.Kind()
+	if k == reflect.String || (k == reflect.Ptr && field.Type.Elem().Kind() == reflect.String) {
+		limit, ok := stringBoundsByJSONName[jsonName]
+		if !ok {
+			limit = defaultStringLimit
+		}
+		return StringTypeWithLimit(limit)
+	}
+	if k == reflect.Slice {
+		if limit, ok := sliceBoundsByJSONName[jsonName]; ok {
+			return apiservercel.NewListType(fieldType.ElemType, limit)
+		}
+		return fieldType
+	}
+	if k == reflect.Map {
+		return applyMapFieldBounds(t, jsonName, fieldType)
+	}
+	return fieldType
+}
+
+func applyMapFieldBounds(t reflect.Type, jsonName string, fieldType *apiservercel.DeclType) *apiservercel.DeclType {
+	switch jsonName {
+	case "endpoints":
+		return apiservercel.NewMapType(fieldType.KeyType, fieldType.ElemType, workloadBounds.Endpoints)
+	case "labels", "annotations":
+		if strings.HasSuffix(t.Name(), "MetadataContext") {
+			return apiservercel.NewMapType(fieldType.KeyType, fieldType.ElemType, 0)
+		}
+	case "podSelectors":
+		return apiservercel.NewMapType(fieldType.KeyType, fieldType.ElemType, limits.MaxMetadataPodSelectors)
+	case "endpointResources":
+		elemList := apiservercel.NewListType(fieldType.ElemType.ElemType, limits.MaxEndpointResourcesPerEp)
+		return apiservercel.NewMapType(fieldType.KeyType, elemList, workloadBounds.Endpoints)
+	case "externalRefs":
+		return apiservercel.NewMapType(fieldType.KeyType, fieldType.ElemType, limits.MaxWorkflowExternalRefs)
+	}
+	return fieldType
+}
+
 func structToDecl(t reflect.Type, seen map[reflect.Type]*apiservercel.DeclType) *apiservercel.DeclType {
-	// Create placeholder to handle cycles
 	placeholder := &apiservercel.DeclType{}
 	seen[t] = placeholder
 
 	fields := make(map[string]*apiservercel.DeclField)
-
 	for i := 0; i < t.NumField(); i++ {
 		field := t.Field(i)
-
-		// Skip unexported fields
 		if !field.IsExported() {
 			continue
 		}
-
-		// Get JSON tag name
 		jsonName := getJSONFieldName(field)
 		if jsonName == "-" {
 			continue
 		}
 
 		fieldType := typeToDecl(field.Type, seen)
-
-		// Default bounds for struct fields when no explicit cel:"..." tag is present
-		if field.Type.Kind() == reflect.String || (field.Type.Kind() == reflect.Ptr && field.Type.Elem().Kind() == reflect.String) {
-			switch jsonName {
-			case "namespace", "componentNamespace", "projectName", "environmentName":
-				fieldType = StringTypeWithLimit(dnsLabelStringLimit)
-			case "image":
-				fieldType = StringTypeWithLimit(workloadBounds.ImageLength)
-			default:
-				fieldType = StringTypeWithLimit(defaultStringLimit)
-			}
-		} else if field.Type.Kind() == reflect.Slice {
-			switch jsonName {
-			case "envs", "env", "dependencyEnvVars":
-				fieldType = apiservercel.NewListType(fieldType.ElemType, workloadBounds.EnvVars)
-			case "configEnvs", "secretEnvs":
-				fieldType = apiservercel.NewListType(fieldType.ElemType, limits.MaxEnvsByContainerEntries)
-			case "files", "configFileList", "secretFileList", "dependencyVolumeMounts", "dependencyVolumes":
-				fieldType = apiservercel.NewListType(fieldType.ElemType, workloadBounds.FileVars)
-			case "configVolumeMounts", "configVolumes":
-				fieldType = apiservercel.NewListType(fieldType.ElemType, limits.MaxConfigVolumeMounts)
-			case "containerEnvFrom":
-				fieldType = apiservercel.NewListType(fieldType.ElemType, limits.MaxContainerEnvFromEntries)
-			case "servicePorts":
-				fieldType = apiservercel.NewListType(fieldType.ElemType, workloadBounds.Endpoints)
-			case "visibility":
-				fieldType = apiservercel.NewListType(fieldType.ElemType, workloadBounds.Visibilities)
-			case "backends", "backendRefs":
-				fieldType = apiservercel.NewListType(fieldType.ElemType, limits.MaxEndpointBackendRefs)
-			case "command":
-				fieldType = apiservercel.NewListType(fieldType.ElemType, workloadBounds.Commands)
-			case "args":
-				fieldType = apiservercel.NewListType(fieldType.ElemType, workloadBounds.Args)
-			}
-		} else if field.Type.Kind() == reflect.Map {
-			switch jsonName {
-			case "labels", "annotations":
-				if strings.HasSuffix(t.Name(), "MetadataContext") {
-					// Kubernetes metadata.labels and metadata.annotations have no element-count bound (0 = unbounded).
-					fieldType = apiservercel.NewMapType(fieldType.KeyType, fieldType.ElemType, 0)
-				}
-			case "podSelectors":
-				fieldType = apiservercel.NewMapType(fieldType.KeyType, fieldType.ElemType, limits.MaxMetadataPodSelectors)
-			case "endpointResources":
-				elemList := apiservercel.NewListType(fieldType.ElemType.ElemType, limits.MaxEndpointResourcesPerEp)
-				fieldType = apiservercel.NewMapType(fieldType.KeyType, elemList, workloadBounds.Endpoints)
-			}
-		}
-
+		fieldType = applyFieldBounds(t, field, jsonName, fieldType)
 		required := !isOmitempty(field)
-
 		fields[jsonName] = apiservercel.NewDeclField(jsonName, fieldType, required, nil, nil)
 	}
 
 	objType := apiservercel.NewObjectType(t.Name(), fields)
-
-	// Update placeholder
 	*placeholder = *objType
 	return placeholder
 }

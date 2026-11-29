@@ -105,7 +105,7 @@ func (r *Renderer) renderWithForEach(
 	tmpl v1alpha1.ResourceTemplate,
 	celContext map[string]any,
 ) ([]map[string]any, error) {
-	itemContexts, err := EvalForEach(ctx, r.templateEngine, tmpl.ForEach, tmpl.Var, celContext)
+	itemContexts, err := r.templateEngine.RenderForEach(ctx, tmpl.ForEach, tmpl.Var, celContext)
 	if err != nil {
 		return nil, fmt.Errorf("failed to evaluate forEach for resource %s: %w", tmpl.ID, err)
 	}

@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"fmt"
 
-	apiextschema "k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -62,17 +61,17 @@ func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (adm
 	}
 	workflowlog.Info("Validation for Workflow upon creation", "name", wf.GetName())
 
-	paramSchema, allErrs := ValidateWorkflowSpecWithSchema(wf.Spec.RunTemplate, wf.Spec.Resources, wf.Spec.ExternalRefs, wf.Spec.Parameters)
+	valSchemas, allErrs := ValidateWorkflowSpecWithSchema(wf.Spec.RunTemplate, wf.Spec.Resources, wf.Spec.ExternalRefs, wf.Spec.Parameters)
 
 	if len(allErrs) > 0 {
 		return nil, apierrors.NewInvalid(wf.GroupVersionKind().GroupKind(), wf.GetName(), allErrs)
 	}
 
-	schemas := cost.SchemaPair{Parameters: paramSchema}
-	return v.costChecker.CheckCreate(ctx, "Workflow", wf.GetName(), schemas,
+	costWarnings, err := v.costChecker.CheckCreate(ctx, "Workflow", wf.GetName(),
 		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
-			return workflowvalidation.Estimate(wf.Spec, schemas.Parameters, opts...)
+			return workflowvalidation.Estimate(wf.Spec, valSchemas.Parameters, opts...)
 		})
+	return costWarnings, err
 }
 
 // ValidateUpdate implements webhook.CustomValidator so a webhook will be registered for the type Workflow.
@@ -87,7 +86,7 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 	}
 	workflowlog.Info("Validation for Workflow upon update", "name", newWf.GetName())
 
-	paramSchema, allErrs := ValidateWorkflowSpecWithSchema(newWf.Spec.RunTemplate, newWf.Spec.Resources, newWf.Spec.ExternalRefs, newWf.Spec.Parameters)
+	valSchemas, allErrs := ValidateWorkflowSpecWithSchema(newWf.Spec.RunTemplate, newWf.Spec.Resources, newWf.Spec.ExternalRefs, newWf.Spec.Parameters)
 
 	if len(allErrs) > 0 {
 		return nil, apierrors.NewInvalid(newWf.GroupVersionKind().GroupKind(), newWf.GetName(), allErrs)
@@ -97,18 +96,19 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 		return nil, nil
 	}
 
-	oldParamSchema, _ := schemautil.ExtractSchemasBestEffort(oldWf.Spec.Parameters, nil)
-	oldSchemas := cost.SchemaPair{Parameters: oldParamSchema}
-	newSchemas := cost.SchemaPair{Parameters: paramSchema}
-
-	return v.costChecker.CheckUpdate(ctx, "Workflow", newWf.GetName(), newSchemas,
+	costWarnings, err := v.costChecker.CheckUpdate(ctx, "Workflow", newWf.GetName(),
 		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
-			return workflowvalidation.Estimate(oldWf.Spec, oldSchemas.Parameters, opts...)
+			oldParamSchema, _, err := schemautil.ExtractSchemasStrict(oldWf.Spec.Parameters, nil)
+			if err != nil {
+				return cost.TemplateEstimate{}, err
+			}
+			return workflowvalidation.Estimate(oldWf.Spec, oldParamSchema, opts...)
 		},
 		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
-			return workflowvalidation.Estimate(newWf.Spec, newSchemas.Parameters, opts...)
+			return workflowvalidation.Estimate(newWf.Spec, valSchemas.Parameters, opts...)
 		},
 	)
+	return costWarnings, err
 }
 
 // ValidateDelete implements webhook.CustomValidator so a webhook will be registered for the type Workflow.
@@ -153,15 +153,15 @@ func ValidateWorkflowSpec(
 	return errs
 }
 
-// ValidateWorkflowSpecWithSchema performs validation and returns the structural parameters schema.
+// ValidateWorkflowSpecWithSchema performs validation and returns the structural parameters schema and bound warnings.
 func ValidateWorkflowSpecWithSchema(
 	runTemplate *runtime.RawExtension,
 	resources []openchoreodevv1alpha1.WorkflowResource,
 	externalRefs []openchoreodevv1alpha1.ExternalRef,
 	parameters *openchoreodevv1alpha1.SchemaSection,
-) (*apiextschema.Structural, field.ErrorList) {
+) (schemautil.ValidatedSchemas, field.ErrorList) {
 	allErrs := field.ErrorList{}
-	var parametersSchema *apiextschema.Structural
+	var valSchemas schemautil.ValidatedSchemas
 
 	// Validate runTemplate structure and namespace
 	runTemplatePath := field.NewPath("spec", "runTemplate")
@@ -212,12 +212,11 @@ func ValidateWorkflowSpecWithSchema(
 
 	// Validate parameters schema
 	if parameters != nil {
-		var schemaErrs field.ErrorList
-		parametersSchema, _, schemaErrs = schemautil.ExtractAndValidateSchemas(parameters, nil, field.NewPath("spec"))
-		allErrs = append(allErrs, schemaErrs...)
+		valSchemas = schemautil.ExtractAndValidateSchemas(parameters, nil, field.NewPath("spec"))
+		allErrs = append(allErrs, valSchemas.Errors...)
 	}
 
-	return parametersSchema, allErrs
+	return valSchemas, allErrs
 }
 
 // templateMetadata is used to extract metadata.namespace from a raw template

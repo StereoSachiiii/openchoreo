@@ -9,6 +9,9 @@ import (
 	"github.com/google/cel-go/cel"
 	"github.com/google/cel-go/common/types"
 	apiservercel "k8s.io/apiserver/pkg/cel"
+
+	"github.com/openchoreo/openchoreo/internal/limits"
+	"github.com/openchoreo/openchoreo/internal/validation/decltype"
 )
 
 // forEachType represents the type of iteration in a forEach expression
@@ -171,7 +174,7 @@ func extendEnvWithMapForEach(env *cel.Env, info *forEachInfo, typeProvider *apis
 	valueDeclType := resolveValueDeclType(info.ValueType, typeProvider)
 
 	mapEntryType := apiservercel.NewObjectType("MapEntry", map[string]*apiservercel.DeclField{
-		"key":   apiservercel.NewDeclField("key", apiservercel.StringType, true, nil, nil),
+		"key":   apiservercel.NewDeclField("key", decltype.StringTypeWithLimit(limits.DefaultMapKeyMaxLength), true, nil, nil),
 		"value": apiservercel.NewDeclField("value", valueDeclType, true, nil, nil),
 	})
 
@@ -219,12 +222,13 @@ func shadowDeclType(src *apiservercel.DeclType, shadowName string, seen map[stri
 		return apiservercel.DynType
 	}
 	seen[src.TypeName()] = true
+	defer delete(seen, src.TypeName())
 
 	fields := make(map[string]*apiservercel.DeclField, len(src.Fields))
 	for name, field := range src.Fields {
-		fieldType := apiservercel.DynType
-		if field.Type != nil && field.Type.IsObject() && len(field.Type.Fields) > 0 {
-			fieldType = shadowDeclType(field.Type, shadowName+"."+name, seen)
+		fieldType := field.Type
+		if fieldType != nil && fieldType.IsObject() && len(fieldType.Fields) > 0 {
+			fieldType = shadowDeclType(fieldType, shadowName+"."+name, seen)
 		}
 		fields[name] = apiservercel.NewDeclField(name, fieldType, field.Required, nil, nil)
 	}

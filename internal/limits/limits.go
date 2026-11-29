@@ -4,6 +4,8 @@
 // Package limits defines platform-wide compute, loop, and schema bounds.
 package limits
 
+import "math"
+
 // CEL Execution & Computational Budget Limits
 const (
 	// DefaultCELCostLimit is the computational ceiling for a single CEL expression.
@@ -20,20 +22,19 @@ const (
 )
 
 // ReconcileBudget returns the cumulative render budget given a per-expression cost limit.
-// A zero limit resolves to DefaultCELCostLimit.
+// A zero limit resolves to DefaultCELCostLimit. Large inputs saturate at math.MaxUint64.
 func ReconcileBudget(costLimit uint64) uint64 {
 	if costLimit == 0 {
 		costLimit = DefaultCELCostLimit
+	}
+	if costLimit > math.MaxUint64/RenderBudgetFactor {
+		return math.MaxUint64
 	}
 	return costLimit * RenderBudgetFactor
 }
 
 // Loop & Fan-Out Expansion Limits
 const (
-	// MaxForEachItemsPerLoop is the maximum number of items any single forEach loop can expand to.
-	// Calibrated empirically against live cluster contention (~13.5 ms materialization) to fit a 500 ms reconcile budget.
-	MaxForEachItemsPerLoop uint64 = 500
-
 	// MaxForEachItemsPerRender is the cumulative expansion cap across an entire render pass.
 	// Calibrated to 2,500 (~56 ms materialization) to keep worst-case reconcile time under 500 ms.
 	MaxForEachItemsPerRender uint64 = 2_500

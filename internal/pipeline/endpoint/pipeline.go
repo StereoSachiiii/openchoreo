@@ -77,7 +77,7 @@ func (p *Pipeline) Render(ctx context.Context, input *RenderInput) (*RenderOutpu
 	ctx, cancel := template.WithRenderTimeout(ctx, p.renderTimeout)
 	defer cancel()
 
-	ctx = renderer.WithForEachBudget(ctx)
+	ctx = template.WithForEachBudget(ctx)
 
 	if err := validateInput(input); err != nil {
 		return nil, err
@@ -138,7 +138,7 @@ func (p *Pipeline) expandForEach(
 	tmpl *v1alpha1.ResourceTemplate,
 	celContext map[string]any,
 ) ([]RenderedEntry, error) {
-	itemContexts, err := renderer.EvalForEach(ctx, p.templateEngine, tmpl.ForEach, tmpl.Var, celContext)
+	itemContexts, err := p.templateEngine.RenderForEach(ctx, tmpl.ForEach, tmpl.Var, celContext)
 	if err != nil {
 		return nil, fmt.Errorf("evaluate forEach for resource %q: %w", tmpl.ID, err)
 	}

@@ -17,9 +17,9 @@ import (
 	"github.com/openchoreo/openchoreo/internal/validation/cost"
 )
 
-func estCT(ct *v1alpha1.ComponentType, schemas cost.SchemaPair) cost.EstimateFunc {
+func estCT(ct *v1alpha1.ComponentType, paramSchema *apiextschema.Structural) cost.EstimateFunc {
 	return func(opts ...cost.Option) (cost.TemplateEstimate, error) {
-		return component.EstimateComponentType(ct.Spec, schemas.Parameters, schemas.EnvironmentConfigs, opts...)
+		return component.EstimateComponentType(ct.Spec, paramSchema, nil, opts...)
 	}
 }
 
@@ -61,7 +61,7 @@ func TestWebhookCostChecker(t *testing.T) {
 			},
 		}
 
-		warnings, err := checker.CheckCreate(ctx, "ComponentType", ct.Name, cost.SchemaPair{}, estCT(ct, cost.SchemaPair{}))
+		warnings, err := checker.CheckCreate(ctx, "ComponentType", ct.Name, estCT(ct, nil))
 		require.Error(t, err)
 		assert.Empty(t, warnings)
 		assert.Contains(t, err.Error(), "/ budget 5)")
@@ -69,11 +69,11 @@ func TestWebhookCostChecker(t *testing.T) {
 
 	t.Run("nil checker and nil estimate func are handled safely", func(t *testing.T) {
 		var nilChecker *cost.WebhookCostChecker
-		_, err := nilChecker.CheckCreate(ctx, "ComponentType", "ct", cost.SchemaPair{}, nil)
+		_, err := nilChecker.CheckCreate(ctx, "ComponentType", "ct", nil)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "no estimator configured")
 
-		_, err = nilChecker.CheckUpdate(ctx, "ComponentType", "ct", cost.SchemaPair{}, nil, nil)
+		_, err = nilChecker.CheckUpdate(ctx, "ComponentType", "ct", nil, nil)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "no estimator configured")
 	})
@@ -86,12 +86,12 @@ func TestWebhookCostChecker(t *testing.T) {
 			return cost.TemplateEstimate{}, nil
 		}
 
-		warnings, err := checker.CheckCreate(ctx, "ComponentType", "ct", cost.SchemaPair{}, est)
+		warnings, err := checker.CheckCreate(ctx, "ComponentType", "ct", est)
 		assert.NoError(t, err)
 		assert.Empty(t, warnings)
 		assert.False(t, called)
 
-		warnings, err = checker.CheckUpdate(ctx, "ComponentType", "ct", cost.SchemaPair{}, est, est)
+		warnings, err = checker.CheckUpdate(ctx, "ComponentType", "ct", est, est)
 		assert.NoError(t, err)
 		assert.Empty(t, warnings)
 		assert.False(t, called)
@@ -108,21 +108,21 @@ func TestWebhookCostChecker(t *testing.T) {
 			return cost.TemplateEstimate{Verdict: cost.VerdictWithinBudget, TotalCost: 10}, nil
 		}
 
-		warnings, err := checker.CheckUpdate(ctx, "ComponentType", "ct", cost.SchemaPair{}, estOld, estNew)
+		warnings, err := checker.CheckUpdate(ctx, "ComponentType", "ct", estOld, estNew)
 		assert.NoError(t, err)
 		assert.Empty(t, warnings)
 		assert.False(t, oldCalled, "estimateOld must not be called when newEst is WithinBudget")
 	})
 
-	t.Run("forEach loop exceeding per-loop cap is rejected in ModeEnforce and warned in ModeWarn", func(t *testing.T) {
+	t.Run("forEach loop exceeding render cap is rejected in ModeEnforce and warned in ModeWarn", func(t *testing.T) {
 		checkerEnforce := cost.NewWebhookCostChecker(cost.WithMode(cost.ModeEnforce))
-		maxItems1000 := int64(1000)
+		maxItems3000 := int64(3000)
 		paramSchema := &apiextschema.Structural{
 			Generic: apiextschema.Generic{Type: "object"},
 			Properties: map[string]apiextschema.Structural{
 				"tags": {
 					Generic:         apiextschema.Generic{Type: "array"},
-					ValueValidation: &apiextschema.ValueValidation{MaxItems: &maxItems1000},
+					ValueValidation: &apiextschema.ValueValidation{MaxItems: &maxItems3000},
 					Items:           &apiextschema.Structural{Generic: apiextschema.Generic{Type: "string"}},
 				},
 			},
@@ -138,21 +138,20 @@ func TestWebhookCostChecker(t *testing.T) {
 			},
 		}
 
-		schemas := cost.SchemaPair{Parameters: paramSchema}
-		// In ModeEnforce, exceeding per-loop cap is rejected at admission
-		_, err := checkerEnforce.CheckCreate(ctx, "ComponentType", ct.Name, schemas, estCT(ct, schemas))
+		// In ModeEnforce, exceeding render cap is rejected at admission
+		_, err := checkerEnforce.CheckCreate(ctx, "ComponentType", ct.Name, estCT(ct, paramSchema))
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), `forEach loop can expand up to 1000 items (per-loop cap 500)`)
-		assert.Contains(t, err.Error(), `declare maxItems/maxProperties <= 500 in openAPIV3Schema`)
+		assert.Contains(t, err.Error(), `worst-case forEach expansions (3000) exceeded render cap (2500)`)
+		assert.Contains(t, err.Error(), `reduce maxItems/maxProperties in openAPIV3Schema across template resources`)
 
-		// In ModeWarn, exceeding per-loop cap is admitted with warning
+		// In ModeWarn, exceeding render cap is admitted with warning
 		checkerWarn := cost.NewWebhookCostChecker(cost.WithMode(cost.ModeWarn))
-		warnings, err := checkerWarn.CheckCreate(ctx, "ComponentType", ct.Name, schemas, estCT(ct, schemas))
+		warnings, err := checkerWarn.CheckCreate(ctx, "ComponentType", ct.Name, estCT(ct, paramSchema))
 		require.NoError(t, err)
 		require.NotEmpty(t, warnings)
-		assert.Contains(t, warnings[0], `forEach loop can expand up to 1000 items (per-loop cap 500)`)
+		assert.Contains(t, warnings[0], `worst-case forEach expansions (3000) exceeded render cap (2500)`)
 
-		// Unbounded forEach (no maxItems declared) is also rejected in ModeEnforce with missing-bound remediation
+		// Unbounded forEach arrays exceed the 2500 render cap via physical object-size fallback and surface missing maxItems.
 		unboundedSchema := &apiextschema.Structural{
 			Generic: apiextschema.Generic{Type: "object"},
 			Properties: map[string]apiextschema.Structural{
@@ -162,28 +161,41 @@ func TestWebhookCostChecker(t *testing.T) {
 				},
 			},
 		}
-		unboundedSchemas := cost.SchemaPair{Parameters: unboundedSchema}
-		_, err = checkerEnforce.CheckCreate(ctx, "ComponentType", ct.Name, unboundedSchemas, estCT(ct, unboundedSchemas))
+		ctUnbounded := &v1alpha1.ComponentType{}
+		ctUnbounded.Name = "unbounded-ct"
+		ctUnbounded.Spec.Resources = []v1alpha1.ResourceTemplate{
+			{
+				ID:       "cm1",
+				ForEach:  "${parameters.tags}",
+				Var:      "t",
+				Template: &runtime.RawExtension{Raw: []byte(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"${t}"}}`)},
+			},
+			{
+				ID:       "cm2",
+				ForEach:  "${parameters.tags}",
+				Var:      "t",
+				Template: &runtime.RawExtension{Raw: []byte(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"${t}"}}`)},
+			},
+		}
+		_, err = checkerEnforce.CheckCreate(ctx, "ComponentType", ctUnbounded.Name, estCT(ctUnbounded, unboundedSchema))
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "forEach loop can expand up to")
-		assert.Contains(t, err.Error(), "per-loop cap 500")
-		assert.Contains(t, err.Error(), "declare maxItems/maxProperties <= 500 in openAPIV3Schema")
+		assert.Contains(t, err.Error(), "exceeded render cap (2500)")
+		assert.Contains(t, err.Error(), "Missing OpenAPI Schema Constraints Detected:")
+		assert.Contains(t, err.Error(), `Field "parameters.tags": missing maxItems`)
 	})
 
 	t.Run("over-budget spec.validations rule produces expression-level diagnostics and is ratcheted on UPDATE", func(t *testing.T) {
 		checker := cost.NewWebhookCostChecker(cost.WithMode(cost.ModeEnforce))
 		maxItems60 := int64(60)
 		maxItems70 := int64(70)
-		mkSchema := func(maxItems int64) cost.SchemaPair {
-			return cost.SchemaPair{
-				Parameters: &apiextschema.Structural{
-					Generic: apiextschema.Generic{Type: "object"},
-					Properties: map[string]apiextschema.Structural{
-						"items": {
-							Generic:         apiextschema.Generic{Type: "array"},
-							ValueValidation: &apiextschema.ValueValidation{MaxItems: &maxItems},
-							Items:           &apiextschema.Structural{Generic: apiextschema.Generic{Type: "string"}},
-						},
+		mkSchema := func(maxItems int64) *apiextschema.Structural {
+			return &apiextschema.Structural{
+				Generic: apiextschema.Generic{Type: "object"},
+				Properties: map[string]apiextschema.Structural{
+					"items": {
+						Generic:         apiextschema.Generic{Type: "array"},
+						ValueValidation: &apiextschema.ValueValidation{MaxItems: &maxItems},
+						Items:           &apiextschema.Structural{Generic: apiextschema.Generic{Type: "string"}},
 					},
 				},
 			}
@@ -201,20 +213,20 @@ func TestWebhookCostChecker(t *testing.T) {
 		s60 := mkSchema(maxItems60)
 		s70 := mkSchema(maxItems70)
 
-		// CREATE must reject with expression-level diagnostic naming validations[0].
-		_, err := checker.CheckCreate(ctx, "ComponentType", ct.Name, s60, estCT(ct, s60))
+		// CREATE must reject with expression-level diagnostic naming preRenderValidations[0].rule.
+		_, err := checker.CheckCreate(ctx, "ComponentType", ct.Name, estCT(ct, s60))
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), `Resource "validations" (validations[0])`)
+		assert.Contains(t, err.Error(), `Resource "validations" (preRenderValidations[0].rule)`)
 		assert.Contains(t, err.Error(), "Violations & Remediation Guidance:")
 
 		// UPDATE relaxing maxItems (60 -> 70) regresses the validation expression and must be rejected.
-		_, err = checker.CheckUpdate(ctx, "ComponentType", ct.Name, s70, estCT(ct, s60), estCT(ct, s70))
+		_, err = checker.CheckUpdate(ctx, "ComponentType", ct.Name, estCT(ct, s60), estCT(ct, s70))
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "CEL cost ratchet violated")
-		assert.Contains(t, err.Error(), "validations[0]")
+		assert.Contains(t, err.Error(), "preRenderValidations[0].rule")
 
 		// UPDATE keeping the same cost is allowed by ratchet with warning.
-		warnings, err := checker.CheckUpdate(ctx, "ComponentType", ct.Name, s60, estCT(ct, s60), estCT(ct, s60))
+		warnings, err := checker.CheckUpdate(ctx, "ComponentType", ct.Name, estCT(ct, s60), estCT(ct, s60))
 		require.NoError(t, err)
 		require.NotEmpty(t, warnings)
 		assert.Contains(t, warnings[0], "allowed by ratchet")

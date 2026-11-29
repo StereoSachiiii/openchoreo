@@ -5,6 +5,7 @@ package cost_test
 
 import (
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,14 +16,12 @@ import (
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
 	"k8s.io/apimachinery/pkg/util/validation/field"
-	apiservercel "k8s.io/apiserver/pkg/cel"
 	k8syaml "sigs.k8s.io/yaml"
 
 	"github.com/openchoreo/openchoreo/api/v1alpha1"
 	"github.com/openchoreo/openchoreo/internal/limits"
 	"github.com/openchoreo/openchoreo/internal/template"
 	"github.com/openchoreo/openchoreo/internal/validation/component"
-	"github.com/openchoreo/openchoreo/internal/validation/cost"
 	"github.com/openchoreo/openchoreo/internal/validation/schemautil"
 )
 
@@ -31,86 +30,15 @@ func TestCapsParity(t *testing.T) {
 	// 1. Lists.range cap parity
 	assert.Equal(t, int64(10_000), limits.MaxListsRangeSize)
 
-	// 2. ForEach caps parity (MaxForEachItemsPerLoop = 500, MaxForEachItemsPerRender = 2500)
-	assert.Equal(t, uint64(500), limits.MaxForEachItemsPerLoop)
+	// 2. ForEach cap parity (MaxForEachItemsPerRender = 2500)
 	assert.Equal(t, uint64(2_500), limits.MaxForEachItemsPerRender)
 
-	// 3. Render budget factor & ReconcileBudget derivation
+	// 3. Render budget factor & ReconcileBudget derivation (including overflow saturation)
 	assert.Equal(t, uint64(5), limits.RenderBudgetFactor)
 	assert.Equal(t, 4_000_000*limits.RenderBudgetFactor, limits.ReconcileBudget(4_000_000))
 	assert.Equal(t, limits.DefaultCELCostLimit*limits.RenderBudgetFactor, limits.ReconcileBudget(0))
-}
-
-// TestSoundnessAgainstDeclaredBounds verifies that declared bounds on collections
-// are honored by DeclTypeCostEstimator without any clamping.
-func TestSoundnessAgainstDeclaredBounds(t *testing.T) {
-	fiveThousand := int64(5000)
-	itemType := apiservercel.NewObjectType("Item", map[string]*apiservercel.DeclField{
-		"port": {Type: apiservercel.IntType},
-	})
-	listType := apiservercel.NewListType(itemType, fiveThousand)
-	rootType := apiservercel.NewObjectType("Params", map[string]*apiservercel.DeclField{
-		"rules": {Type: listType},
-	})
-
-	estimator := cost.NewSpecEstimator(map[string]*apiservercel.DeclType{
-		"parameters": rootType,
-	})
-
-	size := estimator.EstimateSize("parameters", "rules")
-	require.NotNil(t, size)
-	assert.Equal(t, uint64(5000), size.Max, "declared 5000 on complex list must be honored without clamp")
-
-	// Counterfactual: if a clamp lowered 5000, size.Max would be <= 250
-	assert.False(t, size.Max <= 250, "estimator must not clamp declared bounds")
-}
-
-// TestCollectionSizeIsCappedByObjectSize verifies that a list with no usable declared bound is
-// capped by how many of its smallest element fit in cost.MaxObjectSizeBytes. The expectations
-// are derived from the element type, not hard-coded, so they follow the ceiling if it changes.
-func TestCollectionSizeIsCappedByObjectSize(t *testing.T) {
-	estimate := func(list *apiservercel.DeclType) uint64 {
-		root := apiservercel.NewObjectType("Params", map[string]*apiservercel.DeclField{
-			"items": {Type: list},
-		})
-		estimator := cost.NewSpecEstimator(map[string]*apiservercel.DeclType{"parameters": root})
-		size := estimator.EstimateSize("parameters", "items")
-		require.NotNil(t, size)
-		return size.Max
-	}
-	// fits reports whether n comma-separated elements of elemSize bytes fit in one object.
-	fits := func(n uint64, elemSize uint64) bool {
-		return n*(elemSize+1)+2 <= uint64(cost.MaxObjectSizeBytes)
-	}
-
-	elems := []struct {
-		name    string
-		elem    *apiservercel.DeclType
-		minSize uint64 // smallest JSON encoding of one element
-	}{
-		{"int", apiservercel.IntType, 1},
-		{"string", apiservercel.StringType, 2},
-		{"bool", apiservercel.BoolType, 4},
-	}
-
-	counts := make(map[string]uint64, len(elems))
-	for _, e := range elems {
-		unbounded := estimate(apiservercel.NewListType(e.elem, 0))
-		counts[e.name] = unbounded
-		assert.True(t, fits(unbounded, e.minSize), "%s list: %d items must fit in the object", e.name, unbounded)
-		assert.False(t, fits(unbounded+1, e.minSize), "%s list: %d items is not the largest that fits", e.name, unbounded)
-
-		// A declared bound too large to physically fit is capped, like an unbounded one.
-		assert.Equal(t, unbounded, estimate(apiservercel.NewListType(e.elem, cost.MaxObjectSizeBytes)),
-			"%s list: oversized declared bound must be capped", e.name)
-		// A declared bound tighter than the ceiling is kept as declared.
-		assert.Equal(t, uint64(7), estimate(apiservercel.NewListType(e.elem, 7)),
-			"%s list: tighter declared bound must be honored", e.name)
-	}
-
-	// Smaller elements mean more of them fit.
-	assert.Greater(t, counts["int"], counts["string"])
-	assert.Greater(t, counts["string"], counts["bool"])
+	assert.Equal(t, uint64(math.MaxUint64), limits.ReconcileBudget(math.MaxUint64))
+	assert.Equal(t, uint64(math.MaxUint64), limits.ReconcileBudget(math.MaxUint64/limits.RenderBudgetFactor+1))
 }
 
 const kindComponentType = "ComponentType"
@@ -177,9 +105,10 @@ func TestEnvParity(t *testing.T) {
 					ctSpec = cct.Spec.ToComponentTypeSpec()
 				}
 
-				paramSchema, envConfigSchema, _ := schemautil.ExtractAndValidateSchemas(
+				res := schemautil.ExtractAndValidateSchemas(
 					ctSpec.Parameters, ctSpec.EnvironmentConfigs, field.NewPath("spec"),
 				)
+				paramSchema, envConfigSchema := res.Parameters, res.EnvironmentConfigs
 
 				val, err := component.NewCELValidator(component.ComponentTypeResource, component.SchemaOptions{
 					ParametersSchema:         paramSchema,

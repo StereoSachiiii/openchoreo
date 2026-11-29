@@ -2181,6 +2181,17 @@
               "title": "celCostLimit",
               "type": "integer"
             },
+            "celCostMode": {
+              "default": "warn",
+              "description": "Admission enforcement mode for static CEL template cost validation",
+              "enum": [
+                "warn",
+                "enforce",
+                "off"
+              ],
+              "title": "celCostMode",
+              "type": "string"
+            },
             "env": {
               "additionalProperties": false,
               "description": "Environment variables for the controller-manager",

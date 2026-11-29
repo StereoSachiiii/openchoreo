@@ -10,6 +10,8 @@ import (
 	"math"
 	"testing"
 	"time"
+
+	"github.com/openchoreo/openchoreo/internal/limits"
 )
 
 // heavyExpr costs ~10,011 units: cheap enough to pass any realistic per-expression limit,
@@ -102,19 +104,20 @@ func TestCostBudgetIsScopedToItsContext(t *testing.T) {
 }
 
 // Callers that supply no budget still get one: a single Render is bounded by
-// costLimit x renderBudgetFactor, so many individually-legal expressions in one template
+// limits.ReconcileBudget(costLimit), so many individually-legal expressions in one template
 // cannot add up to unbounded work.
 func TestRenderFallbackBudgetBoundsASingleRender(t *testing.T) {
 	const limit uint64 = 50_000
 	e := NewEngineWithOptions(WithCostLimit(limit))
-	if got := e.renderBudgetDefault(); got != limit*renderBudgetFactor {
-		t.Fatalf("expected fallback budget %d, got %d", limit*renderBudgetFactor, got)
+	wantBudget := limits.ReconcileBudget(limit)
+	if got := e.renderBudgetDefault(); got != wantBudget {
+		t.Fatalf("expected fallback budget %d, got %d", wantBudget, got)
 	}
 
-	// Six heavy values total ~60k against a 50k budget, while each one stays under the
+	// 26 heavy values total ~260k against a 250k fallback budget, while each one stays under the
 	// 50k per-expression limit - only the accumulation can fail this render.
-	data := make(map[string]any, 6)
-	for i := range 6 {
+	data := make(map[string]any, 26)
+	for i := range 26 {
 		data[fmt.Sprintf("field%d", i)] = heavyExpr
 	}
 

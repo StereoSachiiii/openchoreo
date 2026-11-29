@@ -7,7 +7,6 @@ import (
 	"context"
 	"fmt"
 
-	apiextschema "k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -58,16 +57,16 @@ func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (adm
 	}
 	endpointtypelog.Info("Validation for EndpointType upon creation", "name", et.GetName())
 
-	paramSchema, envConfigSchema, err := validate(et)
+	valSchemas, err := validate(et)
 	if err != nil {
 		return nil, err
 	}
 
-	schemas := cost.SchemaPair{Parameters: paramSchema, EnvironmentConfigs: envConfigSchema}
-	return v.costChecker.CheckCreate(ctx, "EndpointType", et.GetName(), schemas,
+	costWarnings, err := v.costChecker.CheckCreate(ctx, "EndpointType", et.GetName(),
 		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
-			return endpointvalidation.Estimate(et.Spec, schemas.Parameters, schemas.EnvironmentConfigs, opts...)
+			return endpointvalidation.Estimate(et.Spec, valSchemas.Parameters, valSchemas.EnvironmentConfigs, opts...)
 		})
+	return costWarnings, err
 }
 
 // ValidateUpdate re-runs the validator on the new object. Endpoints pin a
@@ -84,7 +83,7 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 	}
 	endpointtypelog.Info("Validation for EndpointType upon update", "name", et.GetName())
 
-	paramSchema, envConfigSchema, err := validate(et)
+	valSchemas, err := validate(et)
 	if err != nil {
 		return nil, err
 	}
@@ -93,20 +92,21 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 		return nil, nil
 	}
 
-	oldParamSchema, oldEnvSchema := schemautil.ExtractSchemasBestEffort(
-		oldET.Spec.Parameters, oldET.Spec.EnvironmentConfigs,
-	)
-	oldSchemas := cost.SchemaPair{Parameters: oldParamSchema, EnvironmentConfigs: oldEnvSchema}
-	newSchemas := cost.SchemaPair{Parameters: paramSchema, EnvironmentConfigs: envConfigSchema}
-
-	return v.costChecker.CheckUpdate(ctx, "EndpointType", et.GetName(), newSchemas,
+	costWarnings, err := v.costChecker.CheckUpdate(ctx, "EndpointType", et.GetName(),
 		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
-			return endpointvalidation.Estimate(oldET.Spec, oldSchemas.Parameters, oldSchemas.EnvironmentConfigs, opts...)
+			oldParamSchema, oldEnvSchema, err := schemautil.ExtractSchemasStrict(
+				oldET.Spec.Parameters, oldET.Spec.EnvironmentConfigs,
+			)
+			if err != nil {
+				return cost.TemplateEstimate{}, err
+			}
+			return endpointvalidation.Estimate(oldET.Spec, oldParamSchema, oldEnvSchema, opts...)
 		},
 		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
-			return endpointvalidation.Estimate(et.Spec, newSchemas.Parameters, newSchemas.EnvironmentConfigs, opts...)
+			return endpointvalidation.Estimate(et.Spec, valSchemas.Parameters, valSchemas.EnvironmentConfigs, opts...)
 		},
 	)
+	return costWarnings, err
 }
 
 // ValidateDelete is a no-op. Existing Endpoints keep rendering from the
@@ -118,16 +118,10 @@ func (v *Validator) ValidateDelete(_ context.Context, obj runtime.Object) (admis
 	return nil, nil
 }
 
-func validate(et *openchoreodevv1alpha1.EndpointType) (*apiextschema.Structural, *apiextschema.Structural, error) {
-	paramSchema, envConfigSchema, schemaErrs := schemautil.ExtractAndValidateSchemas(
-		et.Spec.Parameters, et.Spec.EnvironmentConfigs, field.NewPath("spec"),
-	)
-	if len(schemaErrs) > 0 {
-		return nil, nil, apierrors.NewInvalid(et.GroupVersionKind().GroupKind(), et.GetName(), schemaErrs)
+func validate(et *openchoreodevv1alpha1.EndpointType) (schemautil.ValidatedSchemas, error) {
+	valSchemas, errs := endpointvalidation.ValidateEndpointTypeSpecWithSchemas(&et.Spec, field.NewPath("spec"))
+	if len(errs) > 0 {
+		return schemautil.ValidatedSchemas{}, apierrors.NewInvalid(et.GroupVersionKind().GroupKind(), et.GetName(), errs)
 	}
-
-	if errs := endpointvalidation.ValidateEndpointTypeSpec(&et.Spec, field.NewPath("spec")); len(errs) > 0 {
-		return nil, nil, apierrors.NewInvalid(et.GroupVersionKind().GroupKind(), et.GetName(), errs)
-	}
-	return paramSchema, envConfigSchema, nil
+	return valSchemas, nil
 }

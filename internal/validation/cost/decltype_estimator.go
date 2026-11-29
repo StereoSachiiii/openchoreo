@@ -4,11 +4,10 @@
 package cost
 
 import (
-	"strings"
+	"fmt"
 
 	"github.com/google/cel-go/checker"
 	"github.com/google/cel-go/common/types"
-	apiextschema "k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
 	apiservercel "k8s.io/apiserver/pkg/cel"
 
 	"github.com/openchoreo/openchoreo/internal/limits"
@@ -24,6 +23,13 @@ import (
 type declTypeCostEstimator struct {
 	// rootTypes maps each CEL variable (parameters, environmentConfigs, ...) to its type tree.
 	rootTypes map[string]*apiservercel.DeclType
+	// recorder optionally captures missing schema bounds encountered during size estimation.
+	recorder *missingBoundsRecorder
+}
+
+type missingBoundsRecorder struct {
+	seen   map[string]bool
+	bounds []MissingBound
 }
 
 var _ checker.CostEstimator = &declTypeCostEstimator{}
@@ -63,7 +69,17 @@ func (e *declTypeCostEstimator) withRootType(name string, t *apiservercel.DeclTy
 		roots[k] = v
 	}
 	roots[name] = t
-	return &declTypeCostEstimator{rootTypes: roots}
+	return &declTypeCostEstimator{rootTypes: roots, recorder: e.recorder}
+}
+
+// withRecorder returns a copy of the estimator with a fresh missing bounds recorder.
+func (e *declTypeCostEstimator) withRecorder() (*declTypeCostEstimator, *missingBoundsRecorder) {
+	rec := &missingBoundsRecorder{seen: make(map[string]bool)}
+	est := &declTypeCostEstimator{
+		rootTypes: e.rootTypes,
+		recorder:  rec,
+	}
+	return est, rec
 }
 
 // EstimateSize returns the largest size the node at element.Path() can have, or nil if unknown.
@@ -96,8 +112,15 @@ func (e *declTypeCostEstimator) EstimateSize(element checker.AstNode) *checker.S
 		return stringSizeOrNil(element.Type())
 	}
 
-	return estimateDeclTypeNodeSize(root, walkDeclType(rootType, path[1:]), element.Type())
+	targetNode := walkDeclType(rootType, path[1:])
+	size := estimateDeclTypeNodeSize(root, targetNode, element.Type())
+	if e.recorder != nil && size != nil && (root == rootParameters || root == rootEnvironmentConfigs) {
+		recordMissingBounds(e.recorder, root, path, targetNode, size.Max)
+	}
+	return size
 }
+
+const intermediateListFallbackMaxItems = 2_500
 
 // estimateUnpathedNodeSize bounds intermediate AST expressions that have no variable path
 // (for example, the output of a .filter() comprehension before .map() or .distinct()).
@@ -113,16 +136,8 @@ func estimateUnpathedNodeSize(element checker.AstNode) *checker.SizeEstimate {
 	}
 
 	switch element.Type().Kind() {
-	case types.ListKind:
-		if params := element.Type().Parameters(); len(params) > 0 {
-			if strings.Contains(params[0].TypeName(), "EndpointResource") {
-				return sizeUpTo(uint64(limits.MaxEndpointResourcesPerEp))
-			}
-		}
-		return sizeUpTo(uint64(limits.DefaultSchemaMaxItems))
-
-	case types.MapKind:
-		return sizeUpTo(uint64(limits.DefaultSchemaMaxProperties))
+	case types.ListKind, types.MapKind:
+		return sizeUpTo(intermediateListFallbackMaxItems)
 	}
 	return nil
 }
@@ -133,37 +148,22 @@ func estimateResourceNodeSize(t *types.Type) *checker.SizeEstimate {
 	if size := stringSizeOrNil(t); size != nil {
 		return size
 	}
-	return sizeUpTo(maxItemsInObject(minItemSize(nil, t)))
+	return sizeUpTo(maxItemsInObject(minCELItemSize(t)))
 }
 
-// estimateDeclTypeNodeSize resolves the size of a schema-backed or reflected DeclType node:
-//  1. If the node has a bound (node.MaxElements > 0), return min(declared, physicalCeiling).
-//  2. If the node is a non-schema platform variable (e.g. metadata.*): strings default to 253 chars,
-//     and collections with MaxElements == 0 (metadata.labels, metadata.annotations) return nil.
-//  3. Otherwise (author schema field with MaxElements == 0), fall back to the KEP-2876 1.5 MiB physical ceiling.
+// estimateDeclTypeNodeSize resolves the size of a schema-backed or reflected DeclType node.
 func estimateDeclTypeNodeSize(root string, node *apiservercel.DeclType, elemType *types.Type) *checker.SizeEstimate {
 	if node == nil {
 		return nil
 	}
 
 	ceiling, hasCeiling := physicalMax(node)
-	// apiservercel.DeclType.MaxElements uses 0 for unset, so only positive values are treated as explicit bounds.
 	if node.MaxElements > 0 {
-		declared := uint64(node.MaxElements)
-		if hasCeiling {
-			return sizeUpTo(min(declared, ceiling))
-		}
-		return sizeUpTo(declared)
+		return resolveExplicitBound(uint64(node.MaxElements), ceiling, hasCeiling)
 	}
 
 	if root != rootParameters && root != rootEnvironmentConfigs {
-		isString := node == apiservercel.StringType || (node.CelType() != nil && node.CelType().Kind() == types.StringKind)
-		if isString {
-			return sizeUpTo(assumedStringLength)
-		}
-		if node != apiservercel.DynType {
-			return nil
-		}
+		return estimatePlatformNodeSize(node)
 	}
 
 	if node == apiservercel.DynType {
@@ -178,33 +178,52 @@ func estimateDeclTypeNodeSize(root string, node *apiservercel.DeclType, elemType
 	return nil
 }
 
+func resolveExplicitBound(declared, ceiling uint64, hasCeiling bool) *checker.SizeEstimate {
+	if hasCeiling {
+		return sizeUpTo(min(declared, ceiling))
+	}
+	return sizeUpTo(declared)
+}
+
+func estimatePlatformNodeSize(node *apiservercel.DeclType) *checker.SizeEstimate {
+	isString := node == apiservercel.StringType || (node.CelType() != nil && node.CelType().Kind() == types.StringKind)
+	if isString {
+		return sizeUpTo(assumedStringLength)
+	}
+	return nil
+}
+
 // walkDeclType follows path down from node and returns the type it lands on, or nil if a
-// segment cannot be resolved. Segments are object field names, except for these synthetic ones:
-//
-//	@items, @values   element type of a list / map
-//	@keys,  @indices  key type of a map / list
+// segment cannot be resolved. Segments are object field names, except for synthetic ones.
 func walkDeclType(node *apiservercel.DeclType, path []string) *apiservercel.DeclType {
 	for _, segment := range path {
+		node = stepDeclType(node, segment)
 		if node == nil {
 			return nil
 		}
-		if node == apiservercel.DynType {
-			return apiservercel.DynType
-		}
-		switch segment {
-		case "@items", "@values":
-			node = node.ElemType
-		case "@keys", "@indices":
-			node = node.KeyType
-		default:
-			field, ok := node.Fields[segment]
-			if !ok || field.Type == nil {
-				return nil
-			}
-			node = field.Type
-		}
 	}
 	return node
+}
+
+func stepDeclType(node *apiservercel.DeclType, segment string) *apiservercel.DeclType {
+	if node == nil {
+		return nil
+	}
+	if node == apiservercel.DynType {
+		return apiservercel.DynType
+	}
+	switch segment {
+	case "@items", "@values":
+		return node.ElemType
+	case "@keys", "@indices":
+		return node.KeyType
+	default:
+		field, ok := node.Fields[segment]
+		if !ok || field.Type == nil {
+			return nil
+		}
+		return field.Type
+	}
 }
 
 // physicalMax is the most elements a collection or string of this type can hold within
@@ -216,7 +235,7 @@ func physicalMax(node *apiservercel.DeclType) (uint64, bool) {
 	}
 	switch celType.Kind() {
 	case types.ListKind:
-		return maxItemsInObject(minItemSize(nil, celType)), true
+		return maxItemsInObject(minCELItemSize(celType)), true
 	case types.MapKind:
 		return DefaultMaxProperties, true
 	case types.StringKind:
@@ -249,39 +268,14 @@ func maxItemsInObject(itemSize int64) uint64 {
 	return uint64(items)
 }
 
-// minItemSize is the smallest JSON encoding of one array element, in bytes.
-func minItemSize(s *apiextschema.Structural, t *types.Type) int64 {
-	if s != nil && s.Items != nil {
-		if size, ok := minSizeOfSchemaType(s.Items); ok {
-			return size
-		}
-	}
+// minCELItemSize is the smallest JSON encoding of one CEL array element, in bytes.
+func minCELItemSize(t *types.Type) int64 {
 	if t != nil {
 		if size, ok := minSizeOfCELElem(t); ok {
 			return size
 		}
 	}
 	return 1
-}
-
-func minSizeOfSchemaType(s *apiextschema.Structural) (int64, bool) {
-	switch s.Generic.Type {
-	case "string", schemaTypeArray:
-		return 2, true
-	case "integer", "number":
-		return 1, true
-	case "boolean":
-		return 4, true
-	case "object":
-		size := int64(2)
-		if s.ValueValidation != nil {
-			for _, name := range s.ValueValidation.Required {
-				size += int64(len(name)) + 4
-			}
-		}
-		return size, true
-	}
-	return 0, false
 }
 
 func minSizeOfCELElem(list *types.Type) (int64, bool) {
@@ -298,4 +292,80 @@ func minSizeOfCELElem(list *types.Type) (int64, bool) {
 		return 4, true
 	}
 	return 0, false
+}
+
+func recordMissingBounds(
+	rec *missingBoundsRecorder,
+	root string,
+	path []string,
+	node *apiservercel.DeclType,
+	assumed uint64,
+) {
+	if node == nil || node.MaxElements > 0 {
+		return
+	}
+	fieldPath, yamlPath, limitName := formatPathsAndLimit(root, path, node)
+	if limitName == "" {
+		return
+	}
+	key := fieldPath + ":" + limitName
+	if rec.seen[key] {
+		return
+	}
+	rec.seen[key] = true
+	rec.bounds = append(rec.bounds, MissingBound{
+		FieldPath:    fieldPath,
+		YAMLPath:     yamlPath,
+		MissingLimit: limitName,
+		AssumedValue: assumed,
+		Remediation:  formatRemediation(yamlPath, limitName),
+	})
+}
+
+func formatPathsAndLimit(root string, path []string, node *apiservercel.DeclType) (string, string, string) {
+	fieldPath := root
+	yamlPath := fmt.Sprintf("spec.%s.openAPIV3Schema", root)
+	for _, seg := range path[1:] {
+		switch seg {
+		case "@items":
+			fieldPath += "[]"
+			yamlPath += ".items"
+		case "@values":
+			fieldPath += "[]"
+			yamlPath += ".additionalProperties"
+		case "@keys", "@indices":
+			// Synthetic map-key / list-index segments have no corresponding OpenAPI schema path.
+			return "", "", ""
+		default:
+			fieldPath += "." + seg
+			yamlPath += ".properties." + seg
+		}
+	}
+	celType := node.CelType()
+	if celType == nil {
+		return fieldPath, yamlPath, ""
+	}
+	switch celType.Kind() {
+	case types.ListKind:
+		return fieldPath, yamlPath, "maxItems"
+	case types.MapKind:
+		return fieldPath, yamlPath, "maxProperties"
+	case types.StringKind:
+		return fieldPath, yamlPath, "maxLength"
+	default:
+		return fieldPath, yamlPath, ""
+	}
+}
+
+func formatRemediation(yamlPath, limitName string) string {
+	switch limitName {
+	case "maxItems":
+		return fmt.Sprintf("Add a limit under %s, for example:\n        maxItems: 50", yamlPath)
+	case "maxLength":
+		return fmt.Sprintf("Add a limit under %s, for example:\n        maxLength: 100", yamlPath)
+	case "maxProperties":
+		return fmt.Sprintf("Add a limit under %s, for example:\n        maxProperties: 20", yamlPath)
+	default:
+		return ""
+	}
 }

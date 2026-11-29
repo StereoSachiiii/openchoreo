@@ -5,14 +5,16 @@ package cost
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	goruntime "runtime"
 	"strings"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrlLog "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/metrics"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 )
 
@@ -46,8 +48,6 @@ func ParseMode(raw string) (Mode, error) {
 const DefaultCostTimeout = 2 * time.Second
 
 // MetadataChanged reports whether labels, annotations, finalizers, or deletionTimestamp changed.
-// Webhooks pair this with equality.Semantic.DeepEqual(old.Spec, new.Spec) to short-circuit
-// metadata-only updates (e.g. finalizer removal or GitOps tracking annotations).
 func MetadataChanged(oldMeta, newMeta metav1.Object) bool {
 	return !equality.Semantic.DeepEqual(oldMeta.GetLabels(), newMeta.GetLabels()) ||
 		!equality.Semantic.DeepEqual(oldMeta.GetAnnotations(), newMeta.GetAnnotations()) ||
@@ -55,18 +55,65 @@ func MetadataChanged(oldMeta, newMeta metav1.Object) bool {
 		!equality.Semantic.DeepEqual(oldMeta.GetDeletionTimestamp(), newMeta.GetDeletionTimestamp())
 }
 
+// Prometheus metrics for admission CEL cost evaluation.
+var (
+	ValidationTotal = prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "openchoreo_cel_cost_validation_total",
+			Help: "Total number of admission CEL cost validations by resource kind, mode, and outcome.",
+		},
+		[]string{"kind", "mode", "outcome"},
+	)
+
+	ValidationDurationSeconds = prometheus.NewHistogramVec(
+		prometheus.HistogramOpts{
+			Name:    "openchoreo_cel_cost_validation_duration_seconds",
+			Help:    "Duration of admission CEL cost validations in seconds.",
+			Buckets: []float64{0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0},
+		},
+		[]string{"kind"},
+	)
+)
+
+func init() {
+	metrics.Registry.MustRegister(
+		ValidationTotal,
+		ValidationDurationSeconds,
+	)
+}
+
+func recordValidation(kind string, mode Mode, outcome string, duration time.Duration) {
+	ValidationTotal.WithLabelValues(kind, string(mode), outcome).Inc()
+	ValidationDurationSeconds.WithLabelValues(kind).Observe(duration.Seconds())
+}
+
+func outcomeForVerdict(v Verdict) string {
+	switch v {
+	case VerdictWithinBudget:
+		return "within_budget"
+	case VerdictOverBudget:
+		return "over_budget"
+	default:
+		return "unknown_bounds"
+	}
+}
+
+func outcomeForError(err error) string {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return "timeout"
+	}
+	return "error"
+}
+
 // WebhookCostChecker executes admission cost analysis and update ratchets.
-// A nil receiver is safe to use and falls back to default mode, limits, and timeout.
 type WebhookCostChecker struct {
 	mode      Mode
 	timeout   time.Duration
 	exprLimit uint64
 	budget    uint64
-	sem       chan struct{}
 }
 
 // NewWebhookCostChecker creates a cost checker configured via opts.
-// Defaults: ModeWarn, 2s timeout, DefaultCELCostLimit, MaxCumulativeRenderBudget.
 func NewWebhookCostChecker(opts ...Option) *WebhookCostChecker {
 	cfg := resolveBudgetConfig(opts)
 	mode := cfg.mode
@@ -79,13 +126,11 @@ func NewWebhookCostChecker(opts ...Option) *WebhookCostChecker {
 	if timeout <= 0 {
 		timeout = DefaultCostTimeout
 	}
-	maxConcurrency := max(2*goruntime.GOMAXPROCS(0), 2)
 	return &WebhookCostChecker{
 		mode:      mode,
 		timeout:   timeout,
 		exprLimit: cfg.expressionLimit,
 		budget:    cfg.budget,
-		sem:       make(chan struct{}, maxConcurrency),
 	}
 }
 
@@ -96,31 +141,18 @@ func (c *WebhookCostChecker) resolve() *WebhookCostChecker {
 	return c
 }
 
-// runBounded executes fn in a goroutine guarded by the concurrency semaphore, ctx cancellation,
+// runWithTimeout executes fn in a goroutine guarded by context cancellation,
 // watchdog timeout, and panic recovery.
-func runBounded(ctx context.Context, timeout time.Duration, sem chan struct{}, fn func() error) (validationOutcome, error) {
+func runWithTimeout(ctx context.Context, timeout time.Duration, fn func() error) error {
 	if err := ctx.Err(); err != nil {
-		return outcomeTimeout, fmt.Errorf("CEL cost analysis cancelled: %w", err)
+		return fmt.Errorf("CEL cost analysis cancelled: %w", err)
 	}
 
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 
-	if sem != nil {
-		select {
-		case sem <- struct{}{}:
-		case <-ctx.Done():
-			return outcomeTimeout, fmt.Errorf("CEL cost analysis cancelled: %w", ctx.Err())
-		case <-timer.C:
-			return outcomeSaturated, fmt.Errorf("CEL cost analysis failed: evaluation deadline of %v exceeded", timeout)
-		}
-	}
-
 	done := make(chan error, 1)
 	go func() {
-		if sem != nil {
-			defer func() { <-sem }()
-		}
 		defer func() {
 			if r := recover(); r != nil {
 				done <- fmt.Errorf("panic during cost analysis: %v", r)
@@ -131,26 +163,26 @@ func runBounded(ctx context.Context, timeout time.Duration, sem chan struct{}, f
 
 	select {
 	case <-ctx.Done():
-		return outcomeTimeout, fmt.Errorf("CEL cost analysis cancelled: %w", ctx.Err())
+		return fmt.Errorf("CEL cost analysis cancelled: %w", ctx.Err())
 	case <-timer.C:
-		return outcomeTimeout, fmt.Errorf("CEL cost analysis failed: evaluation deadline of %v exceeded", timeout)
+		return fmt.Errorf("CEL cost analysis failed: evaluation deadline of %v exceeded: %w", timeout, context.DeadlineExceeded)
 	case err := <-done:
 		if err != nil {
-			return outcomeError, fmt.Errorf("CEL cost analysis failed: %w", err)
+			return fmt.Errorf("CEL cost analysis failed: %w", err)
 		}
-		return "", nil
+		return nil
 	}
 }
 
-func (c *WebhookCostChecker) handleRunFailure(kind string, start time.Time, warnings admission.Warnings, outcome validationOutcome, err error) (admission.Warnings, error) {
-	recordValidation(kind, c.mode, outcome, time.Since(start))
+func (c *WebhookCostChecker) handleRunFailure(kind string, start time.Time, err error) (admission.Warnings, error) {
+	recordValidation(kind, c.mode, outcomeForError(err), time.Since(start))
 	if c.mode == ModeEnforce {
-		return warnings, err
+		return nil, err
 	}
-	return append(warnings, fmt.Sprintf("CEL cost analysis skipped: %v", err)), nil
+	return admission.Warnings{fmt.Sprintf("CEL cost analysis skipped: %v", err)}, nil
 }
 
-func (c *WebhookCostChecker) logAdmissionWarning(kind, name string, outcome validationOutcome, warnings admission.Warnings) {
+func (c *WebhookCostChecker) logAdmissionWarning(kind, name, outcome string, warnings admission.Warnings) {
 	if len(warnings) == 0 {
 		return
 	}
@@ -164,11 +196,9 @@ func (c *WebhookCostChecker) logAdmissionWarning(kind, name string, outcome vali
 }
 
 // CheckCreate evaluates worst-case static compute cost upon resource creation.
-// When mode is ModeOff, it returns nil, nil immediately without calling estimate.
 func (c *WebhookCostChecker) CheckCreate(
 	ctx context.Context,
 	kind, name string,
-	schemas SchemaPair,
 	estimate EstimateFunc,
 ) (admission.Warnings, error) {
 	c = c.resolve()
@@ -179,48 +209,43 @@ func (c *WebhookCostChecker) CheckCreate(
 		return nil, fmt.Errorf("admission cost checker has no estimator configured")
 	}
 
-	var warnings admission.Warnings
 	start := time.Now()
 	estOpts := []Option{WithExpressionLimit(c.exprLimit), WithBudget(c.budget)}
 
 	var est TemplateEstimate
-	if outcome, err := runBounded(ctx, c.timeout, c.sem, func() error {
+	if err := runWithTimeout(ctx, c.timeout, func() error {
 		var err error
 		est, err = estimate(estOpts...)
 		return err
 	}); err != nil {
-		return c.handleRunFailure(kind, start, warnings, outcome, err)
+		return c.handleRunFailure(kind, start, err)
 	}
 
 	outcome := outcomeForVerdict(est.Verdict)
 	recordValidation(kind, c.mode, outcome, time.Since(start))
 
 	if est.Verdict == VerdictWithinBudget {
-		c.logAdmissionWarning(kind, name, outcome, warnings)
-		return warnings, nil
+		return nil, nil
 	}
 
 	msg := fmt.Sprintf("%s %q CEL cost verdict: %s (estimated cost %d / budget %d)",
 		kind, name, est.Verdict, est.TotalCost, c.budget)
-	if diag := formatCostDiagnosticsWithSchema(c.exprLimit, c.budget, est, schemas); diag != "" {
+	if diag := formatCostDiagnostics(est); diag != "" {
 		msg = fmt.Sprintf("%s\n%s", msg, diag)
 	}
 
 	if c.mode == ModeEnforce {
-		return warnings, fmt.Errorf("%s", msg)
+		return nil, fmt.Errorf("%s", msg)
 	}
-	warnings = append(warnings, msg)
+	warnings := admission.Warnings{msg}
 	c.logAdmissionWarning(kind, name, outcome, warnings)
 	return warnings, nil
 }
 
 // CheckUpdate evaluates worst-case static compute cost upon resource update using the non-increasing ratchet.
-// When mode is ModeOff, it returns nil, nil immediately without calling estimateNew or estimateOld.
-// estimateOld is called lazily only if estimateNew is not VerdictWithinBudget.
 func (c *WebhookCostChecker) CheckUpdate(
 	ctx context.Context,
 	kind, name string,
-	newSchemas SchemaPair,
 	estimateOld, estimateNew EstimateFunc,
 ) (admission.Warnings, error) {
 	c = c.resolve()
@@ -231,55 +256,91 @@ func (c *WebhookCostChecker) CheckUpdate(
 		return nil, fmt.Errorf("admission cost checker has no estimator configured")
 	}
 
-	var warnings admission.Warnings
 	start := time.Now()
 	estOpts := []Option{WithExpressionLimit(c.exprLimit), WithBudget(c.budget)}
 
 	var oldEst, newEst TemplateEstimate
-	if outcome, err := runBounded(ctx, c.timeout, c.sem, func() error {
+	if err := runWithTimeout(ctx, c.timeout, func() error {
 		var err error
 		newEst, err = estimateNew(estOpts...)
-		if err != nil {
+		if err != nil || newEst.Verdict == VerdictWithinBudget {
 			return err
-		}
-		if newEst.Verdict == VerdictWithinBudget {
-			return nil
 		}
 		oldEst, err = estimateOld(estOpts...)
 		return err
 	}); err != nil {
-		return c.handleRunFailure(kind, start, warnings, outcome, err)
+		return c.handleRunFailure(kind, start, err)
 	}
 
 	if newEst.Verdict == VerdictWithinBudget {
-		recordValidation(kind, c.mode, outcomeWithinBudget, time.Since(start))
-		c.logAdmissionWarning(kind, name, outcomeWithinBudget, warnings)
+		recordValidation(kind, c.mode, "within_budget", time.Since(start))
+		return nil, nil
+	}
+
+	regs := newEst.Regressions(oldEst)
+	if len(regs) == 0 {
+		warnings := admission.Warnings{formatRatchetWarning(kind, name, oldEst, newEst)}
+		recordValidation(kind, c.mode, "ratcheted", time.Since(start))
+		c.logAdmissionWarning(kind, name, "ratcheted", warnings)
 		return warnings, nil
 	}
 
-	allowed, warnMsg, violMsg := judgeRatchet(kind, name, oldEst, newEst, c.budget)
-	if allowed {
-		if warnMsg != "" {
-			recordValidation(kind, c.mode, outcomeRatcheted, time.Since(start))
-			warnings = append(warnings, warnMsg)
-			c.logAdmissionWarning(kind, name, outcomeRatcheted, warnings)
-			return warnings, nil
-		}
-		recordValidation(kind, c.mode, outcomeWithinBudget, time.Since(start))
-		c.logAdmissionWarning(kind, name, outcomeWithinBudget, warnings)
-		return warnings, nil
-	}
-
+	violMsg := fmt.Sprintf("%s %q CEL cost ratchet violated: %s", kind, name, formatRegressionReason(regs[0]))
 	outcome := outcomeForVerdict(newEst.Verdict)
 	recordValidation(kind, c.mode, outcome, time.Since(start))
-	if diag := formatCostDiagnosticsWithSchema(c.exprLimit, c.budget, newEst, newSchemas); diag != "" {
+	if diag := formatCostDiagnostics(newEst); diag != "" {
 		violMsg = fmt.Sprintf("%s\n%s", violMsg, diag)
 	}
 
 	if c.mode == ModeEnforce {
-		return warnings, fmt.Errorf("%s", violMsg)
+		return nil, fmt.Errorf("%s", violMsg)
 	}
-	warnings = append(warnings, violMsg)
+	warnings := admission.Warnings{violMsg}
 	c.logAdmissionWarning(kind, name, outcome, warnings)
 	return warnings, nil
+}
+
+func formatRegressionReason(reg Regression) string {
+	v := reg.Current
+	prev := reg.Previous
+	switch v.Kind {
+	case ViolationKindExprUnknown:
+		if v.Key == "template:unknown" {
+			return "template cost bounds degraded to UNKNOWN"
+		}
+		return fmt.Sprintf("expression at %s introduced UNKNOWN cost bounds", v.FieldPath)
+	case ViolationKindExprOverBudget:
+		if prev == nil {
+			return fmt.Sprintf("expression at %s newly exceeded per-expression cost limit (cost %d)", v.FieldPath, v.Actual)
+		}
+		return fmt.Sprintf("expression at %s regressed from %d to %d", v.FieldPath, prev.Actual, v.Actual)
+	case ViolationKindRenderCap:
+		prevActual := uint64(0)
+		if prev != nil {
+			prevActual = prev.Actual
+		}
+		return fmt.Sprintf("worst-case forEach expansions %d exceeded render cap %d (old baseline: %d)",
+			v.Actual, v.Limit, prevActual)
+	case ViolationKindTotalBudget:
+		prevActual := uint64(0)
+		if prev != nil {
+			prevActual = prev.Actual
+		}
+		return fmt.Sprintf("estimated cost %d exceeded budget %d (old baseline: %d)", v.Actual, v.Limit, prevActual)
+	default:
+		return fmt.Sprintf("violation on %s", v.Key)
+	}
+}
+
+func formatRatchetWarning(kind, name string, oldEst, newEst TemplateEstimate) string {
+	if oldEst.Verdict == VerdictUnknown && newEst.Verdict == VerdictOverBudget {
+		return fmt.Sprintf("%s %q improved cost verdict from %s to %s (allowed by ratchet)",
+			kind, name, oldEst.Verdict, newEst.Verdict)
+	}
+	if newEst.Verdict == VerdictOverBudget {
+		return fmt.Sprintf("%s %q retained cost verdict %s (cost %d <= old %d; allowed by ratchet)",
+			kind, name, newEst.Verdict, newEst.TotalCost, oldEst.TotalCost)
+	}
+	return fmt.Sprintf("%s %q retained cost verdict %s (allowed by ratchet)",
+		kind, name, newEst.Verdict)
 }

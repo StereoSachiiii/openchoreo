@@ -20,7 +20,7 @@ func TestBuildResourceCELEnv_WithParametersSchema(t *testing.T) {
 		},
 	}
 
-	env, err := buildResourceCELEnv(SchemaOptions{ParametersSchema: structural})
+	env, err := BuildResourceCELEnv(SchemaOptions{ParametersSchema: structural})
 	require.NoError(t, err)
 	require.NotNil(t, env)
 
@@ -44,7 +44,7 @@ func TestBuildResourceCELEnv_WithEnvironmentConfigsSchema(t *testing.T) {
 		},
 	}
 
-	env, err := buildResourceCELEnv(SchemaOptions{EnvironmentConfigsSchema: structural})
+	env, err := BuildResourceCELEnv(SchemaOptions{EnvironmentConfigsSchema: structural})
 	require.NoError(t, err)
 
 	_, issues := env.Compile("environmentConfigs.tlsMode")
@@ -56,7 +56,7 @@ func TestBuildResourceCELEnv_WithEnvironmentConfigsSchema(t *testing.T) {
 }
 
 func TestBuildResourceCELEnv_WithoutSchema(t *testing.T) {
-	env, err := buildResourceCELEnv(SchemaOptions{})
+	env, err := BuildResourceCELEnv(SchemaOptions{})
 	require.NoError(t, err)
 
 	_, issues := env.Compile("parameters.anyField")
@@ -69,7 +69,7 @@ func TestBuildResourceCELEnv_WithoutSchema(t *testing.T) {
 }
 
 func TestBuildResourceCELEnv_MetadataFields(t *testing.T) {
-	env, err := buildResourceCELEnv(SchemaOptions{})
+	env, err := BuildResourceCELEnv(SchemaOptions{})
 	require.NoError(t, err)
 
 	okExprs := []string{
@@ -101,7 +101,7 @@ func TestBuildResourceCELEnv_MetadataFields(t *testing.T) {
 // them so a PE template cannot quietly depend on a field the runtime won't
 // provide.
 func TestBuildResourceCELEnv_RejectsForwardCompatFields(t *testing.T) {
-	env, err := buildResourceCELEnv(SchemaOptions{})
+	env, err := BuildResourceCELEnv(SchemaOptions{})
 	require.NoError(t, err)
 
 	rejected := []string{
@@ -119,7 +119,7 @@ func TestBuildResourceCELEnv_RejectsForwardCompatFields(t *testing.T) {
 }
 
 func TestBuildResourceCELEnv_DataPlaneFields(t *testing.T) {
-	env, err := buildResourceCELEnv(SchemaOptions{})
+	env, err := BuildResourceCELEnv(SchemaOptions{})
 	require.NoError(t, err)
 
 	okExprs := []string{
@@ -152,7 +152,7 @@ func TestBuildResourceCELEnv_DataPlaneFields(t *testing.T) {
 // validation level so a ResourceType template can reference them without
 // admission rejection.
 func TestBuildResourceCELEnv_GatewayFields(t *testing.T) {
-	env, err := buildResourceCELEnv(SchemaOptions{})
+	env, err := BuildResourceCELEnv(SchemaOptions{})
 	require.NoError(t, err)
 
 	okExprs := []string{
@@ -208,7 +208,7 @@ func TestBuildResourceCELEnv_GatewayFields(t *testing.T) {
 // during template or includeWhen rendering. The base env must reject any
 // applied reference.
 func TestBuildResourceCELEnv_RejectsAppliedAtBase(t *testing.T) {
-	env, err := buildResourceCELEnv(SchemaOptions{})
+	env, err := BuildResourceCELEnv(SchemaOptions{})
 	require.NoError(t, err)
 
 	_, issues := env.Compile("applied.foo")
@@ -217,10 +217,10 @@ func TestBuildResourceCELEnv_RejectsAppliedAtBase(t *testing.T) {
 }
 
 func TestExtendEnvWithApplied_AccessCompiles(t *testing.T) {
-	base, err := buildResourceCELEnv(SchemaOptions{})
+	base, err := BuildResourceCELEnv(SchemaOptions{})
 	require.NoError(t, err)
 
-	extended, err := extendEnvWithApplied(base)
+	extended, err := ExtendEnvWithApplied(base)
 	require.NoError(t, err)
 	require.NotNil(t, extended)
 
@@ -239,15 +239,15 @@ func TestExtendEnvWithApplied_AccessCompiles(t *testing.T) {
 	}
 }
 
-// Locks the contract that extendEnvWithApplied returns a new env without
+// Locks the contract that ExtendEnvWithApplied returns a new env without
 // mutating the base. The base env is reused across many template / includeWhen
 // validations, so accidental mutation would leak applied.* into rendering
 // scope where the runtime can't satisfy it.
 func TestExtendEnvWithApplied_BaseEnvUnchanged(t *testing.T) {
-	base, err := buildResourceCELEnv(SchemaOptions{})
+	base, err := BuildResourceCELEnv(SchemaOptions{})
 	require.NoError(t, err)
 
-	_, err = extendEnvWithApplied(base)
+	_, err = ExtendEnvWithApplied(base)
 	require.NoError(t, err)
 
 	_, issues := base.Compile("applied.claim")

@@ -114,17 +114,6 @@ func (b *CostBudget) breachError() error {
 	return fmt.Errorf("%w (budget %d)", ErrCostBudgetExceeded, b.budget)
 }
 
-// reconcileBudget returns the cumulative render budget for one reconcile, given the
-// per-expression cost limit the reconciler was configured with. A zero limit resolves to
-// the same built-in default the engine applies, so a reconciler that leaves the limit
-// unset still gets a budget consistent with the engine's own bound.
-//
-// It is unexported so the sizing arithmetic stays beside renderBudgetFactor: callers seed
-// a budget through WithReconcileBudget and never handle the number themselves.
-func reconcileBudget(costLimit uint64) uint64 {
-	return limits.ReconcileBudget(costLimit)
-}
-
 type budgetKey struct{}
 
 // WithCostBudget attaches a cost budget to the context so every Render performed under it
@@ -142,7 +131,7 @@ func WithCostBudget(ctx context.Context, b *CostBudget) context.Context {
 // API calls a reconcile interleaves with rendering. Deadlines come from WithRenderTimeout,
 // which each render entry point applies to itself.
 func WithReconcileBudget(ctx context.Context, costLimit uint64) context.Context {
-	return WithCostBudget(ctx, NewCostBudget(reconcileBudget(costLimit)))
+	return WithCostBudget(ctx, NewCostBudget(limits.ReconcileBudget(costLimit)))
 }
 
 // CostBudgetFrom returns the budget carried by the context, or nil when there is none.

@@ -110,7 +110,7 @@ func (p *Processor) ApplyTraitCreates(
 
 		// Handle forEach or single render
 		if createTemplate.ForEach != "" {
-			itemContexts, err := renderer.EvalForEach(ctx, p.templateEngine, createTemplate.ForEach, createTemplate.Var, traitContext)
+			itemContexts, err := p.templateEngine.RenderForEach(ctx, createTemplate.ForEach, createTemplate.Var, traitContext)
 			if err != nil {
 				return nil, fmt.Errorf("failed to evaluate forEach for %s: %w", createPath, err)
 			}
@@ -225,7 +225,7 @@ func (p *Processor) applyPatchWithForEach(
 	baseContext map[string]any,
 ) error {
 	// Evaluate the forEach expression to get per-iteration contexts
-	itemContexts, err := renderer.EvalForEach(ctx, p.templateEngine, traitPatch.ForEach, traitPatch.Var, baseContext)
+	itemContexts, err := p.templateEngine.RenderForEach(ctx, traitPatch.ForEach, traitPatch.Var, baseContext)
 	if err != nil {
 		return fmt.Errorf("failed to evaluate forEach expression '%s' for trait %s patch #%d: %w", template.TruncateFragment(traitPatch.ForEach), traitName, patchIndex, err)
 	}
@@ -561,7 +561,7 @@ func (p *Processor) collectRemovalsForEntry(
 		return p.collectRemovalsOnce(ctx, resources, traitName, removeIndex, remove, baseContext, toRemove)
 	}
 
-	itemContexts, err := renderer.EvalForEach(ctx, p.templateEngine, remove.ForEach, remove.Var, baseContext)
+	itemContexts, err := p.templateEngine.RenderForEach(ctx, remove.ForEach, remove.Var, baseContext)
 	if err != nil {
 		return fmt.Errorf("failed to evaluate forEach expression '%s' for trait %s remove #%d: %w", template.TruncateFragment(remove.ForEach), traitName, removeIndex, err)
 	}

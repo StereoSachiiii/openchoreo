@@ -27,10 +27,10 @@ const hostileExpr = "${size(lists.range(2000).map(x, lists.range(2000).map(y, x 
 // limit they actually trip.
 const costLimitSentinel = "cel expression cost limit exceeded"
 
-// overForEachCap is one item past the renderer's MaxForEachItemsPerLoop fan-out cap. The
-// spec below fails loudly if the item count does not exceed the loop limit, because a
+// overForEachCap is one item past the renderer's MaxForEachItemsPerRender fan-out cap. The
+// spec below fails loudly if the item count does not exceed the limit, because a
 // forEach within the cap renders successfully.
-const overForEachCap = int(limits.MaxForEachItemsPerLoop) + 1
+const overForEachCap = int(limits.MaxForEachItemsPerRender) + 1
 
 // runawayTemplate is minimalTemplate with the hostile expression hidden in a
 // label, so rendering the resource trips the cost guard.

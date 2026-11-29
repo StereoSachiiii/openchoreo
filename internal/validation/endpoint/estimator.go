@@ -8,13 +8,29 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"github.com/google/cel-go/cel"
 	apiextschema "k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
+	apiservercel "k8s.io/apiserver/pkg/cel"
 	"k8s.io/apimachinery/pkg/runtime"
 
 	"github.com/openchoreo/openchoreo/api/v1alpha1"
 	"github.com/openchoreo/openchoreo/internal/validation/component"
 	"github.com/openchoreo/openchoreo/internal/validation/cost"
 )
+
+// SchemaOptions provides schema configuration for endpoint CEL environment building.
+type SchemaOptions struct {
+	ParametersSchema         *apiextschema.Structural
+	EnvironmentConfigsSchema *apiextschema.Structural
+}
+
+// BuildEndpointCELEnv creates a schema-aware CEL environment for endpoint validation.
+func BuildEndpointCELEnv(opts SchemaOptions) (*cel.Env, *apiservercel.DeclTypeProvider, map[string]*apiservercel.DeclType, error) {
+	return component.BuildEndpointCELEnvWithRoots(component.SchemaOptions{
+		ParametersSchema:         opts.ParametersSchema,
+		EnvironmentConfigsSchema: opts.EnvironmentConfigsSchema,
+	})
+}
 
 // Estimate calculates the worst-case CEL cost of an EndpointTypeSpec.
 func Estimate(
