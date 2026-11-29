@@ -133,6 +133,11 @@ func injectArrayBounds(
 			if itemsSlice, ok := s["items"].([]any); ok && len(itemsSlice) > 0 {
 				v = int64(len(itemsSlice))
 			}
+			if minItems, ok := s["minItems"].(float64); ok && int64(minItems) > v {
+				v = int64(minItems)
+			} else if minItems, ok := s["minItems"].(int64); ok && minItems > v {
+				v = minItems
+			}
 			s["maxItems"] = v
 			*applied = append(*applied, AppliedDefaultBound{Path: path, Keyword: "maxItems", Value: v})
 		}
@@ -146,10 +151,18 @@ func injectMapBounds(
 	cfg limits.SchemaDefaults,
 	applied *[]AppliedDefaultBound,
 ) {
+	if addProps, ok := s["additionalProperties"].(bool); ok && !addProps {
+		return
+	}
 	isMapOrFreeform := meta.hasAddProps || (meta.nodeType == typeObject && (meta.preserveUnknown || (meta.numProps == 0 && !meta.hasComposition)))
 	if (isMapOrFreeform || meta.isUntyped) && s["maxProperties"] == nil && cfg.MaxProperties > 0 {
 		if !hasAllOfBound(s, "maxProperties") {
 			v := cfg.MaxProperties + int64(meta.numProps)
+			if minProps, ok := s["minProperties"].(float64); ok && int64(minProps) > v {
+				v = int64(minProps)
+			} else if minProps, ok := s["minProperties"].(int64); ok && minProps > v {
+				v = minProps
+			}
 			s["maxProperties"] = v
 			*applied = append(*applied, AppliedDefaultBound{Path: path, Keyword: "maxProperties", Value: v})
 		}
@@ -166,6 +179,11 @@ func injectStringBounds(
 	if (meta.nodeType == typeString || meta.intOrStr || meta.isUntyped) && s["maxLength"] == nil && meta.numEnum == 0 && cfg.MaxLength > 0 {
 		if !hasAllOfBound(s, "maxLength") {
 			v := cfg.MaxLength
+			if minLen, ok := s["minLength"].(float64); ok && int64(minLen) > v {
+				v = int64(minLen)
+			} else if minLen, ok := s["minLength"].(int64); ok && minLen > v {
+				v = minLen
+			}
 			s["maxLength"] = v
 			*applied = append(*applied, AppliedDefaultBound{Path: path, Keyword: "maxLength", Value: v})
 		}

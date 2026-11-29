@@ -28,8 +28,12 @@ func TestSchemaDefaults_HelmDrift(t *testing.T) {
 	var values struct {
 		ControllerManager struct {
 			Manager struct {
-				CELCostLimit uint64 `yaml:"celCostLimit"`
-				CELCostMode  string `yaml:"celCostMode"`
+				CELCostLimit       uint64 `yaml:"celCostLimit"`
+				CELCostMode        string `yaml:"celCostMode"`
+				CELBudgetFactor    uint64 `yaml:"celBudgetFactor"`
+				CELForEachLimit    uint64 `yaml:"celForEachLimit"`
+				CELPatchLimit      uint64 `yaml:"celPatchLimit"`
+				CELListsRangeLimit int64  `yaml:"celListsRangeLimit"`
 			} `yaml:"manager"`
 		} `yaml:"controllerManager"`
 		SchemaDefaults struct {
@@ -41,8 +45,12 @@ func TestSchemaDefaults_HelmDrift(t *testing.T) {
 	}
 	require.NoError(t, yaml.Unmarshal(valuesBytes, &values))
 
-	assert.Equal(t, limits.DefaultCELCostLimit, values.ControllerManager.Manager.CELCostLimit, "values.yaml celCostLimit drift")
+	assert.Equal(t, limits.DefaultCELExpressionLimit, values.ControllerManager.Manager.CELCostLimit, "values.yaml celCostLimit drift")
 	assert.Equal(t, "warn", values.ControllerManager.Manager.CELCostMode, "values.yaml celCostMode drift")
+	assert.Equal(t, limits.DefaultCELBudgetFactor, values.ControllerManager.Manager.CELBudgetFactor, "values.yaml celBudgetFactor drift")
+	assert.Equal(t, limits.DefaultCELForEachLimit, values.ControllerManager.Manager.CELForEachLimit, "values.yaml celForEachLimit drift")
+	assert.Equal(t, limits.DefaultCELPatchLimit, values.ControllerManager.Manager.CELPatchLimit, "values.yaml celPatchLimit drift")
+	assert.Equal(t, limits.DefaultCELListsRangeLimit, values.ControllerManager.Manager.CELListsRangeLimit, "values.yaml celListsRangeLimit drift")
 
 	expected := limits.DefaultSchemaDefaults()
 	assert.Equal(t, expected.Enabled, values.SchemaDefaults.Enabled, "values.yaml schemaDefaults.enabled drift")
