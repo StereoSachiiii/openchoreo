@@ -14,6 +14,8 @@ import (
 	"syscall"
 	"time"
 
+	"flag"
+
 	"github.com/spf13/pflag"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
@@ -53,14 +55,17 @@ import (
 )
 
 func main() {
-	flags, cli, envErr := setupFlags()
+	flags, cli, sdFlags := setupFlags()
 	_ = flags.Parse(os.Args[1:]) // ExitOnError mode handles parse errors
 
 	// Bootstrap logger for pre-configuration errors
 	bootLogger := logging.Bootstrap(version.Get().Name)
 
-	if envErr != nil {
-		bootLogger.Error("Invalid schema defaults environment variable", "error", envErr)
+	sdCfg, err := sdFlags.Init()
+
+	if err != nil {
+		bootLogger.Error("Invalid schema defaults configuration",
+			"error", err)
 		os.Exit(1)
 	}
 
@@ -70,8 +75,6 @@ func main() {
 		bootLogger.Error("Failed to load configuration", "error", err)
 		os.Exit(1)
 	}
-
-	sdCfg := initSchemaDefaults(flags, bootLogger)
 
 	// Print merged config and exit
 	if cli.dumpConfig {
@@ -403,7 +406,7 @@ type cliFlags struct {
 
 // setupFlags creates and configures the CLI flags for openchoreo-api.
 // Returns the flag set and a struct for direct flags.
-func setupFlags() (*pflag.FlagSet, *cliFlags, error) {
+func setupFlags() (*pflag.FlagSet, *cliFlags, *limits.SchemaDefaultsFlags) {
 	flags := pflag.NewFlagSet("openchoreo-api", pflag.ExitOnError)
 	cli := &cliFlags{}
 
@@ -417,36 +420,12 @@ func setupFlags() (*pflag.FlagSet, *cliFlags, error) {
 	flags.BoolVar(&cli.dumpConfig, "dump-config", false, "Print loaded configuration and exit")
 
 	// Schema default bounds flags (synced with controllerManager)
-	defaults, envErr := limits.LoadSchemaDefaultsFromEnv()
-	flags.Bool(limits.FlagSchemaDefaultsEnabled, defaults.Enabled,
-		"Enable platform default bounds injection for OpenAPI schemas when omitted by author")
-	flags.Int64(limits.FlagSchemaDefaultsMaxItems, defaults.MaxItems,
-		"Platform default maxItems applied to OpenAPI array schemas when omitted by author")
-	flags.Int64(limits.FlagSchemaDefaultsMaxProperties, defaults.MaxProperties,
-		"Platform default maxProperties applied to OpenAPI map schemas when omitted by author")
-	flags.Int64(limits.FlagSchemaDefaultsMaxLength, defaults.MaxLength,
-		"Platform default maxLength applied to OpenAPI string schemas when omitted by author")
+	goFlags := flag.NewFlagSet("schema-defaults",
+		flag.ContinueOnError)
 
-	return flags, cli, envErr
-}
-
-func initSchemaDefaults(flags *pflag.FlagSet, logger *slog.Logger) limits.SchemaDefaults {
-	enabled, _ := flags.GetBool(limits.FlagSchemaDefaultsEnabled)
-	maxItems, _ := flags.GetInt64(limits.FlagSchemaDefaultsMaxItems)
-	maxProperties, _ := flags.GetInt64(limits.FlagSchemaDefaultsMaxProperties)
-	maxLength, _ := flags.GetInt64(limits.FlagSchemaDefaultsMaxLength)
-
-	cfg := limits.SchemaDefaults{
-		Enabled:       enabled,
-		MaxItems:      maxItems,
-		MaxProperties: maxProperties,
-		MaxLength:     maxLength,
-	}
-	if err := limits.SetActiveSchemaDefaults(cfg); err != nil {
-		logger.Error("Invalid schema defaults configuration", "error", err)
-		os.Exit(1)
-	}
-	return cfg
+	sdFlags := limits.BindSchemaDefaultsFlags(goFlags)
+	flags.AddGoFlagSet(goFlags)
+	return flags, cli, sdFlags
 }
 
 // runtime holds the components initialized at startup.

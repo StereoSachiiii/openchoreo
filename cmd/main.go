@@ -357,10 +357,6 @@ func main() {
 	var secretRemoteKeySeparator string
 	var referencedConfigRollout bool
 	var rrIntervals renderedReleaseIntervals
-	var schemaDefaultsEnabled bool
-	var schemaDefaultsMaxItems int64
-	var schemaDefaultsMaxProperties int64
-	var schemaDefaultsMaxLength int64
 	var tlsOpts []func(*tls.Config)
 	// Environment defaults are resolved before the flags are declared, so a malformed value
 	// is reported after flag.Parse rather than silently replaced by the built-in default.
@@ -379,7 +375,6 @@ func main() {
 	rrProgressingIntervalDefault, rrProgressingIntervalEnvErr := getEnvDuration(
 		"RENDEREDRELEASE_PROGRESSING_INTERVAL", renderedrelease.DefaultProgressingInterval)
 
-	sdDefaults, sdEnvErr := limits.LoadSchemaDefaultsFromEnv()
 	flag.StringVar(&metricsAddr, "metrics-bind-address", "0", "The address the metrics endpoint binds to. "+
 		"Use :8443 for HTTPS or :8080 for HTTP, or leave as 0 to disable the metrics service.")
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "The address the probe endpoint binds to.")
@@ -452,18 +447,9 @@ func main() {
 		"How long a RenderedRelease with transitioning resources waits before its next check, unless the "+
 			"release sets spec.progressingInterval. 20% jitter is added. Must be greater than 0. Defaults to "+
 			"the RENDEREDRELEASE_PROGRESSING_INTERVAL environment variable when set.")
-	flag.BoolVar(&schemaDefaultsEnabled, limits.FlagSchemaDefaultsEnabled, sdDefaults.Enabled,
-		"Enable platform default bounds injection for OpenAPI schemas when omitted by author. Defaults to "+
-			limits.EnvSchemaDefaultsEnabled+" when set.")
-	flag.Int64Var(&schemaDefaultsMaxItems, limits.FlagSchemaDefaultsMaxItems, sdDefaults.MaxItems,
-		"Platform default maxItems applied to OpenAPI array schemas when omitted by author. Defaults to "+
-			limits.EnvSchemaDefaultsMaxItems+" when set.")
-	flag.Int64Var(&schemaDefaultsMaxProperties, limits.FlagSchemaDefaultsMaxProperties, sdDefaults.MaxProperties,
-		"Platform default maxProperties applied to OpenAPI map schemas when omitted by author. Defaults to "+
-			limits.EnvSchemaDefaultsMaxProperties+" when set.")
-	flag.Int64Var(&schemaDefaultsMaxLength, limits.FlagSchemaDefaultsMaxLength, sdDefaults.MaxLength,
-		"Platform default maxLength applied to OpenAPI string schemas when omitted by author. Defaults to "+
-			limits.EnvSchemaDefaultsMaxLength+" when set.")
+
+	sdFlags := limits.BindSchemaDefaultsFlags(flag.CommandLine)
+
 	opts := zap.Options{
 		Development: true,
 	}
@@ -520,20 +506,6 @@ func main() {
 		setupLog.Error(rrProgressingIntervalEnvErr, "invalid RENDEREDRELEASE_PROGRESSING_INTERVAL")
 		os.Exit(1)
 	}
-	if sdEnvErr != nil {
-		setupLog.Error(sdEnvErr, "invalid schema defaults environment variable")
-		os.Exit(1)
-	}
-	schemaDefaultsCfg := limits.SchemaDefaults{
-		Enabled:       schemaDefaultsEnabled,
-		MaxItems:      schemaDefaultsMaxItems,
-		MaxProperties: schemaDefaultsMaxProperties,
-		MaxLength:     schemaDefaultsMaxLength,
-	}
-	if err := limits.SetActiveSchemaDefaults(schemaDefaultsCfg); err != nil {
-		setupLog.Error(err, "invalid schema defaults configuration")
-		os.Exit(1)
-	}
 	if secretRemoteKeySeparator == "" {
 		setupLog.Error(nil, "invalid secret remote key separator: must not be empty")
 		os.Exit(1)
@@ -548,6 +520,10 @@ func main() {
 	}
 	if err := validateRequeueInterval(rrIntervals.progressing); err != nil {
 		setupLog.Error(err, "invalid --renderedrelease-progressing-interval")
+		os.Exit(1)
+	}
+	if _, err := sdFlags.Init(); err != nil {
+		setupLog.Error(err, "invalid schema defaults configuration")
 		os.Exit(1)
 	}
 

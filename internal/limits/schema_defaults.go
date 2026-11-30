@@ -4,6 +4,7 @@
 package limits
 
 import (
+	"flag"
 	"fmt"
 	"os"
 	"strconv"
@@ -128,4 +129,43 @@ func SetActiveSchemaDefaults(cfg SchemaDefaults) error {
 	cp := cfg
 	activeSchemaDefaults.Store(&cp)
 	return nil
+}
+
+type SchemaDefaultsFlags struct {
+	cfg    SchemaDefaults
+	envErr error
+}
+
+func BindSchemaDefaultsFlags(fs *flag.FlagSet) *SchemaDefaultsFlags {
+	defaults, envErr := LoadSchemaDefaultsFromEnv()
+
+	f := &SchemaDefaultsFlags{
+		cfg:    defaults,
+		envErr: envErr,
+	}
+
+	fs.BoolVar(&f.cfg.Enabled, FlagSchemaDefaultsEnabled, defaults.Enabled,
+		"Enable platform default bounds injection for openAPI schemas when omitted by author. Defaults to "+
+			EnvSchemaDefaultsEnabled+" when set.")
+	fs.Int64Var(&f.cfg.MaxItems, FlagSchemaDefaultsMaxItems, defaults.MaxItems,
+		"Platform default maxItems applied to OpenAPI array schemas when omitted by author. Defaults to"+
+			EnvSchemaDefaultsMaxItems+"when set.")
+	fs.Int64Var(&f.cfg.MaxProperties, FlagSchemaDefaultsMaxProperties, defaults.MaxProperties,
+		"Platform default maxProperties applied to OpenAPI property schemas when omitted by author. Defaults to"+
+			EnvSchemaDefaultsMaxProperties+"when set.")
+	fs.Int64Var(&f.cfg.MaxLength, FlagSchemaDefaultsMaxLength, defaults.MaxLength,
+		"Platform default maxLength applied to strings in the OpenAPI schemas, when omitted by an author.Defaults to"+
+			EnvSchemaDefaultsMaxLength+"when set.")
+
+	return f
+}
+
+func (f *SchemaDefaultsFlags) Init() (SchemaDefaults, error) {
+	if f.envErr != nil {
+		return SchemaDefaults{}, f.envErr
+	}
+	if err := SetActiveSchemaDefaults(f.cfg); err != nil {
+		return SchemaDefaults{}, err
+	}
+	return f.cfg, nil
 }
