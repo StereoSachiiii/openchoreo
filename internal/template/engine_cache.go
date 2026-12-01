@@ -87,20 +87,11 @@ func WithBudgetFactor(factor uint64) EngineOption {
 	}
 }
 
-// WithListsRangeLimit sets the maximum slice size for lists.range.
-// <= 0 selects limits.DefaultCELListsRangeLimit.
-func WithListsRangeLimit(limit int64) EngineOption {
-	return func(e *Engine) {
-		e.listsRangeLimit = limit
-	}
-}
-
 // WithLimits applies all configurable CEL execution limits from cfg.
 func WithLimits(cfg limits.CELExecutionLimits) EngineOption {
 	return func(e *Engine) {
 		e.costLimit = cfg.ExpressionLimit
 		e.budgetFactor = cfg.BudgetFactor
-		e.listsRangeLimit = cfg.ListsRangeLimit
 	}
 }
 

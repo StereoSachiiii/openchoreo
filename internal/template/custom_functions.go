@@ -25,19 +25,11 @@ import (
 	"github.com/openchoreo/openchoreo/internal/limits"
 )
 
-// maxListsRangeSize bounds lists.range so a single call cannot materialize more than
-// ~maxListsRangeSize x 24B of slice memory when no custom limit is supplied.
-const maxListsRangeSize int64 = limits.DefaultCELListsRangeLimit
-
 // BaseCELExtensions returns the CEL extensions used across OpenChoreo.
 // This includes optional types, common utility extensions for strings, encoding,
 // math, lists, sets, two-variable comprehensions, and OpenChoreo custom functions.
-// An optional listsRangeLimit overrides limits.DefaultCELListsRangeLimit when > 0.
-func BaseCELExtensions(listsRangeLimit ...int64) []cel.EnvOption {
-	rangeLimit := maxListsRangeSize
-	if len(listsRangeLimit) > 0 && listsRangeLimit[0] > 0 {
-		rangeLimit = listsRangeLimit[0]
-	}
+func BaseCELExtensions() []cel.EnvOption {
+	rangeLimit := limits.ActiveCELLimits().ListsRangeLimit
 	opts := []cel.EnvOption{
 		cel.OptionalTypes(),
 		ext.Strings(),

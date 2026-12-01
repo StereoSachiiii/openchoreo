@@ -16,8 +16,8 @@ import (
 
 // heavyExpr costs ~10,011 units: cheap enough to pass any realistic per-expression limit,
 // expensive enough that a handful of them exhaust a budget. lists.range is capped at
-// maxListsRangeSize, so the size is derived from that constant rather than hard-coded.
-var heavyExpr = fmt.Sprintf("${size(lists.range(%d))}", maxListsRangeSize-1)
+// limits.DefaultCELListsRangeLimit, so the size is derived from that constant rather than hard-coded.
+var heavyExpr = fmt.Sprintf("${size(lists.range(%d))}", limits.DefaultCELListsRangeLimit-1)
 
 // heavyExprCost is the measured cost of heavyExpr. Tests size their budgets from it so a
 // change to the CEL cost model surfaces as a clear failure here rather than a flaky one.
@@ -151,7 +151,7 @@ func TestBudgetBreachMessageIsDeterministic(t *testing.T) {
 		ctx := WithCostBudget(t.Context(), NewCostBudget(heavyExprCost*5/2))
 		data := make(map[string]any, 6)
 		for i := range 6 {
-			data[fmt.Sprintf("field%d", i)] = fmt.Sprintf("${size(lists.range(%d))}", maxListsRangeSize-1-int64(i))
+			data[fmt.Sprintf("field%d", i)] = fmt.Sprintf("${size(lists.range(%d))}", limits.DefaultCELListsRangeLimit-1-int64(i))
 		}
 		_, err := e.Render(ctx, data, emptyInputs())
 		if !errors.Is(err, ErrCostBudgetExceeded) {
@@ -174,7 +174,7 @@ func TestDynamicMapKeysChargeTheBudget(t *testing.T) {
 	e := NewEngine()
 	ctx := WithCostBudget(t.Context(), NewCostBudget(100))
 	data := map[string]any{
-		fmt.Sprintf("${'key' + string(size(lists.range(%d)))}", maxListsRangeSize-1): "value",
+		fmt.Sprintf("${'key' + string(size(lists.range(%d)))}", limits.DefaultCELListsRangeLimit-1): "value",
 	}
 
 	_, err := e.Render(ctx, data, emptyInputs())

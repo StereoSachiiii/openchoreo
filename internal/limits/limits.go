@@ -63,6 +63,18 @@ func (c CELExecutionLimits) RenderBudget() uint64 {
 	return ReconcileBudget(c.ExpressionLimit, c.BudgetFactor)
 }
 
+var activeCELLimits = (CELExecutionLimits{}).Resolve()
+
+// ActiveCELLimits returns the process-wide configured CELExecutionLimits.
+func ActiveCELLimits() CELExecutionLimits {
+	return activeCELLimits
+}
+
+// SetActiveCELLimits resolves and sets the process-wide CELExecutionLimits.
+func SetActiveCELLimits(cfg CELExecutionLimits) {
+	activeCELLimits = cfg.Resolve()
+}
+
 // ReconcileBudget returns the cumulative render budget given a per-expression cost limit and factor.
 // Zero inputs resolve to DefaultCELExpressionLimit and DefaultCELBudgetFactor. Large inputs saturate at math.MaxUint64.
 func ReconcileBudget(exprLimit, factor uint64) uint64 {

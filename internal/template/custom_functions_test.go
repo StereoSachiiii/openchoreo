@@ -11,6 +11,8 @@ import (
 	"github.com/google/cel-go/common/types/ref"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/openchoreo/openchoreo/internal/limits"
 )
 
 func TestOmitCELValue(t *testing.T) {
@@ -167,7 +169,7 @@ func TestGenerateK8sDNSLabel_InputTypes(t *testing.T) {
 }
 
 // TestListsRangeCeiling verifies the lowered lists.range guard: a range within
-// maxListsRangeSize still materializes, while a larger one is refused by cel-go
+// limits.DefaultCELListsRangeLimit still materializes, while a larger one is refused by cel-go
 // before any allocation.
 func TestListsRangeCeiling(t *testing.T) {
 	t.Parallel()
@@ -179,9 +181,9 @@ func TestListsRangeCeiling(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, got, 10)
 
-	oversized := fmt.Sprintf("${lists.range(%d)}", maxListsRangeSize*2)
+	oversized := fmt.Sprintf("${lists.range(%d)}", limits.DefaultCELListsRangeLimit*2)
 	_, err = e.Render(t.Context(), oversized, inputs)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "exceeds maximum allowed")
-	assert.Contains(t, err.Error(), fmt.Sprintf("(%d)", maxListsRangeSize))
+	assert.Contains(t, err.Error(), fmt.Sprintf("(%d)", limits.DefaultCELListsRangeLimit))
 }

@@ -26,7 +26,6 @@ type Engine struct {
 	celExtensions        []cel.EnvOption
 	costLimit            uint64
 	budgetFactor         uint64
-	listsRangeLimit      int64
 	cacheDisabled        bool
 	programCacheDisabled bool
 }
@@ -71,9 +70,6 @@ func (e *Engine) applyCostDefaults() {
 	}
 	if e.budgetFactor == 0 {
 		e.budgetFactor = limits.DefaultCELBudgetFactor
-	}
-	if e.listsRangeLimit <= 0 {
-		e.listsRangeLimit = limits.DefaultCELListsRangeLimit
 	}
 }
 
@@ -505,7 +501,7 @@ func (e *Engine) getOrCreateEnv(inputs map[string]any) (*cel.Env, error) {
 	}
 
 	// Build new environment
-	env, err := buildEnv(inputs, e.celExtensions, e.listsRangeLimit)
+	env, err := buildEnv(inputs, e.celExtensions)
 	if err != nil {
 		return nil, err
 	}
@@ -517,8 +513,8 @@ func (e *Engine) getOrCreateEnv(inputs map[string]any) (*cel.Env, error) {
 
 // buildEnv wires up CEL with the helper surface area expected by our templating story so authors
 // can reuse common snippets like `omit`, `merge`, and `sanitizeK8sResourceName`.
-func buildEnv(inputs map[string]any, celExtensions []cel.EnvOption, listsRangeLimit int64) (*cel.Env, error) {
-	envOptions := BaseCELExtensions(listsRangeLimit)
+func buildEnv(inputs map[string]any, celExtensions []cel.EnvOption) (*cel.Env, error) {
+	envOptions := BaseCELExtensions()
 
 	// Add variables for all inputs
 	for key := range inputs {
