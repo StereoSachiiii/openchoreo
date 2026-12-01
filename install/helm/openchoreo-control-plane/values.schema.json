@@ -2257,50 +2257,69 @@
               "type": "array"
             },
             "celCostLimit": {
-              "default": 1000000,
-              "description": "Maximum accumulated cost for a single CEL template expression. This is the controller's own built-in default, stated here so the bound is visible rather than implied; 0 also selects it. Raising it weakens the guard proportionally - the per-reconcile cost budget is derived from it - so treat it as an escape hatch for a legitimate template, not a tuning knob.",
+              "default": null,
+              "description": "Maximum accumulated cost for a single CEL template expression. When null, the controller uses its built-in default (1000000) or CEL_COST_LIMIT env var; 0 also selects it. Raising it weakens the guard proportionally - the per-reconcile cost budget is derived from it - so treat it as an escape hatch for a legitimate template, not a tuning knob.",
               "minimum": 0,
               "title": "celCostLimit",
-              "type": "integer"
+              "type": [
+                "integer",
+                "null"
+              ]
             },
             "celCostMode": {
-              "default": "warn",
-              "description": "Admission enforcement mode for static CEL template cost validation",
+              "default": null,
+              "description": "Admission enforcement mode for static CEL template cost validation. When null, the controller uses its built-in default (\"warn\") or CEL_COST_MODE env var.",
               "enum": [
                 "warn",
                 "enforce",
-                "off"
+                "off",
+                null
               ],
               "title": "celCostMode",
-              "type": "string"
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "celBudgetFactor": {
-              "default": 5,
-              "description": "Multiplier scaling celCostLimit into the cumulative reconcile render budget; 0 selects the built-in default (5).",
+              "default": null,
+              "description": "Multiplier scaling celCostLimit into the cumulative reconcile render budget; when null, the controller uses its built-in default (5) or CEL_BUDGET_FACTOR env var; 0 also selects it.",
               "minimum": 0,
               "title": "celBudgetFactor",
-              "type": "integer"
+              "type": [
+                "integer",
+                "null"
+              ]
             },
             "celForEachLimit": {
-              "default": 2500,
-              "description": "Maximum cumulative forEach expansions across a single render pass; 0 selects the built-in default (2500).",
+              "default": null,
+              "description": "Maximum cumulative forEach expansions across a single render pass; when null, the controller uses its built-in default (2500) or CEL_FOREACH_LIMIT env var; 0 also selects it.",
               "minimum": 0,
               "title": "celForEachLimit",
-              "type": "integer"
+              "type": [
+                "integer",
+                "null"
+              ]
             },
             "celPatchLimit": {
-              "default": 2500,
-              "description": "Maximum cumulative trait JSON Patch operations applied across a single render pass; 0 selects the built-in default (2500).",
+              "default": null,
+              "description": "Maximum cumulative trait JSON Patch operations applied across a single render pass; when null, the controller uses its built-in default (2500) or CEL_PATCH_LIMIT env var; 0 also selects it.",
               "minimum": 0,
               "title": "celPatchLimit",
-              "type": "integer"
+              "type": [
+                "integer",
+                "null"
+              ]
             },
             "celListsRangeLimit": {
-              "default": 10000,
-              "description": "Maximum slice size allowed in CEL lists.range(); 0 selects the built-in default (10000).",
+              "default": null,
+              "description": "Maximum slice size allowed in CEL lists.range(); when null, the controller uses its built-in default (10000) or CEL_LISTS_RANGE_LIMIT env var; 0 also selects it.",
               "minimum": 0,
               "title": "celListsRangeLimit",
-              "type": "integer"
+              "type": [
+                "integer",
+                "null"
+              ]
             },
             "env": {
               "additionalProperties": false,
