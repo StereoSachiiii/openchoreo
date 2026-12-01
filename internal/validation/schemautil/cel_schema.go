@@ -67,7 +67,7 @@ func applyNodeStructuralBounds(s *apiextschema.Structural, dt *apiservercel.Decl
 			dt.MaxElements = 0
 		}
 		if dt.KeyType != nil && dt.KeyType.MaxElements == 0 {
-			dt.KeyType = decltype.StringTypeWithLimit(limits.DefaultMapKeyMaxLength)
+			dt.KeyType = decltype.StringTypeWithLimit(limits.MaxKubernetesNameLength)
 		}
 	}
 

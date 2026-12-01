@@ -82,21 +82,12 @@ func ReconcileBudget(exprLimit, factor uint64) uint64 {
 const (
 	DefaultSchemaMaxItems      int64 = 2_500
 	DefaultSchemaMaxProperties int64 = 2_500
-	DefaultMapKeyMaxLength     int64 = 253
 
 	MaxKubernetesNameLength    int64 = 253
 	MaxDNSLabelLength          int64 = 63
 	MaxMetadataPodSelectors    int64 = 8
-	MaxContainerImageLength    int64 = 1_024
-	MaxContainerCommands       int64 = 32
-	MaxContainerArgs           int64 = 128
-	MaxWorkloadEnvVars         int64 = 1_024
-	MaxWorkloadFileVars        int64 = 256
 	MaxConfigVolumeMounts      int64 = 512 // 256 config files + 256 secret files
-	MaxWorkloadEndpoints       int64 = 128
-	MaxEndpointVisibilities    int64 = 4
 	MaxEndpointBackendRefs     int64 = 16
-	MaxWorkloadDependencies    int64 = 50
 	MaxEndpointResourcesPerEp  int64 = 256
 	MaxContainerEnvFromEntries int64 = 2
 	MaxEnvsByContainerEntries  int64 = 1

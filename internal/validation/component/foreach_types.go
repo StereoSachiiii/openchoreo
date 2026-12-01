@@ -174,7 +174,7 @@ func extendEnvWithMapForEach(env *cel.Env, info *forEachInfo, typeProvider *apis
 	valueDeclType := resolveValueDeclType(info.ValueType, typeProvider)
 
 	mapEntryType := apiservercel.NewObjectType("MapEntry", map[string]*apiservercel.DeclField{
-		"key":   apiservercel.NewDeclField("key", decltype.StringTypeWithLimit(limits.DefaultMapKeyMaxLength), true, nil, nil),
+		"key":   apiservercel.NewDeclField("key", decltype.StringTypeWithLimit(limits.MaxKubernetesNameLength), true, nil, nil),
 		"value": apiservercel.NewDeclField("value", valueDeclType, true, nil, nil),
 	})
 

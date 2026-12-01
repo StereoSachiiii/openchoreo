@@ -265,14 +265,14 @@ The two therefore have to be changed together. Setting `celCostLimit: 0` in the 
 passes `--cel-cost-limit=0` explicitly so the controller uses its built-in default even
 when `CEL_COST_LIMIT` is present in the pod environment.
 
-To switch admission enforcement between warning and blocking modes during rollout:
+To switch admission enforcement between warning and blocking modes during rollout via Helm (CLI flags take precedence over environment variables):
 
 ```bash
 # Log admission warnings without blocking template writes:
-kubectl -n openchoreo-control-plane set env deployment/controller-manager CEL_COST_MODE=warn
+helm upgrade --reuse-values --set controllerManager.manager.celCostMode=warn ...
 
 # Enforce strict admission rejection (403 Forbidden on budget breach):
-kubectl -n openchoreo-control-plane set env deployment/controller-manager CEL_COST_MODE=enforce
+helm upgrade --reuse-values --set controllerManager.manager.celCostMode=enforce ...
 ```
 
 A malformed environment value fails startup rather than being silently replaced by the

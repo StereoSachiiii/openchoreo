@@ -16,7 +16,7 @@ import (
 // Assumptions for call argument sizes when the schema or AST cannot give us a bound.
 const (
 	// defaultStringArgBytes is the size assumed for an oc_* string argument of unknown size.
-	defaultStringArgBytes uint64 = uint64(limits.MaxContainerImageLength)
+	defaultStringArgBytes uint64 = 1024
 
 	// defaultMergeArgSize is the entry count assumed for an oc_merge argument of unknown size.
 	defaultMergeArgSize uint64 = 50

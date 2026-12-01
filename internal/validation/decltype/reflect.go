@@ -65,58 +65,41 @@ func mustExtractWorkloadCRDBounds() WorkloadCRDBounds {
 		panic("embedded Workload CRD has no openAPIV3Schema")
 	}
 
-	specSchema := crd.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["spec"]
-	b := WorkloadCRDBounds{
-		ImageLength:          limits.MaxContainerImageLength,
-		Commands:             limits.MaxContainerCommands,
-		Args:                 limits.MaxContainerArgs,
-		EnvVars:              limits.MaxWorkloadEnvVars,
-		FileVars:             limits.MaxWorkloadFileVars,
-		Endpoints:            limits.MaxWorkloadEndpoints,
-		Visibilities:         limits.MaxEndpointVisibilities,
-		EndpointDependencies: limits.MaxWorkloadDependencies,
-		ResourceDependencies: limits.MaxWorkloadDependencies,
+	specSchema := mustProp(*crd.Spec.Versions[0].Schema.OpenAPIV3Schema, "openAPIV3Schema", "spec")
+	container := mustProp(specSchema, "spec", "container")
+	endpoints := mustProp(specSchema, "spec", "endpoints")
+	if endpoints.AdditionalProperties == nil || endpoints.AdditionalProperties.Schema == nil {
+		panic("embedded Workload CRD missing additionalProperties.schema on spec.endpoints")
 	}
+	vis := mustProp(*endpoints.AdditionalProperties.Schema, "spec.endpoints.*", "visibility")
+	deps := mustProp(specSchema, "spec", "dependencies")
 
-	if container, ok := specSchema.Properties["container"]; ok {
-		if img, ok := container.Properties["image"]; ok && img.MaxLength != nil {
-			b.ImageLength = *img.MaxLength
-		}
-		if cmd, ok := container.Properties["command"]; ok && cmd.MaxItems != nil {
-			b.Commands = *cmd.MaxItems
-		}
-		if args, ok := container.Properties["args"]; ok && args.MaxItems != nil {
-			b.Args = *args.MaxItems
-		}
-		if env, ok := container.Properties["env"]; ok && env.MaxItems != nil {
-			b.EnvVars = *env.MaxItems
-		}
-		if files, ok := container.Properties["files"]; ok && files.MaxItems != nil {
-			b.FileVars = *files.MaxItems
-		}
+	return WorkloadCRDBounds{
+		ImageLength:          mustBound(mustProp(container, "spec.container", "image").MaxLength, "spec.container.image", "maxLength"),
+		Commands:             mustBound(mustProp(container, "spec.container", "command").MaxItems, "spec.container.command", "maxItems"),
+		Args:                 mustBound(mustProp(container, "spec.container", "args").MaxItems, "spec.container.args", "maxItems"),
+		EnvVars:              mustBound(mustProp(container, "spec.container", "env").MaxItems, "spec.container.env", "maxItems"),
+		FileVars:             mustBound(mustProp(container, "spec.container", "files").MaxItems, "spec.container.files", "maxItems"),
+		Endpoints:            mustBound(endpoints.MaxProperties, "spec.endpoints", "maxProperties"),
+		Visibilities:         mustBound(vis.MaxItems, "spec.endpoints.*.visibility", "maxItems"),
+		EndpointDependencies: mustBound(mustProp(deps, "spec.dependencies", "endpoints").MaxItems, "spec.dependencies.endpoints", "maxItems"),
+		ResourceDependencies: mustBound(mustProp(deps, "spec.dependencies", "resources").MaxItems, "spec.dependencies.resources", "maxItems"),
 	}
+}
 
-	if endpoints, ok := specSchema.Properties["endpoints"]; ok {
-		if endpoints.MaxProperties != nil {
-			b.Endpoints = *endpoints.MaxProperties
-		}
-		if endpoints.AdditionalProperties != nil && endpoints.AdditionalProperties.Schema != nil {
-			if vis, ok := endpoints.AdditionalProperties.Schema.Properties["visibility"]; ok && vis.MaxItems != nil {
-				b.Visibilities = *vis.MaxItems
-			}
-		}
+func mustProp(s extv1.JSONSchemaProps, parentPath, key string) extv1.JSONSchemaProps {
+	p, ok := s.Properties[key]
+	if !ok {
+		panic(fmt.Sprintf("embedded Workload CRD missing property %s.%s", parentPath, key))
 	}
+	return p
+}
 
-	if deps, ok := specSchema.Properties["dependencies"]; ok {
-		if eps, ok := deps.Properties["endpoints"]; ok && eps.MaxItems != nil {
-			b.EndpointDependencies = *eps.MaxItems
-		}
-		if res, ok := deps.Properties["resources"]; ok && res.MaxItems != nil {
-			b.ResourceDependencies = *res.MaxItems
-		}
+func mustBound(val *int64, path, kind string) int64 {
+	if val == nil {
+		panic(fmt.Sprintf("embedded Workload CRD missing %s on %s", kind, path))
 	}
-
-	return b
+	return *val
 }
 
 // StringTypeWithLimit returns a string DeclType with the given max element bound.
