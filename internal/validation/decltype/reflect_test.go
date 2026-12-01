@@ -358,7 +358,6 @@ func TestPlatformBounds_CRDMarkersMatchLimits(t *testing.T) {
 	assert.Equal(t, int64(50), b.ResourceDependencies, "workload.dependencies.resources drift")
 }
 
-
 func TestActiveWorkloadCRDBounds(t *testing.T) {
 	b := ActiveWorkloadCRDBounds()
 	assert.Positive(t, b.ImageLength)
