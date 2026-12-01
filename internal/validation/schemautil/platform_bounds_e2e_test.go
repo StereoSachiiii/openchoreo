@@ -33,9 +33,8 @@ func TestSharedTreeEstimator_SingleExpressionLimit(t *testing.T) {
 	section := &v1alpha1.SchemaSection{
 		OpenAPIV3Schema: &runtime.RawExtension{Raw: rawSchema},
 	}
-	pRes := schemautil.ExtractAndValidateSchemas(section, nil, field.NewPath("spec"))
-	require.Empty(t, pRes.Errors)
-	paramSchema := pRes.Parameters
+	paramSchema, _, pErrs := schemautil.ExtractAndValidateSchemas(section, nil, field.NewPath("spec"))
+	require.Empty(t, pErrs)
 
 	// Single expression with cost ~3.14M (> 1M single-expression limit, < 5M cumulative budget)
 	// must be marked VerdictOverBudget across all domain estimators.
@@ -114,9 +113,8 @@ func TestAllOfIntersectionTakesTightestBound(t *testing.T) {
 		OpenAPIV3Schema: &runtime.RawExtension{Raw: rawSchema},
 	}
 
-	sRes := schemautil.ExtractAndValidateSchemas(section, nil, field.NewPath("spec"))
-	require.Empty(t, sRes.Errors)
-	structural := sRes.Parameters
+	structural, _, sErrs := schemautil.ExtractAndValidateSchemas(section, nil, field.NewPath("spec"))
+	require.Empty(t, sErrs)
 
 	dt := schemautil.SchemaToDeclType(structural, "Parameters")
 	require.NotNil(t, dt)

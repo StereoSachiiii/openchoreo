@@ -8,6 +8,7 @@ import (
 	"fmt"
 
 	"k8s.io/apimachinery/pkg/api/equality"
+	apiextschema "k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -58,7 +59,7 @@ func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (adm
 	}
 	clustercomponenttypelog.Info("Validation for ClusterComponentType upon creation", "name", clustercomponenttype.GetName())
 
-	valSchemas, allErrs := validateClusterComponentType(clustercomponenttype)
+	paramSchema, envSchema, allErrs := validateClusterComponentType(clustercomponenttype)
 
 	if len(allErrs) > 0 {
 		return nil, apierrors.NewInvalid(clustercomponenttype.GroupVersionKind().GroupKind(), clustercomponenttype.GetName(), allErrs)
@@ -66,7 +67,7 @@ func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (adm
 
 	costWarnings, err := v.costChecker.CheckCreate(ctx, "ClusterComponentType", clustercomponenttype.GetName(),
 		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
-			return component.EstimateComponentType(clustercomponenttype.Spec.ToComponentTypeSpec(), valSchemas.Parameters, valSchemas.EnvironmentConfigs, opts...)
+			return component.EstimateComponentType(clustercomponenttype.Spec.ToComponentTypeSpec(), paramSchema, envSchema, opts...)
 		})
 	return costWarnings, err
 }
@@ -86,7 +87,7 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 
 	// Note: spec.workloadType immutability is enforced by CEL rules in the CRD schema
 
-	valSchemas, allErrs := validateClusterComponentType(newClusterComponentType)
+	paramSchema, envSchema, allErrs := validateClusterComponentType(newClusterComponentType)
 
 	if len(allErrs) > 0 {
 		return nil, apierrors.NewInvalid(newClusterComponentType.GroupVersionKind().GroupKind(), newClusterComponentType.GetName(), allErrs)
@@ -107,7 +108,7 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 			return component.EstimateComponentType(oldClusterComponentType.Spec.ToComponentTypeSpec(), oldParamSchema, oldEnvSchema, opts...)
 		},
 		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
-			return component.EstimateComponentType(newClusterComponentType.Spec.ToComponentTypeSpec(), valSchemas.Parameters, valSchemas.EnvironmentConfigs, opts...)
+			return component.EstimateComponentType(newClusterComponentType.Spec.ToComponentTypeSpec(), paramSchema, envSchema, opts...)
 		},
 	)
 	return costWarnings, err
@@ -126,18 +127,18 @@ func (v *Validator) ValidateDelete(_ context.Context, obj runtime.Object) (admis
 }
 
 // validateClusterComponentType performs all validation for a ClusterComponentType.
-func validateClusterComponentType(cct *openchoreodevv1alpha1.ClusterComponentType) (schemautil.ValidatedSchemas, field.ErrorList) {
+func validateClusterComponentType(cct *openchoreodevv1alpha1.ClusterComponentType) (*apiextschema.Structural, *apiextschema.Structural, field.ErrorList) {
 	allErrs := field.ErrorList{}
 
 	// Extract and validate schemas, getting structural schemas for CEL validation
-	valSchemas := schemautil.ExtractAndValidateSchemas(
+	paramSchema, envSchema, schemaErrs := schemautil.ExtractAndValidateSchemas(
 		cct.Spec.Parameters, cct.Spec.EnvironmentConfigs, field.NewPath("spec"),
 	)
-	allErrs = append(allErrs, valSchemas.Errors...)
+	allErrs = append(allErrs, schemaErrs...)
 
 	// Validate CEL expressions with schema-aware type checking
 	allErrs = append(allErrs, component.ValidateClusterComponentTypeResourcesWithSchema(
-		cct, valSchemas.Parameters, valSchemas.EnvironmentConfigs,
+		cct, paramSchema, envSchema,
 	)...)
 
 	// Validate resource IDs and workloadType
@@ -161,7 +162,7 @@ func validateClusterComponentType(cct *openchoreodevv1alpha1.ClusterComponentTyp
 		cct.Spec.AllowedEndpoints, field.NewPath("spec", "allowedEndpoints"),
 	)...)
 
-	return valSchemas, allErrs
+	return paramSchema, envSchema, allErrs
 }
 
 // validateEmbeddedTraits validates the embedded traits in a ClusterComponentType.

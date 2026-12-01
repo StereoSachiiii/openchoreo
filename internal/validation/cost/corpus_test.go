@@ -118,10 +118,9 @@ func evaluateCorpusComponentType(t *testing.T, file, doc string, header corpusDo
 		ctSpec = cct.Spec.ToComponentTypeSpec()
 	}
 
-	res := schemautil.ExtractAndValidateSchemas(
+	paramSchema, envConfigSchema, _ := schemautil.ExtractAndValidateSchemas(
 		ctSpec.Parameters, ctSpec.EnvironmentConfigs, field.NewPath("spec"),
 	)
-	paramSchema, envConfigSchema := res.Parameters, res.EnvironmentConfigs
 
 	errs := component.ValidateResourcesWithSchema(
 		ctSpec.Resources,
@@ -170,10 +169,9 @@ func evaluateCorpusTrait(t *testing.T, doc string, header corpusDocHeader, stats
 		traitSpec = v1alpha1.TraitSpec(ctr.Spec)
 	}
 
-	res := schemautil.ExtractAndValidateSchemas(
+	paramStruct, envConfigStruct, schemaErrs := schemautil.ExtractAndValidateSchemas(
 		traitSpec.Parameters, traitSpec.EnvironmentConfigs, field.NewPath("spec"),
 	)
-	paramStruct, envConfigStruct, schemaErrs := res.Parameters, res.EnvironmentConfigs, res.Errors
 	if len(schemaErrs) > 0 {
 		stats.totalErrors += len(schemaErrs)
 		t.Errorf("[%s %s] schema errors: %v", header.Kind, header.Metadata.Name, schemaErrs)
@@ -227,10 +225,9 @@ func evaluateCorpusResourceType(t *testing.T, doc string, header corpusDocHeader
 		t.Errorf("[%s %s] validation errors: %v", header.Kind, header.Metadata.Name, errs)
 	}
 
-	res := schemautil.ExtractAndValidateSchemas(
+	paramSchema, envConfigSchema, _ := schemautil.ExtractAndValidateSchemas(
 		rtSpec.Parameters, rtSpec.EnvironmentConfigs, field.NewPath("spec"),
 	)
-	paramSchema, envConfigSchema := res.Parameters, res.EnvironmentConfigs
 	if tEst, err := resourcevalidation.Estimate(rtSpec, paramSchema, envConfigSchema); err == nil {
 		t.Logf("[%s %s] estimate: cost=%d, verdict=%s", header.Kind, header.Metadata.Name, tEst.TotalCost, tEst.Verdict)
 		stats.totalCostEvaluated++
@@ -270,10 +267,9 @@ func evaluateCorpusWorkflow(t *testing.T, doc string, header corpusDocHeader, st
 		t.Errorf("[%s %s] validation errors: %v", header.Kind, header.Metadata.Name, errs)
 	}
 
-	wfRes := schemautil.ExtractAndValidateSchemas(
+	paramSchema, _, _ := schemautil.ExtractAndValidateSchemas(
 		wfSpec.Parameters, nil, field.NewPath("spec"),
 	)
-	paramSchema := wfRes.Parameters
 	if tEst, err := workflowvalidation.Estimate(wfSpec, paramSchema); err == nil {
 		t.Logf("[%s %s] estimate: cost=%d, verdict=%s", header.Kind, header.Metadata.Name, tEst.TotalCost, tEst.Verdict)
 		stats.totalCostEvaluated++

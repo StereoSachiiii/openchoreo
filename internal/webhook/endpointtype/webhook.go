@@ -8,6 +8,7 @@ import (
 	"fmt"
 
 	"k8s.io/apimachinery/pkg/api/equality"
+	apiextschema "k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -57,14 +58,14 @@ func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (adm
 	}
 	endpointtypelog.Info("Validation for EndpointType upon creation", "name", et.GetName())
 
-	valSchemas, err := validate(et)
+	paramSchema, envSchema, err := validate(et)
 	if err != nil {
 		return nil, err
 	}
 
 	costWarnings, err := v.costChecker.CheckCreate(ctx, "EndpointType", et.GetName(),
 		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
-			return endpointvalidation.Estimate(et.Spec, valSchemas.Parameters, valSchemas.EnvironmentConfigs, opts...)
+			return endpointvalidation.Estimate(et.Spec, paramSchema, envSchema, opts...)
 		})
 	return costWarnings, err
 }
@@ -83,7 +84,7 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 	}
 	endpointtypelog.Info("Validation for EndpointType upon update", "name", et.GetName())
 
-	valSchemas, err := validate(et)
+	paramSchema, envSchema, err := validate(et)
 	if err != nil {
 		return nil, err
 	}
@@ -103,7 +104,7 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 			return endpointvalidation.Estimate(oldET.Spec, oldParamSchema, oldEnvSchema, opts...)
 		},
 		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
-			return endpointvalidation.Estimate(et.Spec, valSchemas.Parameters, valSchemas.EnvironmentConfigs, opts...)
+			return endpointvalidation.Estimate(et.Spec, paramSchema, envSchema, opts...)
 		},
 	)
 	return costWarnings, err
@@ -118,10 +119,10 @@ func (v *Validator) ValidateDelete(_ context.Context, obj runtime.Object) (admis
 	return nil, nil
 }
 
-func validate(et *openchoreodevv1alpha1.EndpointType) (schemautil.ValidatedSchemas, error) {
-	valSchemas, errs := endpointvalidation.ValidateEndpointTypeSpecWithSchemas(&et.Spec, field.NewPath("spec"))
+func validate(et *openchoreodevv1alpha1.EndpointType) (*apiextschema.Structural, *apiextschema.Structural, error) {
+	paramSchema, envSchema, errs := endpointvalidation.ValidateEndpointTypeSpecWithSchemas(&et.Spec, field.NewPath("spec"))
 	if len(errs) > 0 {
-		return schemautil.ValidatedSchemas{}, apierrors.NewInvalid(et.GroupVersionKind().GroupKind(), et.GetName(), errs)
+		return nil, nil, apierrors.NewInvalid(et.GroupVersionKind().GroupKind(), et.GetName(), errs)
 	}
-	return valSchemas, nil
+	return paramSchema, envSchema, nil
 }

@@ -106,10 +106,9 @@ func TestEnvParity(t *testing.T) {
 					ctSpec = cct.Spec.ToComponentTypeSpec()
 				}
 
-				res := schemautil.ExtractAndValidateSchemas(
+				paramSchema, envConfigSchema, _ := schemautil.ExtractAndValidateSchemas(
 					ctSpec.Parameters, ctSpec.EnvironmentConfigs, field.NewPath("spec"),
 				)
-				paramSchema, envConfigSchema := res.Parameters, res.EnvironmentConfigs
 
 				val, err := component.NewCELValidator(component.ComponentTypeResource, component.SchemaOptions{
 					ParametersSchema:         paramSchema,

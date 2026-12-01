@@ -61,16 +61,16 @@ func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (adm
 	allErrs := field.ErrorList{}
 
 	// Extract and validate schemas, getting structural schemas for CEL validation
-	valSchemas := schemautil.ExtractAndValidateSchemas(
+	paramSchema, envSchema, schemaErrs := schemautil.ExtractAndValidateSchemas(
 		trait.Spec.Parameters, trait.Spec.EnvironmentConfigs, field.NewPath("spec"),
 	)
-	allErrs = append(allErrs, valSchemas.Errors...)
+	allErrs = append(allErrs, schemaErrs...)
 
 	allErrs = append(allErrs, component.ValidateTraitCreateTemplates(
 		trait.Spec.Creates, field.NewPath("spec", "creates"))...)
 
 	allErrs = append(allErrs, component.ValidateTraitCreatesAndPatchesWithSchema(
-		trait, valSchemas.Parameters, valSchemas.EnvironmentConfigs,
+		trait, paramSchema, envSchema,
 	)...)
 
 	if len(allErrs) > 0 {
@@ -79,7 +79,7 @@ func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (adm
 
 	costWarnings, err := v.costChecker.CheckCreate(ctx, "Trait", trait.GetName(),
 		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
-			return component.EstimateTrait(trait.Spec, valSchemas.Parameters, valSchemas.EnvironmentConfigs, opts...)
+			return component.EstimateTrait(trait.Spec, paramSchema, envSchema, opts...)
 		})
 	return costWarnings, err
 }
@@ -99,16 +99,16 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 	allErrs := field.ErrorList{}
 
 	// Extract and validate schemas, getting structural schemas for CEL validation
-	valSchemas := schemautil.ExtractAndValidateSchemas(
+	paramSchema, envSchema, schemaErrs := schemautil.ExtractAndValidateSchemas(
 		newTrait.Spec.Parameters, newTrait.Spec.EnvironmentConfigs, field.NewPath("spec"),
 	)
-	allErrs = append(allErrs, valSchemas.Errors...)
+	allErrs = append(allErrs, schemaErrs...)
 
 	allErrs = append(allErrs, component.ValidateTraitCreateTemplates(
 		newTrait.Spec.Creates, field.NewPath("spec", "creates"))...)
 
 	allErrs = append(allErrs, component.ValidateTraitCreatesAndPatchesWithSchema(
-		newTrait, valSchemas.Parameters, valSchemas.EnvironmentConfigs,
+		newTrait, paramSchema, envSchema,
 	)...)
 
 	if len(allErrs) > 0 {
@@ -130,7 +130,7 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 			return component.EstimateTrait(oldTrait.Spec, oldParamSchema, oldEnvSchema, opts...)
 		},
 		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
-			return component.EstimateTrait(newTrait.Spec, valSchemas.Parameters, valSchemas.EnvironmentConfigs, opts...)
+			return component.EstimateTrait(newTrait.Spec, paramSchema, envSchema, opts...)
 		},
 	)
 	return costWarnings, err

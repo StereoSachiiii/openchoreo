@@ -8,6 +8,7 @@ import (
 	"fmt"
 
 	"k8s.io/apimachinery/pkg/api/equality"
+	apiextschema "k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -70,7 +71,7 @@ func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (adm
 	}
 	clusterworkflowlog.Info("Validation for ClusterWorkflow upon creation", "name", cwf.GetName())
 
-	valSchemas, allErrs := validateClusterWorkflowWithSchema(cwf)
+	paramSchema, allErrs := validateClusterWorkflowWithSchema(cwf)
 
 	if len(allErrs) > 0 {
 		return nil, apierrors.NewInvalid(cwf.GroupVersionKind().GroupKind(), cwf.GetName(), allErrs)
@@ -78,7 +79,7 @@ func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (adm
 
 	costWarnings, err := v.costChecker.CheckCreate(ctx, "ClusterWorkflow", cwf.GetName(),
 		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
-			return workflowvalidation.Estimate(toWorkflowSpec(cwf.Spec), valSchemas.Parameters, opts...)
+			return workflowvalidation.Estimate(toWorkflowSpec(cwf.Spec), paramSchema, opts...)
 		})
 	return costWarnings, err
 }
@@ -95,7 +96,7 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 	}
 	clusterworkflowlog.Info("Validation for ClusterWorkflow upon update", "name", newCwf.GetName())
 
-	valSchemas, allErrs := validateClusterWorkflowWithSchema(newCwf)
+	paramSchema, allErrs := validateClusterWorkflowWithSchema(newCwf)
 
 	if len(allErrs) > 0 {
 		return nil, apierrors.NewInvalid(newCwf.GroupVersionKind().GroupKind(), newCwf.GetName(), allErrs)
@@ -114,7 +115,7 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 			return workflowvalidation.Estimate(toWorkflowSpec(oldCwf.Spec), oldParamSchema, opts...)
 		},
 		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
-			return workflowvalidation.Estimate(toWorkflowSpec(newCwf.Spec), valSchemas.Parameters, opts...)
+			return workflowvalidation.Estimate(toWorkflowSpec(newCwf.Spec), paramSchema, opts...)
 		},
 	)
 	return costWarnings, err
@@ -146,7 +147,7 @@ func (d *Defaulter) Default(_ context.Context, obj runtime.Object) error {
 }
 
 // validateClusterWorkflowWithSchema performs validation and returns the parameters schema.
-func validateClusterWorkflowWithSchema(cwf *openchoreodevv1alpha1.ClusterWorkflow) (schemautil.ValidatedSchemas, field.ErrorList) {
+func validateClusterWorkflowWithSchema(cwf *openchoreodevv1alpha1.ClusterWorkflow) (*apiextschema.Structural, field.ErrorList) {
 	allErrs := field.ErrorList{}
 
 	// ClusterWorkflow scoping constraint: workflowPlaneRef.kind must be ClusterWorkflowPlane
@@ -160,10 +161,10 @@ func validateClusterWorkflowWithSchema(cwf *openchoreodevv1alpha1.ClusterWorkflo
 	}
 
 	// Reuse shared validation logic
-	valSchemas, sharedErrs := workflowwebhook.ValidateWorkflowSpecWithSchema(
+	paramSchema, sharedErrs := workflowwebhook.ValidateWorkflowSpecWithSchema(
 		cwf.Spec.RunTemplate, cwf.Spec.Resources, cwf.Spec.ExternalRefs, cwf.Spec.Parameters,
 	)
 	allErrs = append(allErrs, sharedErrs...)
 
-	return valSchemas, allErrs
+	return paramSchema, allErrs
 }

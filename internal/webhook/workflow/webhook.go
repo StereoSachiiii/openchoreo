@@ -9,6 +9,7 @@ import (
 	"fmt"
 
 	"k8s.io/apimachinery/pkg/api/equality"
+	apiextschema "k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -61,7 +62,7 @@ func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (adm
 	}
 	workflowlog.Info("Validation for Workflow upon creation", "name", wf.GetName())
 
-	valSchemas, allErrs := ValidateWorkflowSpecWithSchema(wf.Spec.RunTemplate, wf.Spec.Resources, wf.Spec.ExternalRefs, wf.Spec.Parameters)
+	paramSchema, allErrs := ValidateWorkflowSpecWithSchema(wf.Spec.RunTemplate, wf.Spec.Resources, wf.Spec.ExternalRefs, wf.Spec.Parameters)
 
 	if len(allErrs) > 0 {
 		return nil, apierrors.NewInvalid(wf.GroupVersionKind().GroupKind(), wf.GetName(), allErrs)
@@ -69,7 +70,7 @@ func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (adm
 
 	costWarnings, err := v.costChecker.CheckCreate(ctx, "Workflow", wf.GetName(),
 		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
-			return workflowvalidation.Estimate(wf.Spec, valSchemas.Parameters, opts...)
+			return workflowvalidation.Estimate(wf.Spec, paramSchema, opts...)
 		})
 	return costWarnings, err
 }
@@ -86,7 +87,7 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 	}
 	workflowlog.Info("Validation for Workflow upon update", "name", newWf.GetName())
 
-	valSchemas, allErrs := ValidateWorkflowSpecWithSchema(newWf.Spec.RunTemplate, newWf.Spec.Resources, newWf.Spec.ExternalRefs, newWf.Spec.Parameters)
+	paramSchema, allErrs := ValidateWorkflowSpecWithSchema(newWf.Spec.RunTemplate, newWf.Spec.Resources, newWf.Spec.ExternalRefs, newWf.Spec.Parameters)
 
 	if len(allErrs) > 0 {
 		return nil, apierrors.NewInvalid(newWf.GroupVersionKind().GroupKind(), newWf.GetName(), allErrs)
@@ -105,7 +106,7 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 			return workflowvalidation.Estimate(oldWf.Spec, oldParamSchema, opts...)
 		},
 		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
-			return workflowvalidation.Estimate(newWf.Spec, valSchemas.Parameters, opts...)
+			return workflowvalidation.Estimate(newWf.Spec, paramSchema, opts...)
 		},
 	)
 	return costWarnings, err
@@ -159,9 +160,9 @@ func ValidateWorkflowSpecWithSchema(
 	resources []openchoreodevv1alpha1.WorkflowResource,
 	externalRefs []openchoreodevv1alpha1.ExternalRef,
 	parameters *openchoreodevv1alpha1.SchemaSection,
-) (schemautil.ValidatedSchemas, field.ErrorList) {
+) (*apiextschema.Structural, field.ErrorList) {
 	allErrs := field.ErrorList{}
-	var valSchemas schemautil.ValidatedSchemas
+	var paramSchema *apiextschema.Structural
 
 	// Validate runTemplate structure and namespace
 	runTemplatePath := field.NewPath("spec", "runTemplate")
@@ -212,11 +213,12 @@ func ValidateWorkflowSpecWithSchema(
 
 	// Validate parameters schema
 	if parameters != nil {
-		valSchemas = schemautil.ExtractAndValidateSchemas(parameters, nil, field.NewPath("spec"))
-		allErrs = append(allErrs, valSchemas.Errors...)
+		var schemaErrs field.ErrorList
+		paramSchema, _, schemaErrs = schemautil.ExtractAndValidateSchemas(parameters, nil, field.NewPath("spec"))
+		allErrs = append(allErrs, schemaErrs...)
 	}
 
-	return valSchemas, allErrs
+	return paramSchema, allErrs
 }
 
 // templateMetadata is used to extract metadata.namespace from a raw template

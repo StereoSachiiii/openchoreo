@@ -8,6 +8,7 @@ import (
 	"fmt"
 
 	"k8s.io/apimachinery/pkg/api/equality"
+	apiextschema "k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -61,14 +62,14 @@ func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (adm
 	}
 	clusterendpointtypelog.Info("Validation for ClusterEndpointType upon creation", "name", cet.GetName())
 
-	valSchemas, err := validate(cet)
+	paramSchema, envSchema, err := validate(cet)
 	if err != nil {
 		return nil, err
 	}
 
 	costWarnings, err := v.costChecker.CheckCreate(ctx, "ClusterEndpointType", cet.GetName(),
 		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
-			return endpointvalidation.Estimate(toEndpointTypeSpec(cet.Spec), valSchemas.Parameters, valSchemas.EnvironmentConfigs, opts...)
+			return endpointvalidation.Estimate(toEndpointTypeSpec(cet.Spec), paramSchema, envSchema, opts...)
 		})
 	return costWarnings, err
 }
@@ -87,7 +88,7 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 	}
 	clusterendpointtypelog.Info("Validation for ClusterEndpointType upon update", "name", cet.GetName())
 
-	valSchemas, err := validate(cet)
+	paramSchema, envSchema, err := validate(cet)
 	if err != nil {
 		return nil, err
 	}
@@ -107,7 +108,7 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 			return endpointvalidation.Estimate(toEndpointTypeSpec(oldCET.Spec), oldParamSchema, oldEnvSchema, opts...)
 		},
 		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
-			return endpointvalidation.Estimate(toEndpointTypeSpec(cet.Spec), valSchemas.Parameters, valSchemas.EnvironmentConfigs, opts...)
+			return endpointvalidation.Estimate(toEndpointTypeSpec(cet.Spec), paramSchema, envSchema, opts...)
 		},
 	)
 	return costWarnings, err
@@ -122,10 +123,10 @@ func (v *Validator) ValidateDelete(_ context.Context, obj runtime.Object) (admis
 	return nil, nil
 }
 
-func validate(cet *openchoreodevv1alpha1.ClusterEndpointType) (schemautil.ValidatedSchemas, error) {
-	valSchemas, errs := endpointvalidation.ValidateClusterEndpointTypeSpecWithSchemas(&cet.Spec, field.NewPath("spec"))
+func validate(cet *openchoreodevv1alpha1.ClusterEndpointType) (*apiextschema.Structural, *apiextschema.Structural, error) {
+	paramSchema, envSchema, errs := endpointvalidation.ValidateClusterEndpointTypeSpecWithSchemas(&cet.Spec, field.NewPath("spec"))
 	if len(errs) > 0 {
-		return schemautil.ValidatedSchemas{}, apierrors.NewInvalid(cet.GroupVersionKind().GroupKind(), cet.GetName(), errs)
+		return nil, nil, apierrors.NewInvalid(cet.GroupVersionKind().GroupKind(), cet.GetName(), errs)
 	}
-	return valSchemas, nil
+	return paramSchema, envSchema, nil
 }

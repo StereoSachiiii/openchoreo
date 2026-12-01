@@ -20,14 +20,6 @@ import (
 // omitValue is used to omit the value from field.Invalid error messages
 var omitValue = field.OmitValueType{}
 
-// ValidatedSchemas holds the structural schemas and any schema validation errors
-// extracted from a template's SchemaSections.
-type ValidatedSchemas struct {
-	Parameters         *apiextschema.Structural
-	EnvironmentConfigs *apiextschema.Structural
-	Errors             field.ErrorList
-}
-
 // ExtractStructuralSchemas extracts and builds structural schemas from SchemaSection inputs.
 // Returns parameters schema, environmentConfigs schema, and any validation errors.
 func ExtractStructuralSchemas(
@@ -78,7 +70,7 @@ func ExtractAndValidateSchemas(
 	parameters *v1alpha1.SchemaSection,
 	environmentConfigs *v1alpha1.SchemaSection,
 	basePath *field.Path,
-) ValidatedSchemas {
+) (*apiextschema.Structural, *apiextschema.Structural, field.ErrorList) {
 	paramStructural, envStructural, allErrs := ExtractStructuralSchemas(
 		parameters, environmentConfigs, basePath,
 	)
@@ -90,11 +82,7 @@ func ExtractAndValidateSchemas(
 		environmentConfigs, basePath.Child("environmentConfigs"),
 	)...)
 
-	return ValidatedSchemas{
-		Parameters:         paramStructural,
-		EnvironmentConfigs: envStructural,
-		Errors:             allErrs,
-	}
+	return paramStructural, envStructural, allErrs
 }
 
 // ValidateOpenAPIV3SchemaFields performs strict field validation on an openAPIV3Schema.

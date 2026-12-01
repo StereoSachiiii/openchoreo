@@ -61,16 +61,16 @@ func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (adm
 	allErrs := field.ErrorList{}
 
 	// Extract and validate schemas, getting structural schemas for CEL validation
-	valSchemas := schemautil.ExtractAndValidateSchemas(
+	paramSchema, envSchema, schemaErrs := schemautil.ExtractAndValidateSchemas(
 		ct.Spec.Parameters, ct.Spec.EnvironmentConfigs, field.NewPath("spec"),
 	)
-	allErrs = append(allErrs, valSchemas.Errors...)
+	allErrs = append(allErrs, schemaErrs...)
 
 	allErrs = append(allErrs, component.ValidateTraitCreateTemplates(
 		ct.Spec.Creates, field.NewPath("spec", "creates"))...)
 
 	allErrs = append(allErrs, component.ValidateClusterTraitCreatesAndPatchesWithSchema(
-		ct, valSchemas.Parameters, valSchemas.EnvironmentConfigs,
+		ct, paramSchema, envSchema,
 	)...)
 
 	if len(allErrs) > 0 {
@@ -79,7 +79,7 @@ func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (adm
 
 	costWarnings, err := v.costChecker.CheckCreate(ctx, "ClusterTrait", ct.GetName(),
 		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
-			return component.EstimateTrait(ct.Spec.ToTraitSpec(), valSchemas.Parameters, valSchemas.EnvironmentConfigs, opts...)
+			return component.EstimateTrait(ct.Spec.ToTraitSpec(), paramSchema, envSchema, opts...)
 		})
 	return costWarnings, err
 }
@@ -99,16 +99,16 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 	allErrs := field.ErrorList{}
 
 	// Extract and validate schemas, getting structural schemas for CEL validation
-	valSchemas := schemautil.ExtractAndValidateSchemas(
+	paramSchema, envSchema, schemaErrs := schemautil.ExtractAndValidateSchemas(
 		newClusterTrait.Spec.Parameters, newClusterTrait.Spec.EnvironmentConfigs, field.NewPath("spec"),
 	)
-	allErrs = append(allErrs, valSchemas.Errors...)
+	allErrs = append(allErrs, schemaErrs...)
 
 	allErrs = append(allErrs, component.ValidateTraitCreateTemplates(
 		newClusterTrait.Spec.Creates, field.NewPath("spec", "creates"))...)
 
 	allErrs = append(allErrs, component.ValidateClusterTraitCreatesAndPatchesWithSchema(
-		newClusterTrait, valSchemas.Parameters, valSchemas.EnvironmentConfigs,
+		newClusterTrait, paramSchema, envSchema,
 	)...)
 
 	if len(allErrs) > 0 {
@@ -130,7 +130,7 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 			return component.EstimateTrait(oldCT.Spec.ToTraitSpec(), oldParamSchema, oldEnvSchema, opts...)
 		},
 		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
-			return component.EstimateTrait(newClusterTrait.Spec.ToTraitSpec(), valSchemas.Parameters, valSchemas.EnvironmentConfigs, opts...)
+			return component.EstimateTrait(newClusterTrait.Spec.ToTraitSpec(), paramSchema, envSchema, opts...)
 		},
 	)
 	return costWarnings, err

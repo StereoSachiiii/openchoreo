@@ -6,6 +6,7 @@ package endpoint
 import (
 	"fmt"
 
+	apiextschema "k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 
@@ -28,15 +29,15 @@ import (
 //     data-plane RenderedRelease, so a template aimed elsewhere could never be
 //     delivered.
 func ValidateEndpointTypeSpec(spec *v1alpha1.EndpointTypeSpec, basePath *field.Path) field.ErrorList {
-	_, errs := ValidateEndpointTypeSpecWithSchemas(spec, basePath)
+	_, _, errs := ValidateEndpointTypeSpecWithSchemas(spec, basePath)
 	return errs
 }
 
-// ValidateEndpointTypeSpecWithSchemas validates spec and returns the extracted ValidatedSchemas
+// ValidateEndpointTypeSpecWithSchemas validates spec and returns the extracted structural schemas
 // so callers (webhooks) do not extract schemas twice.
-func ValidateEndpointTypeSpecWithSchemas(spec *v1alpha1.EndpointTypeSpec, basePath *field.Path) (schemautil.ValidatedSchemas, field.ErrorList) {
+func ValidateEndpointTypeSpecWithSchemas(spec *v1alpha1.EndpointTypeSpec, basePath *field.Path) (*apiextschema.Structural, *apiextschema.Structural, field.ErrorList) {
 	if spec == nil {
-		return schemautil.ValidatedSchemas{}, nil
+		return nil, nil, nil
 	}
 	return validateEndpointTypeSpecCommon(spec.Parameters, spec.EnvironmentConfigs,
 		spec.Validations, spec.Resources, spec.URLs, basePath)
@@ -46,14 +47,14 @@ func ValidateEndpointTypeSpecWithSchemas(spec *v1alpha1.EndpointTypeSpec, basePa
 // is currently identical to EndpointTypeSpec; this delegates through the shared
 // inner function so future divergence has a single place to extend.
 func ValidateClusterEndpointTypeSpec(spec *v1alpha1.ClusterEndpointTypeSpec, basePath *field.Path) field.ErrorList {
-	_, errs := ValidateClusterEndpointTypeSpecWithSchemas(spec, basePath)
+	_, _, errs := ValidateClusterEndpointTypeSpecWithSchemas(spec, basePath)
 	return errs
 }
 
-// ValidateClusterEndpointTypeSpecWithSchemas validates spec and returns the extracted ValidatedSchemas.
-func ValidateClusterEndpointTypeSpecWithSchemas(spec *v1alpha1.ClusterEndpointTypeSpec, basePath *field.Path) (schemautil.ValidatedSchemas, field.ErrorList) {
+// ValidateClusterEndpointTypeSpecWithSchemas validates spec and returns the extracted structural schemas.
+func ValidateClusterEndpointTypeSpecWithSchemas(spec *v1alpha1.ClusterEndpointTypeSpec, basePath *field.Path) (*apiextschema.Structural, *apiextschema.Structural, field.ErrorList) {
 	if spec == nil {
-		return schemautil.ValidatedSchemas{}, nil
+		return nil, nil, nil
 	}
 	return validateEndpointTypeSpecCommon(spec.Parameters, spec.EnvironmentConfigs,
 		spec.Validations, spec.Resources, spec.URLs, basePath)
@@ -66,11 +67,10 @@ func validateEndpointTypeSpecCommon(
 	resources []v1alpha1.ResourceTemplate,
 	urls *v1alpha1.EndpointTypeURLs,
 	basePath *field.Path,
-) (schemautil.ValidatedSchemas, field.ErrorList) {
-	valRes := schemautil.ExtractAndValidateSchemas(
+) (*apiextschema.Structural, *apiextschema.Structural, field.ErrorList) {
+	parametersSchema, envConfigsSchema, allErrs := schemautil.ExtractAndValidateSchemas(
 		parameters, environmentConfigs, basePath,
 	)
-	parametersSchema, envConfigsSchema, allErrs := valRes.Parameters, valRes.EnvironmentConfigs, valRes.Errors
 
 	for i := range resources {
 		if tp := resources[i].TargetPlane; tp != "" && tp != v1alpha1.TargetPlaneDataPlane {
@@ -83,7 +83,7 @@ func validateEndpointTypeSpecCommon(
 	allErrs = append(allErrs, componentvalidation.ValidateEndpointTypeResourcesWithSchema(
 		resources, validations, urls, parametersSchema, envConfigsSchema, basePath,
 	)...)
-	return valRes, allErrs
+	return parametersSchema, envConfigsSchema, allErrs
 }
 
 // ValidateValuesField reports ValidateValues as a field error at path, for

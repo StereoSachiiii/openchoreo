@@ -60,7 +60,7 @@ func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (adm
 	}
 	resourcetypelog.Info("Validation for ResourceType upon creation", "name", rt.GetName())
 
-	valSchemas, errs := resourcevalidation.ValidateResourceTypeSpecWithSchemas(&rt.Spec, field.NewPath("spec"))
+	paramSchema, envSchema, errs := resourcevalidation.ValidateResourceTypeSpecWithSchemas(&rt.Spec, field.NewPath("spec"))
 	errs = append(errs, resourcevalidation.ValidateLocalDevAddressesAnnotation(
 		rt.Annotations, rt.Spec.Outputs, field.NewPath("metadata", "annotations"))...)
 	if len(errs) > 0 {
@@ -69,7 +69,7 @@ func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (adm
 
 	costWarnings, err := v.costChecker.CheckCreate(ctx, "ResourceType", rt.GetName(),
 		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
-			return resourcevalidation.Estimate(rt.Spec, valSchemas.Parameters, valSchemas.EnvironmentConfigs, opts...)
+			return resourcevalidation.Estimate(rt.Spec, paramSchema, envSchema, opts...)
 		})
 	return costWarnings, err
 }
@@ -88,7 +88,7 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 	}
 	resourcetypelog.Info("Validation for ResourceType upon update", "name", rt.GetName())
 
-	valSchemas, errs := resourcevalidation.ValidateResourceTypeSpecWithSchemas(&rt.Spec, field.NewPath("spec"))
+	paramSchema, envSchema, errs := resourcevalidation.ValidateResourceTypeSpecWithSchemas(&rt.Spec, field.NewPath("spec"))
 	errs = append(errs, resourcevalidation.ValidateLocalDevAddressesAnnotation(
 		rt.Annotations, rt.Spec.Outputs, field.NewPath("metadata", "annotations"))...)
 	if len(errs) > 0 {
@@ -110,7 +110,7 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 			return resourcevalidation.Estimate(oldRT.Spec, oldParamSchema, oldEnvSchema, opts...)
 		},
 		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
-			return resourcevalidation.Estimate(rt.Spec, valSchemas.Parameters, valSchemas.EnvironmentConfigs, opts...)
+			return resourcevalidation.Estimate(rt.Spec, paramSchema, envSchema, opts...)
 		},
 	)
 	return costWarnings, err
