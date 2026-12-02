@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/openchoreo/openchoreo/internal/limits"
 )
 
 // observedCost renders one expression with an effectively unlimited cost limit and reports
@@ -17,7 +19,7 @@ func observedCost(t *testing.T, expr string, inputs map[string]any) uint64 {
 	t.Helper()
 	budget := NewCostBudget(0)
 	ctx := WithCostBudget(t.Context(), budget)
-	e := NewEngineWithOptions(WithCostLimit(1 << 40))
+	e := NewEngineWithOptions(WithLimits(limits.CELExecutionLimits{ExpressionLimit: 1 << 40}))
 	if _, err := e.Render(ctx, expr, inputs); err != nil {
 		t.Fatalf("render of %q failed: %v", expr, err)
 	}

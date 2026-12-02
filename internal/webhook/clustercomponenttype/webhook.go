@@ -7,8 +7,8 @@ import (
 	"context"
 	"fmt"
 
-	"k8s.io/apimachinery/pkg/api/equality"
 	apiextschema "k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -30,7 +30,7 @@ var clustercomponenttypelog = logf.Log.WithName("clustercomponenttype-resource")
 // SetupClusterComponentTypeWebhookWithManager registers the webhook for ClusterComponentType in the manager.
 func SetupClusterComponentTypeWebhookWithManager(mgr ctrl.Manager, opts ...cost.Option) error {
 	return ctrl.NewWebhookManagedBy(mgr, &openchoreodevv1alpha1.ClusterComponentType{}).
-		WithCustomValidator(NewValidator("", opts...)).
+		WithCustomValidator(NewValidator(opts...)).
 		Complete()
 }
 
@@ -42,10 +42,10 @@ type Validator struct {
 	costChecker *cost.WebhookCostChecker
 }
 
-// NewValidator constructs a Validator configured with the given cost enforcement mode and options.
-func NewValidator(mode cost.Mode, opts ...cost.Option) *Validator {
+// NewValidator constructs a Validator configured with the given cost options.
+func NewValidator(opts ...cost.Option) *Validator {
 	return &Validator{
-		costChecker: cost.NewWebhookCostChecker(append([]cost.Option{cost.WithMode(mode)}, opts...)...),
+		costChecker: cost.NewWebhookCostChecker(opts...),
 	}
 }
 

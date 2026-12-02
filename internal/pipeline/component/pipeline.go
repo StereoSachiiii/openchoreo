@@ -55,15 +55,6 @@ const externalSecretsGroup = "external-secrets.io"
 // Option is a function that configures a Pipeline.
 type Option func(*Pipeline)
 
-// WithCostLimit sets the maximum accumulated cost for a single CEL expression
-// evaluated by this pipeline's template engine. Zero selects the engine's
-// built-in safe default; it never means unlimited.
-func WithCostLimit(limit uint64) Option {
-	return func(p *Pipeline) {
-		p.celLimits.ExpressionLimit = limit
-	}
-}
-
 // WithLimits sets all configurable CEL execution limits for this pipeline.
 func WithLimits(cfg limits.CELExecutionLimits) Option {
 	return func(p *Pipeline) {

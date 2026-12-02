@@ -254,14 +254,13 @@ Settings are cluster-wide, applied to the admission webhooks and rendering recon
 
 | Flag | Environment variable | Helm value | Flag default | Chart default |
 |---|---|---|---|---|
-| `--cel-cost-limit` | `CEL_COST_LIMIT` | `controllerManager.manager.celCostLimit` | `0` (built-in `1000000`) | `1000000` |
+| `--cel-cost-limit` | `CEL_COST_LIMIT` | `controllerManager.manager.celCostLimit` | `0` (built-in `1000000`) | `null` |
 | `--render-timeout` | `RENDER_TIMEOUT` | `controllerManager.manager.renderTimeout` | `0` (disabled) | `"0"` |
-| `--cel-cost-mode` | `CEL_COST_MODE` | `controllerManager.manager.celCostMode` | `warn` (`warn`, `enforce`, `off`) | `warn` |
+| `--cel-cost-mode` | `CEL_COST_MODE` | `controllerManager.manager.celCostMode` | `warn` (`warn`, `enforce`, `off`) | `null` |
 
-The two cost-limit defaults describe the same bound. `0` means "use the built-in limit",
-and the chart states that limit — `limits.DefaultCELCostLimit` in `internal/limits/limits.go`
-— outright, so an operator reading `values.yaml` sees the number rather than an indirection.
-The two therefore have to be changed together. Setting `celCostLimit: 0` in the chart
+`0` means "use the built-in limit" (`limits.DefaultCELExpressionLimit` in `internal/limits/limits.go`).
+When the chart value is `null` (the default), the flag is omitted so the controller uses its
+built-in default or the corresponding environment variable. Setting `celCostLimit: 0` in the chart
 passes `--cel-cost-limit=0` explicitly so the controller uses its built-in default even
 when `CEL_COST_LIMIT` is present in the pod environment.
 

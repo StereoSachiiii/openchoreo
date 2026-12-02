@@ -29,7 +29,7 @@ var clustertraitlog = logf.Log.WithName("clustertrait-resource")
 // SetupClusterTraitWebhookWithManager registers the webhook for ClusterTrait in the manager.
 func SetupClusterTraitWebhookWithManager(mgr ctrl.Manager, opts ...cost.Option) error {
 	return ctrl.NewWebhookManagedBy(mgr, &openchoreodevv1alpha1.ClusterTrait{}).
-		WithCustomValidator(NewValidator("", opts...)).
+		WithCustomValidator(NewValidator(opts...)).
 		Complete()
 }
 
@@ -41,10 +41,10 @@ type Validator struct {
 	costChecker *cost.WebhookCostChecker
 }
 
-// NewValidator constructs a Validator configured with the given cost enforcement mode and options.
-func NewValidator(mode cost.Mode, opts ...cost.Option) *Validator {
+// NewValidator constructs a Validator configured with the given cost options.
+func NewValidator(opts ...cost.Option) *Validator {
 	return &Validator{
-		costChecker: cost.NewWebhookCostChecker(append([]cost.Option{cost.WithMode(mode)}, opts...)...),
+		costChecker: cost.NewWebhookCostChecker(opts...),
 	}
 }
 

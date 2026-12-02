@@ -385,7 +385,7 @@ var _ = Describe("Workflow Webhook", func() {
 		}
 
 		It("enforce mode rejects an over-budget Workflow on create", func() {
-			enforceVal := NewValidator(cost.ModeEnforce)
+			enforceVal := NewValidator(cost.WithMode(cost.ModeEnforce))
 			warnings, err := enforceVal.ValidateCreate(ctx, overbudgetWF())
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("CEL cost verdict: OVER BUDGET"))
@@ -393,7 +393,7 @@ var _ = Describe("Workflow Webhook", func() {
 		})
 
 		It("warn mode admits an over-budget Workflow with admission warnings", func() {
-			warnVal := NewValidator(cost.ModeWarn)
+			warnVal := NewValidator(cost.WithMode(cost.ModeWarn))
 			warnings, err := warnVal.ValidateCreate(ctx, overbudgetWF())
 			Expect(err).NotTo(HaveOccurred())
 			Expect(warnings).To(HaveLen(1))

@@ -71,14 +71,6 @@ func (e *Engine) renderBudgetDefault() uint64 {
 	return limits.ReconcileBudget(e.costLimit, e.budgetFactor)
 }
 
-// WithCostLimit sets the maximum accumulated cost for a single CEL expression evaluation.
-// 0 selects the built-in safe default; it never means "unlimited".
-func WithCostLimit(limit uint64) EngineOption {
-	return func(e *Engine) {
-		e.costLimit = limit
-	}
-}
-
 // WithBudgetFactor sets the multiplier scaling the expression limit into the render budget.
 // 0 selects limits.DefaultCELBudgetFactor.
 func WithBudgetFactor(factor uint64) EngineOption {

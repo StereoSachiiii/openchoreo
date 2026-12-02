@@ -36,7 +36,7 @@ func WithForEachLimit(limit uint64) Option {
 	return func(c *budgetConfig) { c.forEachLimit = limit }
 }
 
-// WithLimits applies all configurable CEL execution limits from cfg.
+// WithLimits applies the static CEL execution limits (expression limit, budget factor, forEach limit) from cfg.
 func WithLimits(cfg limits.CELExecutionLimits) Option {
 	return func(c *budgetConfig) {
 		c.expressionLimit = cfg.ExpressionLimit
@@ -77,17 +77,16 @@ func resolveBudgetConfig(opts []Option) budgetConfig {
 	for _, opt := range opts {
 		opt(&c)
 	}
-	if c.expressionLimit == 0 {
-		c.expressionLimit = DefaultCELExpressionLimit
-	}
-	if c.budgetFactor == 0 {
-		c.budgetFactor = DefaultCELBudgetFactor
-	}
+	resolved := (limits.CELExecutionLimits{
+		ExpressionLimit: c.expressionLimit,
+		BudgetFactor:    c.budgetFactor,
+		ForEachLimit:    c.forEachLimit,
+	}).Resolve()
+	c.expressionLimit = resolved.ExpressionLimit
+	c.budgetFactor = resolved.BudgetFactor
+	c.forEachLimit = resolved.ForEachLimit
 	if c.budget == 0 {
-		c.budget = limits.ReconcileBudget(c.expressionLimit, c.budgetFactor)
-	}
-	if c.forEachLimit == 0 {
-		c.forEachLimit = DefaultCELForEachLimit
+		c.budget = resolved.RenderBudget()
 	}
 	return c
 }

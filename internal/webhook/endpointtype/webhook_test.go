@@ -96,7 +96,7 @@ var _ = Describe("EndpointType Webhook", func() {
 		}
 
 		It("enforce mode rejects an over-budget EndpointType on create", func() {
-			enforceVal := NewValidator(cost.ModeEnforce)
+			enforceVal := NewValidator(cost.WithMode(cost.ModeEnforce))
 			warnings, err := enforceVal.ValidateCreate(ctx, overbudgetType())
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("CEL cost verdict: OVER BUDGET"))
@@ -104,7 +104,7 @@ var _ = Describe("EndpointType Webhook", func() {
 		})
 
 		It("warn mode admits an over-budget EndpointType with admission warnings", func() {
-			warnVal := NewValidator(cost.ModeWarn)
+			warnVal := NewValidator(cost.WithMode(cost.ModeWarn))
 			warnings, err := warnVal.ValidateCreate(ctx, overbudgetType())
 			Expect(err).NotTo(HaveOccurred())
 			Expect(warnings).To(HaveLen(1))

@@ -200,7 +200,7 @@ func TestUnpathedCollectionSizeEstimation(t *testing.T) {
 	epListNode := newTypedAstNode(types.NewListType(epResType))
 	epEst := coster.EstimateSize(epListNode)
 	require.NotNil(t, epEst)
-	assert.Equal(t, uint64(intermediateListFallbackMaxItems), epEst.Max)
+	assert.Equal(t, intermediateListFallbackMaxItems, epEst.Max)
 }
 
 func TestSplitCostEstimation(t *testing.T) {

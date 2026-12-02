@@ -144,7 +144,7 @@ func (e *declTypeCostEstimator) EstimateSize(element checker.AstNode) *checker.S
 	return size
 }
 
-const intermediateListFallbackMaxItems = 2_500
+const intermediateListFallbackMaxItems = uint64(limits.DefaultSchemaMaxItems)
 
 // estimateUnpathedNodeSize bounds intermediate AST expressions that have no variable path
 // (for example, the output of a .filter() comprehension before .map() or .distinct()).

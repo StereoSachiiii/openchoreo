@@ -108,7 +108,7 @@ func TestCostBudgetIsScopedToItsContext(t *testing.T) {
 // cannot add up to unbounded work.
 func TestRenderFallbackBudgetBoundsASingleRender(t *testing.T) {
 	const limit uint64 = 50_000
-	e := NewEngineWithOptions(WithCostLimit(limit))
+	e := NewEngineWithOptions(WithLimits(limits.CELExecutionLimits{ExpressionLimit: limit}))
 	wantBudget := limits.ReconcileBudget(limit, 0)
 	if got := e.renderBudgetDefault(); got != wantBudget {
 		t.Fatalf("expected fallback budget %d, got %d", wantBudget, got)
@@ -190,7 +190,7 @@ func TestCostLimitBreachTakesPrecedenceOverBudget(t *testing.T) {
 	// renderBudgetFactor at 1 every per-expression breach is also a budget breach, so the
 	// two errors compete on exactly the expression an operator most needs named.
 	const limit uint64 = 50_000
-	e := NewEngineWithOptions(WithCostLimit(limit))
+	e := NewEngineWithOptions(WithLimits(limits.CELExecutionLimits{ExpressionLimit: limit}))
 	budget := NewCostBudget(limit)
 	ctx := WithCostBudget(t.Context(), budget)
 
@@ -278,7 +278,7 @@ func TestRenderAcceptsNilContext(t *testing.T) {
 func TestHeavyExprCostIsStable(t *testing.T) {
 	budget := NewCostBudget(0)
 	ctx := WithCostBudget(t.Context(), budget)
-	e := NewEngineWithOptions(WithCostLimit(1 << 40))
+	e := NewEngineWithOptions(WithLimits(limits.CELExecutionLimits{ExpressionLimit: 1 << 40}))
 	if _, err := e.Render(ctx, heavyExpr, emptyInputs()); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/openchoreo/openchoreo/internal/limits"
 )
 
 // hostileExpr is the denial-of-service proof of concept: 2,000 outer iterations each
@@ -56,8 +58,8 @@ func TestCostLimitDefaultsOnEveryConstructor(t *testing.T) {
 		engine *Engine
 	}{
 		{name: "NewEngine", engine: NewEngine()},
-		{name: "NewEngineWithOptions without WithCostLimit", engine: NewEngineWithOptions(DisableCache())},
-		{name: "WithCostLimit(0) selects the default", engine: NewEngineWithOptions(WithCostLimit(0))},
+		{name: "NewEngineWithOptions without WithLimits", engine: NewEngineWithOptions(DisableCache())},
+		{name: "WithLimits(0) selects the default", engine: NewEngineWithOptions(WithLimits(limits.CELExecutionLimits{}))},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -82,8 +84,8 @@ func TestNewEngineWithOptionsDefaultsCostLimit(t *testing.T) {
 	}
 }
 
-func TestWithCostLimitOverridesDefault(t *testing.T) {
-	e := NewEngineWithOptions(WithCostLimit(50))
+func TestWithLimitsOverridesDefault(t *testing.T) {
+	e := NewEngineWithOptions(WithLimits(limits.CELExecutionLimits{ExpressionLimit: 50}))
 	if e.costLimit != 50 {
 		t.Fatalf("expected cost limit 50, got %d", e.costLimit)
 	}

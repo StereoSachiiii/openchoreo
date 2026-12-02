@@ -110,7 +110,6 @@ type WebhookCostChecker struct {
 	mode         Mode
 	timeout      time.Duration
 	exprLimit    uint64
-	budgetFactor uint64
 	budget       uint64
 	forEachLimit uint64
 }
@@ -132,7 +131,6 @@ func NewWebhookCostChecker(opts ...Option) *WebhookCostChecker {
 		mode:         mode,
 		timeout:      timeout,
 		exprLimit:    cfg.expressionLimit,
-		budgetFactor: cfg.budgetFactor,
 		budget:       cfg.budget,
 		forEachLimit: cfg.forEachLimit,
 	}
@@ -141,7 +139,6 @@ func NewWebhookCostChecker(opts ...Option) *WebhookCostChecker {
 func (c *WebhookCostChecker) estOptions() []Option {
 	return []Option{
 		WithExpressionLimit(c.exprLimit),
-		WithBudgetFactor(c.budgetFactor),
 		WithBudget(c.budget),
 		WithForEachLimit(c.forEachLimit),
 	}
