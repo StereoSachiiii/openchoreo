@@ -145,17 +145,19 @@ func aggregateBoundWarnings(msgs []string) admission.Warnings {
 		return nil
 	}
 	if len(msgs) == 1 {
-		return admission.Warnings{msgs[0]}
+		return admission.Warnings{
+			fmt.Sprintf("schema field using platform default: %s", msgs[0]),
+		}
 	}
 	const maxSamples = 3
 	if len(msgs) <= maxSamples {
 		return admission.Warnings{
-			fmt.Sprintf("%d schema fields missing bounds, using platform defaults: %s", len(msgs), strings.Join(msgs, "; ")),
+			fmt.Sprintf("%d schema fields using platform defaults: %s", len(msgs), strings.Join(msgs, ", ")),
 		}
 	}
 	return admission.Warnings{
-		fmt.Sprintf("%d schema fields missing bounds, using platform defaults: %s (+%d more)",
-			len(msgs), strings.Join(msgs[:maxSamples], "; "), len(msgs)-maxSamples),
+		fmt.Sprintf("%d schema fields using platform defaults: %s (+%d more)",
+			len(msgs), strings.Join(msgs[:maxSamples], ", "), len(msgs)-maxSamples),
 	}
 }
 
