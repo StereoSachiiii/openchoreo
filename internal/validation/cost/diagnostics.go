@@ -6,8 +6,29 @@ package cost
 import (
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 )
+
+// formatUint formats a uint64 with comma thousands separators (e.g. 5000000 -> "5,000,000").
+func formatUint(n uint64) string {
+	s := strconv.FormatUint(n, 10)
+	if len(s) <= 3 {
+		return s
+	}
+	var b strings.Builder
+	rem := len(s) % 3
+	if rem > 0 {
+		b.WriteString(s[:rem])
+	}
+	for i := rem; i < len(s); i += 3 {
+		if b.Len() > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(s[i : i+3])
+	}
+	return b.String()
+}
 
 // formatCostDiagnostics formats diagnostic messages for over-budget or unknown cost estimates.
 func formatCostDiagnostics(estimate TemplateEstimate) string {
@@ -50,13 +71,13 @@ func collectExpressionViolations(
 		switch v.Kind {
 		case ViolationKindRenderCap:
 			details = append(details, fmt.Sprintf(
-				"  * Template worst-case forEach expansions (%d) exceeded render cap (%d); reduce maxItems/maxProperties in openAPIV3Schema across template resources",
-				v.Actual, v.Limit,
+				"  * Template worst-case forEach expansions (%s) exceeded render cap (%s); reduce maxItems/maxProperties in openAPIV3Schema across template resources",
+				formatUint(v.Actual), formatUint(v.Limit),
 			))
 		case ViolationKindPatchCap:
 			details = append(details, fmt.Sprintf(
-				"  * Template worst-case patch operations (%d) exceeded patch limit (%d); reduce patch operations or forEach bounds across spec.patches",
-				v.Actual, v.Limit,
+				"  * Template worst-case patch operations (%s) exceeded patch limit (%s); reduce patch operations or forEach bounds across spec.patches",
+				formatUint(v.Actual), formatUint(v.Limit),
 			))
 		case ViolationKindExprUnknown:
 			hint := formatUnknownHint(v.Expression)
@@ -64,8 +85,8 @@ func collectExpressionViolations(
 				v.ResourceID, v.Expression, v.FieldPath, hint))
 		case ViolationKindExprOverBudget:
 			reason, fix := formatExprOverBudgetDetails()
-			details = append(details, fmt.Sprintf("  * Resource %q (%s): expression %q cost %d / limit %d: %s. Fix: %s",
-				v.ResourceID, v.FieldPath, v.Expression, v.Actual, v.Limit, reason, fix))
+			details = append(details, fmt.Sprintf("  * Resource %q (%s): expression %q cost %s / limit %s: %s. Fix: %s",
+				v.ResourceID, v.FieldPath, v.Expression, formatUint(v.Actual), formatUint(v.Limit), reason, fix))
 		}
 		for _, mb := range v.MissingBounds {
 			key := mb.FieldPath + ":" + mb.MissingLimit
@@ -166,11 +187,11 @@ func formatCumulativeContributors(estimate TemplateEstimate, topN int) []string 
 	for i := 0; i < limit; i++ {
 		c := contribs[i]
 		if c.loopBound > 1 {
-			lines = append(lines, fmt.Sprintf("  * Resource %q: expression %q at %s (cost: %d × %d iterations = %d)",
-				c.resID, c.expr, c.fieldPath, c.rawCost, c.loopBound, c.totalCost))
+			lines = append(lines, fmt.Sprintf("  * Resource %q: expression %q at %s (cost: %s × %s iterations = %s)",
+				c.resID, c.expr, c.fieldPath, formatUint(c.rawCost), formatUint(c.loopBound), formatUint(c.totalCost)))
 		} else {
-			lines = append(lines, fmt.Sprintf("  * Resource %q: expression %q at %s (cost: %d)",
-				c.resID, c.expr, c.fieldPath, c.rawCost))
+			lines = append(lines, fmt.Sprintf("  * Resource %q: expression %q at %s (cost: %s)",
+				c.resID, c.expr, c.fieldPath, formatUint(c.rawCost)))
 		}
 	}
 	lines = append(lines, "  Remediation: reduce declared maxItems on collections or simplify comprehensions across these resources.")
@@ -185,11 +206,11 @@ func formatMissingBounds(missingBounds []MissingBound) string {
 		var assumedDesc string
 		switch mb.MissingLimit {
 		case "maxItems":
-			assumedDesc = fmt.Sprintf("%d items", mb.AssumedValue)
+			assumedDesc = fmt.Sprintf("%s items", formatUint(mb.AssumedValue))
 		case "maxLength":
-			assumedDesc = fmt.Sprintf("%d characters", mb.AssumedValue)
+			assumedDesc = fmt.Sprintf("%s characters", formatUint(mb.AssumedValue))
 		case "maxProperties":
-			assumedDesc = fmt.Sprintf("%d properties", mb.AssumedValue)
+			assumedDesc = fmt.Sprintf("%s properties", formatUint(mb.AssumedValue))
 		}
 		lines = append(lines, fmt.Sprintf("• Field %q: missing %s (assumed %s)\n  %s",
 			mb.FieldPath, mb.MissingLimit, assumedDesc, mb.Remediation))

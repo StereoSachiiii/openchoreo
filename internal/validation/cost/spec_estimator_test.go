@@ -122,7 +122,7 @@ func TestSpecEstimator_ForEachRenderCapBreachIsOverBudgetWithDiagnostic(t *testi
 	assert.Equal(t, VerdictOverBudget, res.Verdict, "forEach render cap breach must classify as OVER BUDGET, not UNKNOWN")
 
 	diag := formatCostDiagnostics(res)
-	assert.Contains(t, diag, "worst-case forEach expansions (4500) exceeded render cap (2500)")
+	assert.Contains(t, diag, "worst-case forEach expansions (4,500) exceeded render cap (2,500)")
 }
 
 func TestSpecEstimator_UnknownForEachMarksLoopExprUnknownForRatchet(t *testing.T) {

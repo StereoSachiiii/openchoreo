@@ -141,7 +141,7 @@ func TestWebhookCostChecker(t *testing.T) {
 		// In ModeEnforce, exceeding render cap is rejected at admission
 		_, err := checkerEnforce.CheckCreate(ctx, "ComponentType", ct.Name, estCT(ct, paramSchema))
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), `worst-case forEach expansions (3000) exceeded render cap (2500)`)
+		assert.Contains(t, err.Error(), `worst-case forEach expansions (3,000) exceeded render cap (2,500)`)
 		assert.Contains(t, err.Error(), `reduce maxItems/maxProperties in openAPIV3Schema across template resources`)
 
 		// In ModeWarn, exceeding render cap is admitted with warning
@@ -149,7 +149,7 @@ func TestWebhookCostChecker(t *testing.T) {
 		warnings, err := checkerWarn.CheckCreate(ctx, "ComponentType", ct.Name, estCT(ct, paramSchema))
 		require.NoError(t, err)
 		require.NotEmpty(t, warnings)
-		assert.Contains(t, warnings[0], `worst-case forEach expansions (3000) exceeded render cap (2500)`)
+		assert.Contains(t, warnings[0], `worst-case forEach expansions (3,000) exceeded render cap (2,500)`)
 
 		// Unbounded forEach arrays exceed the 2500 render cap via physical object-size fallback and surface missing maxItems.
 		unboundedSchema := &apiextschema.Structural{
@@ -179,7 +179,7 @@ func TestWebhookCostChecker(t *testing.T) {
 		}
 		_, err = checkerEnforce.CheckCreate(ctx, "ComponentType", ctUnbounded.Name, estCT(ctUnbounded, unboundedSchema))
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "exceeded render cap (2500)")
+		assert.Contains(t, err.Error(), "exceeded render cap (2,500)")
 		assert.Contains(t, err.Error(), "Missing OpenAPI Schema Constraints Detected:")
 		assert.Contains(t, err.Error(), `Field "parameters.tags": missing maxItems`)
 	})
@@ -253,13 +253,13 @@ func TestWebhookCostChecker(t *testing.T) {
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), `Trait "patch-cap-trait" CEL limit exceeded`)
 		assert.NotContains(t, err.Error(), "OVER BUDGET")
-		assert.Contains(t, err.Error(), "exceeded patch limit (2500)")
-		assert.Contains(t, err.Error(), "Total render budget: 8002 / 5000000 (succeeded)")
+		assert.Contains(t, err.Error(), "exceeded patch limit (2,500)")
+		assert.Contains(t, err.Error(), "Total render budget: 8,002 / 5,000,000 (succeeded)")
 
 		_, err = checker.CheckUpdate(ctx, "Trait", "patch-cap-trait", patchEst(3000), patchEst(4000))
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "worst-case patch operations 4000 exceeded patch limit 2500 (old baseline: 3000)")
-		assert.Contains(t, err.Error(), "Total render budget: 8002 / 5000000 (succeeded)")
+		assert.Contains(t, err.Error(), "worst-case patch operations 4,000 exceeded patch limit 2,500 (old baseline: 3,000)")
+		assert.Contains(t, err.Error(), "Total render budget: 8,002 / 5,000,000 (succeeded)")
 
 		unknownEst := func(...cost.Option) (cost.TemplateEstimate, error) {
 			return cost.TemplateEstimate{

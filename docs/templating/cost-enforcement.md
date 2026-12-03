@@ -106,9 +106,9 @@ the old baseline lazily and admits the update if and only if none of four invari
 
 #### 1. Missing `maxItems` on an iterated parameter
 ```text
-ComponentType "router" CEL cost verdict: OVER BUDGET (estimated cost 14680065 / budget 5000000)
+ComponentType "router" CEL cost verdict: OVER BUDGET (estimated cost 14,680,065 / budget 5,000,000)
 Missing OpenAPI Schema Constraints Detected:
-• Field "parameters.routes": missing maxItems (assumed 524287 items)...
+• Field "parameters.routes": missing maxItems (assumed 524,287 items)...
 ```
 **Fix:** Declare an explicit `maxItems` bound in `openAPIV3Schema`:
 ```yaml
@@ -128,8 +128,8 @@ spec:
 ```text
 ComponentType "heavy-app" CEL limit exceeded
 Violations & Remediation Guidance:
-  * Resource "deployment" (resources[deployment].template...): expression "..." cost 2001001 / limit 1000000: cost exceeded single expression limit; simplify nested comprehensions or reduce collection bounds. Fix: reduce maxItems in openAPIV3Schema or split logic across separate resources
-Total render budget: 2001001 / 5000000 (succeeded)
+  * Resource "deployment" (resources[deployment].template...): expression "..." cost 2,001,001 / limit 1,000,000: cost exceeded single expression limit; simplify nested comprehensions or reduce collection bounds. Fix: reduce maxItems in openAPIV3Schema or split logic across separate resources
+Total render budget: 2,001,001 / 5,000,000 (succeeded)
 ```
 **Fix:** Avoid nesting `.map()` / `.filter()` over the same collection, or tighten `maxItems`
 on the outer and inner arrays so the product stays well below `1,000,000` units.

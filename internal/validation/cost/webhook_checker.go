@@ -261,8 +261,8 @@ func (c *WebhookCostChecker) formatCreateMessage(kind, name string, est Template
 	case est.Verdict == VerdictUnknown:
 		header = fmt.Sprintf("%s %q CEL cost verdict: %s", kind, name, est.Verdict)
 	case est.TotalCost > c.budget:
-		header = fmt.Sprintf("%s %q CEL cost verdict: %s (estimated cost %d / budget %d)",
-			kind, name, est.Verdict, est.TotalCost, c.budget)
+		header = fmt.Sprintf("%s %q CEL cost verdict: %s (estimated cost %s / budget %s)",
+			kind, name, est.Verdict, formatUint(est.TotalCost), formatUint(c.budget))
 	default:
 		header = fmt.Sprintf("%s %q CEL limit exceeded", kind, name)
 		showSucceededBudget = true
@@ -273,7 +273,7 @@ func (c *WebhookCostChecker) formatCreateMessage(kind, name string, est Template
 		msg = fmt.Sprintf("%s\n%s", msg, diag)
 	}
 	if showSucceededBudget {
-		msg = fmt.Sprintf("%s\nTotal render budget: %d / %d (succeeded)", msg, est.TotalCost, c.budget)
+		msg = fmt.Sprintf("%s\nTotal render budget: %s / %s (succeeded)", msg, formatUint(est.TotalCost), formatUint(c.budget))
 	}
 	return msg
 }
@@ -328,7 +328,7 @@ func (c *WebhookCostChecker) CheckUpdate(
 		violMsg = fmt.Sprintf("%s\n%s", violMsg, diag)
 	}
 	if newEst.Verdict == VerdictOverBudget && newEst.TotalCost <= c.budget {
-		violMsg = fmt.Sprintf("%s\nTotal render budget: %d / %d (succeeded)", violMsg, newEst.TotalCost, c.budget)
+		violMsg = fmt.Sprintf("%s\nTotal render budget: %s / %s (succeeded)", violMsg, formatUint(newEst.TotalCost), formatUint(c.budget))
 	}
 
 	if c.mode == ModeEnforce {
@@ -357,17 +357,18 @@ func formatRegressionReason(reg Regression) string {
 		return fmt.Sprintf("expression at %s introduced UNKNOWN cost bounds", v.FieldPath)
 	case ViolationKindExprOverBudget:
 		if prev == nil {
-			return fmt.Sprintf("expression at %s newly exceeded per-expression cost limit (cost %d)", v.FieldPath, v.Actual)
+			return fmt.Sprintf("expression at %s newly exceeded per-expression cost limit (cost %s)", v.FieldPath, formatUint(v.Actual))
 		}
-		return fmt.Sprintf("expression at %s regressed from %d to %d", v.FieldPath, prev.Actual, v.Actual)
+		return fmt.Sprintf("expression at %s regressed from %s to %s", v.FieldPath, formatUint(prev.Actual), formatUint(v.Actual))
 	case ViolationKindRenderCap:
-		return fmt.Sprintf("worst-case forEach expansions %d exceeded render cap %d (old baseline: %d)",
-			v.Actual, v.Limit, previousActual(prev))
+		return fmt.Sprintf("worst-case forEach expansions %s exceeded render cap %s (old baseline: %s)",
+			formatUint(v.Actual), formatUint(v.Limit), formatUint(previousActual(prev)))
 	case ViolationKindPatchCap:
-		return fmt.Sprintf("worst-case patch operations %d exceeded patch limit %d (old baseline: %d)",
-			v.Actual, v.Limit, previousActual(prev))
+		return fmt.Sprintf("worst-case patch operations %s exceeded patch limit %s (old baseline: %s)",
+			formatUint(v.Actual), formatUint(v.Limit), formatUint(previousActual(prev)))
 	case ViolationKindTotalBudget:
-		return fmt.Sprintf("estimated cost %d exceeded budget %d (old baseline: %d)", v.Actual, v.Limit, previousActual(prev))
+		return fmt.Sprintf("estimated cost %s exceeded budget %s (old baseline: %s)",
+			formatUint(v.Actual), formatUint(v.Limit), formatUint(previousActual(prev)))
 	default:
 		return fmt.Sprintf("violation on %s", v.Key)
 	}
@@ -379,8 +380,8 @@ func formatRatchetWarning(kind, name string, oldEst, newEst TemplateEstimate) st
 			kind, name, oldEst.Verdict, newEst.Verdict)
 	}
 	if newEst.Verdict == VerdictOverBudget {
-		return fmt.Sprintf("%s %q retained cost verdict %s (cost %d <= old %d; allowed by ratchet)",
-			kind, name, newEst.Verdict, newEst.TotalCost, oldEst.TotalCost)
+		return fmt.Sprintf("%s %q retained cost verdict %s (cost %s <= old %s; allowed by ratchet)",
+			kind, name, newEst.Verdict, formatUint(newEst.TotalCost), formatUint(oldEst.TotalCost))
 	}
 	return fmt.Sprintf("%s %q retained cost verdict %s (allowed by ratchet)",
 		kind, name, newEst.Verdict)
