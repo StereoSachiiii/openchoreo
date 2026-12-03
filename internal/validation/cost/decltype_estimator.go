@@ -139,6 +139,8 @@ func (e *declTypeCostEstimator) EstimateSize(element checker.AstNode) *checker.S
 		return estimateDynamicPlatformNodeSize(element.Type())
 	}
 
+	// Common path: resolve explicit maxItems/maxProperties/maxLength (or physical/platform fallback)
+	// for normal parameters.*, environmentConfigs.*, workload.*, metadata.*, and dataplane.* fields.
 	schemaRoot := e.isSchemaRoot(root)
 	size := estimateDeclTypeNodeSize(schemaRoot, targetNode, element.Type())
 	if e.recorder != nil && size != nil && (root == rootParameters || root == rootEnvironmentConfigs) {

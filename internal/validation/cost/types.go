@@ -158,15 +158,25 @@ type MissingBound struct {
 	Remediation  string // Actionable YAML remediation snippet
 }
 
-// Violation records a concrete cost, loop, or render budget violation detected during estimation.
+// Violation records a concrete cost, loop, patch, or render budget violation detected during estimation.
 type Violation struct {
-	Key           string
-	Kind          ViolationKind
-	ResourceID    string
-	FieldPath     string
-	Expression    string
-	Actual        uint64
-	Limit         uint64
+	// Key uniquely identifies this violation across UPDATE ratchet comparisons
+	// (e.g. "expr:<resourceID>:<fieldPath>", "template:budget", "template:renderCap",
+	// "template:patchCap", or "template:unknown").
+	Key string
+	// Kind classifies the violation (EXPR_UNKNOWN, EXPR_OVER_BUDGET, RENDER_CAP, PATCH_CAP, TOTAL_BUDGET).
+	Kind ViolationKind
+	// ResourceID is the template resource or patch identifier (empty for template-wide caps).
+	ResourceID string
+	// FieldPath is the YAML path of the offending expression (e.g. "spec.resources[0].template.spec.env").
+	FieldPath string
+	// Expression is the raw CEL expression string that caused the violation (if expression-scoped).
+	Expression string
+	// Actual is the estimated cost, expansion count, or patch count observed.
+	Actual uint64
+	// Limit is the configured ceiling that Actual exceeded (0 for EXPR_UNKNOWN).
+	Limit uint64
+	// MissingBounds lists any unbounded schema fields encountered while estimating this expression.
 	MissingBounds []MissingBound
 }
 
@@ -219,8 +229,14 @@ type Regression struct {
 	Previous *Violation // nil if newly introduced
 }
 
-// Regressions compares this estimate against a previous baseline and returns any violations
-// that are newly introduced or regressed.
+// Regressions compares this estimate against a previous baseline (the UPDATE ratchet)
+// and returns only violations that are newly introduced or worsened:
+//   - If the new estimate is already WITHIN BUDGET, returns nil (never blocks valid updates).
+//   - Matches each new violation against prev.Violations by Violation.Key.
+//   - Allows moving from UNKNOWN to finite OVER_BUDGET (bounding a previously unbounded expression is progress).
+//   - Emits a template-level "template:unknown" regression if the overall verdict degrades to UNKNOWN.
+//
+// An empty slice means the update did not worsen cost and is admitted with a ratchet warning.
 func (e TemplateEstimate) Regressions(prev TemplateEstimate) []Regression {
 	if e.Verdict == VerdictWithinBudget {
 		return nil
@@ -250,6 +266,12 @@ func (e TemplateEstimate) Regressions(prev TemplateEstimate) []Regression {
 	return regs
 }
 
+// checkViolationRegression decides whether a single violation v in the new estimate is a
+// regression compared to the previous estimate's violations indexed by Key:
+//   - EXPR_UNKNOWN: regression if newly introduced or previously bounded.
+//   - EXPR_OVER_BUDGET: allowed if previously EXPR_UNKNOWN (progress); regression if new or Actual increased.
+//   - RENDER_CAP / PATCH_CAP: regression if new or Actual increased.
+//   - TOTAL_BUDGET: allowed if previous template was UNKNOWN (progress); regression if new or Actual increased.
 func checkViolationRegression(v Violation, prevByKey map[string]Violation, prevVerdict Verdict) *Regression {
 	prevV, ok := prevByKey[v.Key]
 	switch v.Kind {
