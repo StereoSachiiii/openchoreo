@@ -355,6 +355,9 @@ across all three surfaces so static cost assumptions always match runtime valida
   platform defaults is rejected at admission.
 - **`openchoreo-api` schema endpoints:** Serve the same effective schema with injected defaults so
   UI and CLI clients display the active bounds before developers submit parameters.
+- **Render pipelines (reconciliation):** Intentionally do not apply `schemaDefaults` during
+  background reconciliation so enabling `schemaDefaults.enabled=true` never retroactively breaks
+  already-admitted resources; runtime CEL `CostBudget` and `forEach`/`patch` caps remain active.
 
 ## Non-breaking rollout guide
 
