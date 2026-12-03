@@ -340,6 +340,22 @@ default, and the Helm schema rejects an invalid duration at install time. Raisin
 limit weakens the bound proportionally — the budget is derived from it — so treat it as an
 escape hatch for a legitimate template, not a tuning knob.
 
+### How platform schema defaults are enforced
+
+When `schemaDefaults.enabled=true`, the injected bounds (`maxItems`, `maxProperties`, `maxLength`)
+are applied through the same in-memory effective schema projection (`internal/schema/effective.go`)
+across all three surfaces so static cost assumptions always match runtime validation:
+
+- **Template admission webhooks (10 CRDs):** Static CEL cost estimation uses the injected bounds
+  instead of assuming the 1.5 MiB Kubernetes object size (`524,287` items) and emits one aggregated
+  warning listing the defaulted fields. Author-declared bounds are never overwritten.
+- **Release admission webhooks (`ComponentRelease` and `ResourceRelease`):** Developer parameter
+  payloads (`spec.componentProfile.parameters`, trait `parameters`, and `ResourceRelease.spec.parameters`)
+  are validated against the same effective JSON Schema. Any developer input exceeding the injected
+  platform defaults is rejected at admission.
+- **`openchoreo-api` schema endpoints:** Serve the same effective schema with injected defaults so
+  UI and CLI clients display the active bounds before developers submit parameters.
+
 ## Non-breaking rollout guide
 
 To adopt admission cost enforcement and optional `schemaDefaults` on an existing cluster without disrupting template authors:
