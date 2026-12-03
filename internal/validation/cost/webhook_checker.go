@@ -107,11 +107,13 @@ func outcomeForError(err error) string {
 
 // WebhookCostChecker executes admission cost analysis and update ratchets.
 type WebhookCostChecker struct {
-	mode         Mode
-	timeout      time.Duration
-	exprLimit    uint64
-	budget       uint64
-	forEachLimit uint64
+	mode            Mode
+	timeout         time.Duration
+	exprLimit       uint64
+	budget          uint64
+	forEachLimit    uint64
+	patchLimit      uint64
+	listsRangeLimit int64
 }
 
 // NewWebhookCostChecker creates a cost checker configured via opts.
@@ -128,11 +130,13 @@ func NewWebhookCostChecker(opts ...Option) *WebhookCostChecker {
 		timeout = DefaultCostTimeout
 	}
 	return &WebhookCostChecker{
-		mode:         mode,
-		timeout:      timeout,
-		exprLimit:    cfg.expressionLimit,
-		budget:       cfg.budget,
-		forEachLimit: cfg.forEachLimit,
+		mode:            mode,
+		timeout:         timeout,
+		exprLimit:       cfg.expressionLimit,
+		budget:          cfg.budget,
+		forEachLimit:    cfg.forEachLimit,
+		patchLimit:      cfg.patchLimit,
+		listsRangeLimit: cfg.listsRangeLimit,
 	}
 }
 
@@ -141,6 +145,8 @@ func (c *WebhookCostChecker) estOptions() []Option {
 		WithExpressionLimit(c.exprLimit),
 		WithBudget(c.budget),
 		WithForEachLimit(c.forEachLimit),
+		WithPatchLimit(c.patchLimit),
+		WithListsRangeLimit(c.listsRangeLimit),
 	}
 }
 

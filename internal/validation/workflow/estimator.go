@@ -13,6 +13,7 @@ import (
 	apiservercel "k8s.io/apiserver/pkg/cel"
 
 	"github.com/openchoreo/openchoreo/api/v1alpha1"
+	"github.com/openchoreo/openchoreo/internal/limits"
 	workflowpipeline "github.com/openchoreo/openchoreo/internal/pipeline/workflow"
 	"github.com/openchoreo/openchoreo/internal/template"
 	"github.com/openchoreo/openchoreo/internal/validation/cost"
@@ -36,7 +37,7 @@ type SchemaOptions struct {
 
 // BuildWorkflowCELEnv creates a schema-aware CEL environment for Workflow and ClusterWorkflow validation.
 func BuildWorkflowCELEnv(opts SchemaOptions) (*cel.Env, *apiservercel.DeclTypeProvider, map[string]*apiservercel.DeclType, error) {
-	baseEnv, err := cel.NewEnv(template.BaseCELExtensions()...)
+	baseEnv, err := cel.NewEnv(append(template.BaseCELExtensions(limits.CELExecutionLimits{}), cost.EnvOptions())...)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("create base workflow CEL env: %w", err)
 	}

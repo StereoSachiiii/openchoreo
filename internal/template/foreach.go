@@ -14,10 +14,6 @@ import (
 	"github.com/openchoreo/openchoreo/internal/limits"
 )
 
-// defaultForEachLimit bounds the sum of every forEach expansion in one pipeline
-// render when no explicit limit is configured.
-const defaultForEachLimit = int(limits.DefaultCELForEachLimit)
-
 type forEachBudget struct {
 	mu    sync.Mutex
 	spent int
@@ -25,6 +21,14 @@ type forEachBudget struct {
 }
 
 type forEachBudgetKey struct{}
+
+func resolveForEachLimit(limit uint64) int {
+	resolved := (limits.CELExecutionLimits{ForEachLimit: limit}).Resolve().ForEachLimit
+	if resolved >= math.MaxInt {
+		return math.MaxInt
+	}
+	return int(resolved) //nolint:gosec // checked < math.MaxInt above
+}
 
 // WithForEachBudget returns a context carrying a render-scoped cumulative expansion
 // budget capped at limit (0 selects limits.DefaultCELForEachLimit).
@@ -36,15 +40,7 @@ func WithForEachBudget(ctx context.Context, limit uint64) context.Context {
 	if _, ok := ctx.Value(forEachBudgetKey{}).(*forEachBudget); ok {
 		return ctx
 	}
-	capVal := defaultForEachLimit
-	if limit > 0 {
-		if limit >= math.MaxInt {
-			capVal = math.MaxInt
-		} else {
-			capVal = int(limit) //nolint:gosec // checked < math.MaxInt above
-		}
-	}
-	return context.WithValue(ctx, forEachBudgetKey{}, &forEachBudget{limit: capVal})
+	return context.WithValue(ctx, forEachBudgetKey{}, &forEachBudget{limit: resolveForEachLimit(limit)})
 }
 
 // CheckForEachLimit rejects a forEach result whose item count exceeds the cumulative render cap.
@@ -54,7 +50,7 @@ func CheckForEachLimit(ctx context.Context, n int) error {
 	if n < 0 {
 		return fmt.Errorf("%w: forEach item count cannot be negative (%d)", ErrExpansionLimitExceeded, n)
 	}
-	limit := defaultForEachLimit
+	limit := resolveForEachLimit(0)
 	var budget *forEachBudget
 	if ctx != nil {
 		if b, ok := ctx.Value(forEachBudgetKey{}).(*forEachBudget); ok && b != nil {
@@ -92,8 +88,8 @@ func CheckForEachLimit(ctx context.Context, n int) error {
 //
 // For maps, the keys are sorted alphabetically to ensure deterministic iteration order.
 //
-// Results with more than maxForEachItemsPerRender entries are rejected, and contexts created by
-// WithForEachBudget also enforce the cumulative per-render cap across all loops.
+// Results exceeding the configured forEach limit (default: limits.DefaultCELForEachLimit) are rejected,
+// and contexts created by WithForEachBudget enforce the cumulative per-render cap across all loops.
 func ToIterableItems(ctx context.Context, result any) ([]any, error) {
 	// Step 1: count the items. Unsupported shapes are rejected here.
 	n, err := forEachLen(result)

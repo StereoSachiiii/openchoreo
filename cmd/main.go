@@ -481,7 +481,6 @@ func main() {
 	}
 	celLimits.ListsRangeLimit = int64(celListsRangeLimit)
 	celLimits = celLimits.Resolve()
-	limits.SetActiveCELLimits(celLimits)
 	parsedCostMode, err := cost.ParseMode(celCostMode)
 	if err != nil {
 		setupLog.Error(err, "invalid cel cost mode")

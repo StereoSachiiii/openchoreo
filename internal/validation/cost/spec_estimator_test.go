@@ -15,11 +15,12 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	apiservercel "k8s.io/apiserver/pkg/cel"
 
+	"github.com/openchoreo/openchoreo/internal/limits"
 	"github.com/openchoreo/openchoreo/internal/template"
 )
 
 func TestSpecEstimator_LoopFree(t *testing.T) {
-	env, err := cel.NewEnv(template.BaseCELExtensions()...)
+	env, err := cel.NewEnv(template.BaseCELExtensions(limits.CELExecutionLimits{})...)
 	require.NoError(t, err)
 
 	roots := map[string]*apiservercel.DeclType{
@@ -54,7 +55,7 @@ func TestSpecEstimator_LoopFree(t *testing.T) {
 }
 
 func TestSpecEstimator_Looped(t *testing.T) {
-	env, err := cel.NewEnv(template.BaseCELExtensions()...)
+	env, err := cel.NewEnv(template.BaseCELExtensions(limits.CELExecutionLimits{})...)
 	require.NoError(t, err)
 
 	roots := map[string]*apiservercel.DeclType{
@@ -105,7 +106,7 @@ func TestSpecEstimator_Uint64SaturationIsOverBudgetNotUnknown(t *testing.T) {
 }
 
 func TestSpecEstimator_ForEachRenderCapBreachIsOverBudgetWithDiagnostic(t *testing.T) {
-	env, err := cel.NewEnv(template.BaseCELExtensions()...)
+	env, err := cel.NewEnv(template.BaseCELExtensions(limits.CELExecutionLimits{})...)
 	require.NoError(t, err)
 
 	est := NewSpecEstimator(nil, WithBudget(10_000_000))
@@ -125,7 +126,7 @@ func TestSpecEstimator_ForEachRenderCapBreachIsOverBudgetWithDiagnostic(t *testi
 }
 
 func TestSpecEstimator_UnknownForEachMarksLoopExprUnknownForRatchet(t *testing.T) {
-	env, err := cel.NewEnv(template.BaseCELExtensions()...)
+	env, err := cel.NewEnv(template.BaseCELExtensions(limits.CELExecutionLimits{})...)
 	require.NoError(t, err)
 
 	// Old template has one UNKNOWN resource (res-a).
@@ -157,7 +158,7 @@ func TestSpecEstimator_UnknownForEachMarksLoopExprUnknownForRatchet(t *testing.T
 }
 
 func TestSpecEstimator_EstimateCollectionSizeAndMissingBounds(t *testing.T) {
-	baseOpts := append(template.BaseCELExtensions(),
+	baseOpts := append(template.BaseCELExtensions(limits.CELExecutionLimits{}),
 		cel.Variable("parameters", cel.DynType),
 		cel.Variable("items", cel.ListType(cel.StringType)),
 		cel.Variable("other", cel.ListType(cel.StringType)),
@@ -272,4 +273,21 @@ func TestSpecEstimator_EdgeCasesAndTimeoutOutcome(t *testing.T) {
 	})
 	require.Error(t, err)
 	assert.Equal(t, "timeout", outcomeForError(err))
+}
+
+func TestSpecEstimatorRecordPatchOps(t *testing.T) {
+	est := NewSpecEstimator(nil, WithPatchLimit(5))
+	est.RecordPatchOps("patches[0]", 3)
+	est.RecordPatchOps("patches[1]", 2)
+	within := est.Result()
+	assert.Equal(t, VerdictWithinBudget, within.Verdict)
+	assert.Empty(t, within.Violations)
+
+	est.RecordPatchOps("patches[2]", 1)
+	over := est.Result()
+	assert.Equal(t, VerdictOverBudget, over.Verdict)
+	require.Len(t, over.Violations, 1)
+	assert.Equal(t, ViolationKindPatchCap, over.Violations[0].Kind)
+	assert.Equal(t, uint64(5), over.Violations[0].Limit)
+	assert.Equal(t, uint64(6), over.Violations[0].Actual)
 }

@@ -222,4 +222,48 @@ func TestTemplateAggregator_ForEachAndBudget(t *testing.T) {
 		}
 		assert.True(t, foundPatchOpPath, "expected patches[0].operations[0].path to be costed")
 	})
+
+	t.Run("trait patch limit exceeded with forEach", func(t *testing.T) {
+		maxItems3 := int64(3)
+		maxLen10 := int64(10)
+		paramSchema := &apiextschema.Structural{
+			Generic: apiextschema.Generic{Type: "object"},
+			Properties: map[string]apiextschema.Structural{
+				"items": {
+					Generic: apiextschema.Generic{Type: "array"},
+					ValueValidation: &apiextschema.ValueValidation{
+						MaxItems: &maxItems3,
+					},
+					Items: &apiextschema.Structural{
+						Generic: apiextschema.Generic{Type: "string"},
+						ValueValidation: &apiextschema.ValueValidation{
+							MaxLength: &maxLen10,
+						},
+					},
+				},
+			},
+		}
+		spec := v1alpha1.TraitSpec{
+			Patches: []v1alpha1.TraitPatch{
+				{
+					ForEach: "${parameters.items}",
+					Var:     "item",
+					Target:  v1alpha1.PatchTarget{Kind: "ConfigMap", Version: "v1"},
+					Operations: []v1alpha1.JSONPatchOperation{
+						{Op: "add", Path: "/data/a", Value: &runtime.RawExtension{Raw: []byte(`"${item}"`)}},
+						{Op: "add", Path: "/data/b", Value: &runtime.RawExtension{Raw: []byte(`"${item}"`)}},
+					},
+				},
+			},
+		}
+
+		// 2 ops * 3 maxItems = 6 > patchLimit 5
+		est, err := component.EstimateTrait(spec, paramSchema, nil, cost.WithPatchLimit(5))
+		require.NoError(t, err)
+		assert.Equal(t, cost.VerdictOverBudget, est.Verdict)
+		require.NotEmpty(t, est.Violations)
+		assert.Equal(t, cost.ViolationKindPatchCap, est.Violations[0].Kind)
+		assert.Equal(t, uint64(6), est.Violations[0].Actual)
+		assert.Equal(t, uint64(5), est.Violations[0].Limit)
+	})
 }

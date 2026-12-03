@@ -62,6 +62,9 @@ type SpecEstimator struct {
 	expressionLimit uint64
 	budget          uint64
 	forEachLimit    uint64
+	patchLimit      uint64
+	totalPatchOps   uint64
+	patchPath       string
 	validations     *ResourceScope
 	resources       []*ResourceScope
 }
@@ -75,7 +78,16 @@ func NewSpecEstimator(roots map[string]*apiservercel.DeclType, opts ...Option) *
 		expressionLimit: cfg.expressionLimit,
 		budget:          cfg.budget,
 		forEachLimit:    cfg.forEachLimit,
+		patchLimit:      cfg.patchLimit,
 	}
+}
+
+// RecordPatchOps accumulates static patch operations for a trait patch path.
+func (e *SpecEstimator) RecordPatchOps(path string, count uint64) {
+	if e.patchPath == "" && path != "" {
+		e.patchPath = path
+	}
+	e.totalPatchOps = satAdd(e.totalPatchOps, count)
 }
 
 // EstimateExpr compiles and estimates a single CEL expression directly against env.
@@ -201,7 +213,7 @@ func (e *SpecEstimator) Resource(id string) *ResourceScope {
 	return r
 }
 
-// Result finalizes all resources, enforces MaxForEachItemsPerRender, and applies the cumulative budget.
+// Result finalizes all resources, enforces forEachLimit, and applies the cumulative budget.
 func (e *SpecEstimator) Result() TemplateEstimate {
 	var (
 		resEstimates    = make([]ResourceEstimate, 0, len(e.resources))
@@ -236,6 +248,15 @@ func (e *SpecEstimator) Result() TemplateEstimate {
 	if totalExpansions > forEachCap {
 		anyOverBudget = true
 		violations = append(violations, buildRenderCapViolation(e.resources, totalExpansions, forEachCap))
+	}
+	if e.patchLimit > 0 && e.totalPatchOps > e.patchLimit {
+		anyOverBudget = true
+		violations = append(violations, Violation{
+			Kind:      ViolationKindPatchCap,
+			FieldPath: e.patchPath,
+			Limit:     e.patchLimit,
+			Actual:    e.totalPatchOps,
+		})
 	}
 
 	if totalCost > e.budget {

@@ -36,12 +36,26 @@ func WithForEachLimit(limit uint64) Option {
 	return func(c *budgetConfig) { c.forEachLimit = limit }
 }
 
-// WithLimits applies the static CEL execution limits (expression limit, budget factor, forEach limit) from cfg.
+// WithPatchLimit sets the cumulative trait patch operations cap per render.
+// Zero means DefaultCELPatchLimit.
+func WithPatchLimit(limit uint64) Option {
+	return func(c *budgetConfig) { c.patchLimit = limit }
+}
+
+// WithListsRangeLimit sets the maximum slice size allowed in CEL lists.range().
+// Zero or negative means DefaultCELListsRangeLimit.
+func WithListsRangeLimit(limit int64) Option {
+	return func(c *budgetConfig) { c.listsRangeLimit = limit }
+}
+
+// WithLimits applies the static CEL execution limits (expression limit, budget factor, forEach limit, patch limit, listsRange limit) from cfg.
 func WithLimits(cfg limits.CELExecutionLimits) Option {
 	return func(c *budgetConfig) {
 		c.expressionLimit = cfg.ExpressionLimit
 		c.budgetFactor = cfg.BudgetFactor
 		c.forEachLimit = cfg.ForEachLimit
+		c.patchLimit = cfg.PatchLimit
+		c.listsRangeLimit = cfg.ListsRangeLimit
 	}
 }
 
@@ -63,6 +77,8 @@ type budgetConfig struct {
 	budgetFactor    uint64
 	budget          uint64
 	forEachLimit    uint64
+	patchLimit      uint64
+	listsRangeLimit int64
 	mode            Mode
 	timeout         time.Duration
 }
@@ -81,10 +97,14 @@ func resolveBudgetConfig(opts []Option) budgetConfig {
 		ExpressionLimit: c.expressionLimit,
 		BudgetFactor:    c.budgetFactor,
 		ForEachLimit:    c.forEachLimit,
+		PatchLimit:      c.patchLimit,
+		ListsRangeLimit: c.listsRangeLimit,
 	}).Resolve()
 	c.expressionLimit = resolved.ExpressionLimit
 	c.budgetFactor = resolved.BudgetFactor
 	c.forEachLimit = resolved.ForEachLimit
+	c.patchLimit = resolved.PatchLimit
+	c.listsRangeLimit = resolved.ListsRangeLimit
 	if c.budget == 0 {
 		c.budget = resolved.RenderBudget()
 	}
@@ -124,6 +144,7 @@ const (
 	ViolationKindExprUnknown    ViolationKind = "EXPR_UNKNOWN"
 	ViolationKindExprOverBudget ViolationKind = "EXPR_OVER_BUDGET"
 	ViolationKindRenderCap      ViolationKind = "RENDER_CAP"
+	ViolationKindPatchCap       ViolationKind = "PATCH_CAP"
 	ViolationKindTotalBudget    ViolationKind = "TOTAL_BUDGET"
 )
 
@@ -243,7 +264,7 @@ func checkViolationRegression(v Violation, prevByKey map[string]Violation, prevV
 		if !ok || (prevV.Kind == ViolationKindExprOverBudget && v.Actual > prevV.Actual) {
 			return makeRegression(v, prevV, ok)
 		}
-	case ViolationKindRenderCap:
+	case ViolationKindRenderCap, ViolationKindPatchCap:
 		if !ok || v.Actual > prevV.Actual {
 			return makeRegression(v, prevV, ok)
 		}

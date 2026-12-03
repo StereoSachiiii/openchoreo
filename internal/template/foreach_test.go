@@ -8,7 +8,11 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/openchoreo/openchoreo/internal/limits"
 )
+
+const defaultForEachLimit = int(limits.DefaultCELForEachLimit)
 
 func TestToIterableItems(t *testing.T) {
 	tests := []struct {

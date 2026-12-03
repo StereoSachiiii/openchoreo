@@ -42,27 +42,8 @@ func DisableProgramCacheOnly() EngineOption {
 	}
 }
 
-// CEL evaluation guards - bound the work a single expression can do.
-const (
-	// Measured over the heaviest real samples driven with worst-case-legit inputs when
-	// this limit was derived: the costliest single expression came to 36,141. It is a
-	// transformMapEntry comprehension, which cel-go expands and meters natively, so adding
-	// runtime cost trackers for the oc_* custom functions left it unchanged. The limit is
-	// bounded by the headroom arm (36,141 x 100 = 3.6M) and the memory arm: a quarter of
-	// the controller-manager's 1Gi limit (268MB) divided by 10 concurrent reconciles x
-	// ~10 bytes per cost unit (cel-go StringTraversalCostFactor 0.1) = 2.68M, rounded down
-	// to 2,000,000. That leaves 55x headroom over the measured worst case and caps
-	// transient allocation at 20MB per evaluation at the default maxConcurrentReconciles
-	// of 1. The project, resource and workflow pipelines were measured afterwards: their
-	// heaviest whole reconcile is 4,351, three orders of magnitude below this limit, so
-	// none of them constrains it.
-	//
-	// The control-plane chart states this same number as its celCostLimit default rather
-	// than leaving it at 0, so the two have to be changed together: a chart that pins the
-	// old value would otherwise keep overriding a new default here.
-	defaultCELCostLimit     uint64 = limits.DefaultCELExpressionLimit
-	interruptCheckFrequency uint   = 100 // internal; how often ContextEval checks ctx. Not user-configurable.
-)
+// interruptCheckFrequency controls how often ContextEval checks ctx. Not user-configurable.
+const interruptCheckFrequency uint = 100
 
 // renderBudgetDefault is the fallback budget used when the caller's context carries none.
 // It bounds a single Render rather than a whole reconcile, scaling from e.costLimit via
@@ -71,19 +52,12 @@ func (e *Engine) renderBudgetDefault() uint64 {
 	return limits.ReconcileBudget(e.costLimit, e.budgetFactor)
 }
 
-// WithBudgetFactor sets the multiplier scaling the expression limit into the render budget.
-// 0 selects limits.DefaultCELBudgetFactor.
-func WithBudgetFactor(factor uint64) EngineOption {
-	return func(e *Engine) {
-		e.budgetFactor = factor
-	}
-}
-
 // WithLimits applies all configurable CEL execution limits from cfg.
 func WithLimits(cfg limits.CELExecutionLimits) EngineOption {
 	return func(e *Engine) {
 		e.costLimit = cfg.ExpressionLimit
 		e.budgetFactor = cfg.BudgetFactor
+		e.listsRangeLimit = cfg.ListsRangeLimit
 	}
 }
 

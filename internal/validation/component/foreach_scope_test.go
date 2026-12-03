@@ -31,7 +31,7 @@ func TestResolveForEachLoop_CollectionSizePropagation(t *testing.T) {
 	assert.Equal(t, uint64(0), loop.Bound)
 	assert.False(t, loop.Unknown)
 
-	// Bound > MaxForEachItemsPerRender returns unclamped bound so admission rejects in ModeEnforce.
+	// Bound > DefaultCELForEachLimit returns unclamped bound so admission rejects in ModeEnforce.
 	_, loop, err = resolveForEachLoop(est, env, nil, "large-loop", "${large}", "item", "resources[large-loop].forEach")
 	require.NoError(t, err)
 	assert.Equal(t, uint64(3000), loop.Bound)

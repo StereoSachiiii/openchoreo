@@ -11,7 +11,6 @@ import (
 	"reflect"
 
 	"github.com/google/cel-go/cel"
-	"github.com/google/cel-go/checker"
 	"github.com/google/cel-go/common"
 	"github.com/google/cel-go/common/ast"
 	"github.com/google/cel-go/common/types"
@@ -28,8 +27,8 @@ import (
 // BaseCELExtensions returns the CEL extensions used across OpenChoreo.
 // This includes optional types, common utility extensions for strings, encoding,
 // math, lists, sets, two-variable comprehensions, and OpenChoreo custom functions.
-func BaseCELExtensions() []cel.EnvOption {
-	rangeLimit := limits.ActiveCELLimits().ListsRangeLimit
+func BaseCELExtensions(cfg limits.CELExecutionLimits) []cel.EnvOption {
+	rangeLimit := cfg.Resolve().ListsRangeLimit
 	opts := []cel.EnvOption{
 		cel.OptionalTypes(),
 		ext.Strings(),
@@ -38,7 +37,6 @@ func BaseCELExtensions() []cel.EnvOption {
 		ext.Lists(ext.ListsMaxRangeSize(rangeLimit)),
 		ext.Sets(),
 		ext.TwoVarComprehensions(),
-		cel.CostEstimatorOptions(distinctCostOption()),
 	}
 	return append(opts, CustomFunctions()...)
 }
@@ -628,39 +626,6 @@ func saturatingAdd(a, b uint64) uint64 {
 		return math.MaxUint64
 	}
 	return a + b
-}
-
-func saturatingMul(a, b uint64) uint64 {
-	if a == 0 || b == 0 {
-		return 0
-	}
-	if a > math.MaxUint64/b {
-		return math.MaxUint64
-	}
-	return a * b
-}
-
-// distinctCostOption overrides ext.Lists's list_distinct estimator so intermediate/unpathed lists
-// (e.g. [a, b].filter(...).map(...).distinct()) do not saturate to MaxUint64 due to empty node path.
-func distinctCostOption() checker.CostOption {
-	return checker.OverloadCostEstimate("list_distinct", func(estimator checker.CostEstimator, target *checker.AstNode, _ []checker.AstNode) *checker.CallEstimate {
-		if target == nil {
-			return nil
-		}
-		sz := (*target).ComputedSize()
-		if sz == nil {
-			sz = estimator.EstimateSize(*target)
-		}
-		var n uint64 = 2500
-		if sz != nil {
-			n = sz.Max
-		}
-		cost := saturatingAdd(11, saturatingMul(saturatingMul(n, n), 2))
-		return &checker.CallEstimate{
-			CostEstimate: checker.FixedCostEstimate(cost),
-			ResultSize:   &checker.SizeEstimate{Min: 0, Max: n},
-		}
-	})
 }
 
 var _ interpreter.ActualCostEstimator = customFunctionCostEstimator{}

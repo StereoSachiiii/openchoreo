@@ -32,7 +32,7 @@ func TestCustomFunctions_CostEstimates(t *testing.T) {
 	coster := newDeclTypeCostEstimator(roots)
 
 	provider := apiservercel.NewDeclTypeProvider(roots["metadata"])
-	baseEnv, err := cel.NewEnv(template.BaseCELExtensions()...)
+	baseEnv, err := cel.NewEnv(template.BaseCELExtensions(limits.CELExecutionLimits{})...)
 	require.NoError(t, err)
 
 	provOpts, err := provider.EnvOptions(baseEnv.CELTypeProvider())
@@ -96,7 +96,7 @@ func TestCustomFunctions_CostEstimates(t *testing.T) {
 // in template.BaseCELExtensions without both static (call_cost.go) and runtime (custom_functions.go)
 // cost pricing.
 func TestCustomFunctions_StaticAndRuntimeParity(t *testing.T) {
-	env, err := cel.NewEnv(template.BaseCELExtensions()...)
+	env, err := cel.NewEnv(template.BaseCELExtensions(limits.CELExecutionLimits{})...)
 	require.NoError(t, err)
 
 	staticEstimator := newDeclTypeCostEstimator(nil)
@@ -187,20 +187,20 @@ func TestUnpathedCollectionSizeEstimation(t *testing.T) {
 	listNode := newTypedAstNode(types.NewListType(types.StringType))
 	sizeEst := coster.EstimateSize(listNode)
 	require.NotNil(t, sizeEst)
-	assert.True(t, sizeEst.Max > 0 && sizeEst.Max <= uint64(limits.DefaultSchemaMaxItems))
+	assert.True(t, sizeEst.Max > 0 && sizeEst.Max <= uint64(limits.DefaultDeclTypeMaxItems))
 
 	// 2. Map of string->string without path
 	mapNode := newTypedAstNode(types.NewMapType(types.StringType, types.StringType))
 	mapEst := coster.EstimateSize(mapNode)
 	require.NotNil(t, mapEst)
-	assert.True(t, mapEst.Max > 0 && mapEst.Max <= uint64(limits.DefaultSchemaMaxProperties))
+	assert.True(t, mapEst.Max > 0 && mapEst.Max <= uint64(limits.DefaultDeclTypeMaxProperties))
 
 	// 3. EndpointResource list bound check
 	epResType := types.NewObjectType("schemaextract.EndpointResource")
 	epListNode := newTypedAstNode(types.NewListType(epResType))
 	epEst := coster.EstimateSize(epListNode)
 	require.NotNil(t, epEst)
-	assert.Equal(t, intermediateListFallbackMaxItems, epEst.Max)
+	assert.Equal(t, uint64(limits.DefaultDeclTypeMaxItems), epEst.Max)
 }
 
 func TestSplitCostEstimation(t *testing.T) {

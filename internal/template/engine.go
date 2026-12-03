@@ -26,6 +26,7 @@ type Engine struct {
 	celExtensions        []cel.EnvOption
 	costLimit            uint64
 	budgetFactor         uint64
+	listsRangeLimit      int64
 	cacheDisabled        bool
 	programCacheDisabled bool
 }
@@ -65,12 +66,14 @@ func NewEngineWithOptions(opts ...EngineOption) *Engine {
 // applyCostDefaults installs the built-in cost limits unless a caller supplied them.
 // Every engine is bounded: a zero limit selects the default, it never means "unlimited".
 func (e *Engine) applyCostDefaults() {
-	if e.costLimit == 0 {
-		e.costLimit = defaultCELCostLimit
-	}
-	if e.budgetFactor == 0 {
-		e.budgetFactor = limits.DefaultCELBudgetFactor
-	}
+	resolved := (limits.CELExecutionLimits{
+		ExpressionLimit: e.costLimit,
+		BudgetFactor:    e.budgetFactor,
+		ListsRangeLimit: e.listsRangeLimit,
+	}).Resolve()
+	e.costLimit = resolved.ExpressionLimit
+	e.budgetFactor = resolved.BudgetFactor
+	e.listsRangeLimit = resolved.ListsRangeLimit
 }
 
 // WithCELExtensions adds custom CEL environment options to the engine.
@@ -501,7 +504,7 @@ func (e *Engine) getOrCreateEnv(inputs map[string]any) (*cel.Env, error) {
 	}
 
 	// Build new environment
-	env, err := buildEnv(inputs, e.celExtensions)
+	env, err := buildEnv(inputs, e.celExtensions, e.listsRangeLimit)
 	if err != nil {
 		return nil, err
 	}
@@ -513,8 +516,8 @@ func (e *Engine) getOrCreateEnv(inputs map[string]any) (*cel.Env, error) {
 
 // buildEnv wires up CEL with the helper surface area expected by our templating story so authors
 // can reuse common snippets like `omit`, `merge`, and `sanitizeK8sResourceName`.
-func buildEnv(inputs map[string]any, celExtensions []cel.EnvOption) (*cel.Env, error) {
-	envOptions := BaseCELExtensions()
+func buildEnv(inputs map[string]any, celExtensions []cel.EnvOption, listsRangeLimit int64) (*cel.Env, error) {
+	envOptions := BaseCELExtensions(limits.CELExecutionLimits{ListsRangeLimit: listsRangeLimit})
 
 	// Add variables for all inputs
 	for key := range inputs {

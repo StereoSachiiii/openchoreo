@@ -188,6 +188,7 @@ func addTraitPatch(
 ) error {
 	r := est.Resource(id)
 	bodyEnv := baseEnv
+	var forEachBound uint64 = 1
 	if patch.ForEach != "" {
 		var loop cost.LoopInfo
 		var err error
@@ -196,7 +197,9 @@ func addTraitPatch(
 			return err
 		}
 		r.SetLoop(loop)
+		forEachBound = loop.Bound
 	}
+	est.RecordPatchOps(id, uint64(len(patch.Operations))*forEachBound)
 
 	if patch.Target.Where != "" {
 		whereEnv, err := bodyEnv.Extend(cel.Variable("resource", cel.DynType))

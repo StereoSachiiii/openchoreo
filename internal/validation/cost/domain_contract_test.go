@@ -156,7 +156,7 @@ func runDomainEstimatorContract(t *testing.T, spec domainContractSpec) {
 		raisedChecker := newChecker(cost.ModeEnforce, cost.WithExpressionLimit(2_000_000))
 		warnings, err := raisedChecker.CheckCreate(ctx, spec.kind, objectName(spec.between1MAnd2M.object), estFor(spec.between1MAnd2M))
 		assert.NoError(t, err,
-			"dual-budget drift: estimator must honor cost.WithExpressionLimit instead of hardcoding DefaultCELCostLimit")
+			"dual-budget drift: estimator must honor cost.WithExpressionLimit instead of hardcoding DefaultCELExpressionLimit")
 		assert.Empty(t, warnings)
 	})
 

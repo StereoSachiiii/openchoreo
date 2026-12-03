@@ -20,8 +20,8 @@ import (
 )
 
 const (
-	maxListSize = limits.DefaultSchemaMaxItems
-	maxMapSize  = limits.DefaultSchemaMaxProperties
+	maxListSize = limits.DefaultDeclTypeMaxItems
+	maxMapSize  = limits.DefaultDeclTypeMaxProperties
 
 	// Default string limit for platform fields (Kubernetes name limit = 253)
 	defaultStringLimit = limits.MaxKubernetesNameLength

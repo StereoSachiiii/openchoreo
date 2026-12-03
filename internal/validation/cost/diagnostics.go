@@ -53,6 +53,11 @@ func collectExpressionViolations(
 				"  * Template worst-case forEach expansions (%d) exceeded render cap (%d); reduce maxItems/maxProperties in openAPIV3Schema across template resources",
 				v.Actual, v.Limit,
 			))
+		case ViolationKindPatchCap:
+			details = append(details, fmt.Sprintf(
+				"  * Template worst-case patch operations (%d) exceeded patch limit (%d); reduce patch operations or forEach bounds across spec.patches",
+				v.Actual, v.Limit,
+			))
 		case ViolationKindExprUnknown:
 			hint := formatUnknownHint(v.Expression)
 			details = append(details, fmt.Sprintf("  * Resource %q: expression %q at %s evaluated as UNKNOWN (%s)",

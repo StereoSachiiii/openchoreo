@@ -63,18 +63,6 @@ func (c CELExecutionLimits) RenderBudget() uint64 {
 	return ReconcileBudget(c.ExpressionLimit, c.BudgetFactor)
 }
 
-var activeCELLimits = (CELExecutionLimits{}).Resolve()
-
-// ActiveCELLimits returns the process-wide configured CELExecutionLimits.
-func ActiveCELLimits() CELExecutionLimits {
-	return activeCELLimits
-}
-
-// SetActiveCELLimits resolves and sets the process-wide CELExecutionLimits.
-func SetActiveCELLimits(cfg CELExecutionLimits) {
-	activeCELLimits = cfg.Resolve()
-}
-
 // ReconcileBudget returns the cumulative render budget given a per-expression cost limit and factor.
 // Zero inputs resolve to DefaultCELExpressionLimit and DefaultCELBudgetFactor. Large inputs saturate at math.MaxUint64.
 func ReconcileBudget(exprLimit, factor uint64) uint64 {
@@ -92,8 +80,12 @@ func ReconcileBudget(exprLimit, factor uint64) uint64 {
 
 // Enforced Kubernetes & OpenChoreo CRD Context Bounds (single source of truth for reflect.go and cost estimators)
 const (
-	DefaultSchemaMaxItems      int64 = 2_500
-	DefaultSchemaMaxProperties int64 = 2_500
+	// DefaultDeclTypeMaxItems and DefaultDeclTypeMaxProperties are fallback collection sizes
+	// used when reflecting Go slices/maps into CEL DeclTypes (decltype/reflect.go) and for
+	// intermediate list results such as .filter() outputs (cost/decltype_estimator.go).
+	// They are NOT OpenAPI schema defaults (see SchemaDefaults in schema_defaults.go).
+	DefaultDeclTypeMaxItems      int64 = 2_500
+	DefaultDeclTypeMaxProperties int64 = 2_500
 
 	MaxKubernetesNameLength    int64 = 253
 	MaxDNSLabelLength          int64 = 63

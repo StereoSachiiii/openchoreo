@@ -91,7 +91,7 @@ func TestWorstCase_SingleExpressions(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			listType := cel.ListType(cel.StringType)
 			env, err := cel.NewEnv(
-				template.BaseCELExtensions()...,
+				template.BaseCELExtensions(limits.CELExecutionLimits{})...,
 			)
 			if err != nil {
 				t.Fatalf("NewEnv: %v", err)
@@ -113,7 +113,7 @@ func TestWorstCase_SingleExpressions(t *testing.T) {
 			}
 			inputMap := map[string]any{"items": slice}
 
-			// 1. Evaluate with Production Per-Expression Limit (DefaultCELCostLimit = 1,000,000)
+			// 1. Evaluate with Production Per-Expression Limit (DefaultCELExpressionLimit = 1,000,000)
 			prgProd, err := env.Program(ast, cel.CostLimit(limits.DefaultCELExpressionLimit))
 			if err != nil {
 				t.Fatalf("Program prod: %v", err)

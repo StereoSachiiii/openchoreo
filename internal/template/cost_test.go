@@ -63,8 +63,8 @@ func TestCostLimitDefaultsOnEveryConstructor(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if tt.engine.costLimit != defaultCELCostLimit {
-				t.Fatalf("expected cost limit %d, got %d", defaultCELCostLimit, tt.engine.costLimit)
+			if tt.engine.costLimit != limits.DefaultCELExpressionLimit {
+				t.Fatalf("expected cost limit %d, got %d", limits.DefaultCELExpressionLimit, tt.engine.costLimit)
 			}
 		})
 	}
@@ -75,8 +75,8 @@ func TestCostLimitDefaultsOnEveryConstructor(t *testing.T) {
 // typed sentinel rather than merely failing.
 func TestNewEngineWithOptionsDefaultsCostLimit(t *testing.T) {
 	e := NewEngineWithOptions(WithCELExtensions())
-	if e.costLimit != defaultCELCostLimit {
-		t.Fatalf("expected the default cost limit %d, got %d", defaultCELCostLimit, e.costLimit)
+	if e.costLimit != limits.DefaultCELExpressionLimit {
+		t.Fatalf("expected the default cost limit %d, got %d", limits.DefaultCELExpressionLimit, e.costLimit)
 	}
 	_, err := e.Render(t.Context(), hostileExpr, map[string]any{"spec": map[string]any{}})
 	if !errors.Is(err, ErrCostLimitExceeded) {
@@ -127,7 +127,7 @@ func TestBudgetIsChargedOnEveryEvaluationPath(t *testing.T) {
 	}
 	// A breach must report the cost it actually burned rather than being skipped, so the
 	// reconcile budget still sees the work an aborted evaluation did.
-	if burned := budget.Spent() - afterOmit; burned <= defaultCELCostLimit {
-		t.Fatalf("expected the breach to charge more than the limit %d, got %d", defaultCELCostLimit, burned)
+	if burned := budget.Spent() - afterOmit; burned <= limits.DefaultCELExpressionLimit {
+		t.Fatalf("expected the breach to charge more than the limit %d, got %d", limits.DefaultCELExpressionLimit, burned)
 	}
 }

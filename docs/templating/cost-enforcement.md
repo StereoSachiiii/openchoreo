@@ -141,7 +141,7 @@ Every CEL program is compiled and run with `cel.CostLimit`. cel-go meters each e
 and aborts once the accumulated cost passes the limit, so no single expression can run
 away regardless of how the inputs are shaped.
 
-The `1,000,000` default (`limits.DefaultCELCostLimit`, matching Kubernetes KEP-2876's
+The `1,000,000` default (`limits.DefaultCELExpressionLimit`, matching Kubernetes KEP-2876's
 per-rule budget) provides over an order of magnitude of headroom above the heaviest
 expression in the shipped `ComponentType`, `Trait`, `ResourceType`, `EndpointType`, and
 `Workflow` corpus (~82,000 static units; ~36,000 runtime units) while keeping worst-case
@@ -187,7 +187,7 @@ Fan-out happens *between* evaluations, where neither the single-expression limit
 CEL meter tracks resource multiplication: one cheap `forEach` expression can drive
 thousands of sub-renders.
 
-- **Cumulative `forEach` render cap (`2,500` per render, `limits.MaxForEachItemsPerRender`).**
+- **Cumulative `forEach` render cap (`2,500` per render, `limits.DefaultCELForEachLimit`).**
   Bounded both statically at admission and before sub-render fan-out at runtime, so an oversized
   collection costs only the length check. It bounds worst-case materialization work (~56 ms
   resource materialization) across all `forEach` expansions in a template reconcile.
@@ -278,6 +278,21 @@ A malformed environment value fails startup rather than being silently replaced 
 default, and the Helm schema rejects an invalid duration at install time. Raising the cost
 limit weakens the bound proportionally — the budget is derived from it — so treat it as an
 escape hatch for a legitimate template, not a tuning knob.
+
+## Non-breaking rollout guide
+
+To adopt admission cost enforcement on an existing cluster without disrupting template authors:
+
+1. **Upgrade with defaults (`celCostMode: null` -> built-in `warn`):**
+   - No `CREATE` or `UPDATE` is rejected. Runtime guards (`1,000,000` per expression, `5,000,000` per render, `2,500` `forEach` / `patches`) protect controllers immediately.
+   - Admission emits Kubernetes warnings and Prometheus metrics (`openchoreo_cel_cost_webhook_decisions_total`) for any template that is `OVER BUDGET` or `UNKNOWN`.
+2. **Audit and add missing bounds (still in `warn` mode):**
+   - Inspect admission warnings and webhook logs for flagged templates.
+   - Add explicit `maxItems`, `maxProperties`, or `maxLength` at the field paths reported in the warning messages.
+3. **Enable enforcement (`enforce`):**
+   - Flip via Helm (`--set controllerManager.manager.celCostMode=enforce`) or environment variable (`kubectl set env deployment/openchoreo-controller-manager CEL_COST_MODE=enforce`, which works because the chart default is `null`).
+   - **Legacy templates keep working:** On `UPDATE`, the ratchet only blocks edits that worsen cost or add new violations. Metadata edits and cost-neutral/cost-reducing edits still succeed. New `CREATE`s must fit within budget.
+   - **Rollback / escape hatch:** Switch back to `celCostMode=warn` (or `off`), or raise `celCostLimit` / `celForEachLimit`, without redeploying code.
 
 ## Known limitations
 

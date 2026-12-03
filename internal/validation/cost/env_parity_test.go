@@ -64,7 +64,7 @@ func TestEnvParity(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	engineBaseEnv, err := cel.NewEnv(template.BaseCELExtensions()...)
+	engineBaseEnv, err := cel.NewEnv(template.BaseCELExtensions(limits.CELExecutionLimits{})...)
 	require.NoError(t, err, "failed to build engine BaseCELExtensions env")
 
 	testedCount := 0

@@ -11,9 +11,11 @@ import (
 	apiextschema "k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
 	apiservercel "k8s.io/apiserver/pkg/cel"
 
+	"github.com/openchoreo/openchoreo/internal/limits"
 	"github.com/openchoreo/openchoreo/internal/pipeline/component/context"
 	endpointpipeline "github.com/openchoreo/openchoreo/internal/pipeline/endpoint"
 	"github.com/openchoreo/openchoreo/internal/template"
+	"github.com/openchoreo/openchoreo/internal/validation/cost"
 	"github.com/openchoreo/openchoreo/internal/validation/decltype"
 	"github.com/openchoreo/openchoreo/internal/validation/schemautil"
 )
@@ -78,7 +80,7 @@ func buildTraitValidator(opts SchemaOptions) (*CELValidator, error) {
 // BuildEndpointCELEnvWithRoots creates a schema-aware CEL environment for EndpointType validation
 // and returns the root DeclType map for static cost estimation.
 func BuildEndpointCELEnvWithRoots(opts SchemaOptions) (*cel.Env, *apiservercel.DeclTypeProvider, map[string]*apiservercel.DeclType, error) {
-	baseEnv, err := cel.NewEnv(template.BaseCELExtensions()...)
+	baseEnv, err := cel.NewEnv(append(template.BaseCELExtensions(limits.CELExecutionLimits{}), cost.EnvOptions())...)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("failed to create base CEL environment: %w", err)
 	}
@@ -137,7 +139,7 @@ func buildCELEnvOn(
 
 // createBaseEnv creates the base CEL environment with standard extensions.
 func createBaseEnv() (*cel.Env, error) {
-	baseEnvOpts := template.BaseCELExtensions()
+	baseEnvOpts := append(template.BaseCELExtensions(limits.CELExecutionLimits{}), cost.EnvOptions())
 	baseEnvOpts = append(baseEnvOpts, context.CELExtensions()...)
 	return cel.NewEnv(baseEnvOpts...)
 }

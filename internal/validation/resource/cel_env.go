@@ -119,7 +119,7 @@ func ExtendEnvWithApplied(env *cel.Env) (*cel.Env, error) {
 // those are component-render-time concerns and have no meaning for resource
 // templates.
 func createBaseEnv() (*cel.Env, error) {
-	return cel.NewEnv(template.BaseCELExtensions()...)
+	return cel.NewEnv(append(template.BaseCELExtensions(limits.CELExecutionLimits{}), cost.EnvOptions())...)
 }
 
 // Estimate calculates the worst-case CEL cost of a ResourceTypeSpec.
