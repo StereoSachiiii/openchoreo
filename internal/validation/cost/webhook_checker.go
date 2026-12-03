@@ -244,11 +244,7 @@ func (c *WebhookCostChecker) CheckCreate(
 		return nil, nil
 	}
 
-	msg := fmt.Sprintf("%s %q CEL cost verdict: %s (estimated cost %d / budget %d)",
-		kind, name, est.Verdict, est.TotalCost, c.budget)
-	if diag := formatCostDiagnostics(est); diag != "" {
-		msg = fmt.Sprintf("%s\n%s", msg, diag)
-	}
+	msg := c.formatCreateMessage(kind, name, est)
 
 	if c.mode == ModeEnforce {
 		return nil, fmt.Errorf("%s", msg)
@@ -256,6 +252,30 @@ func (c *WebhookCostChecker) CheckCreate(
 	warnings := admission.Warnings{msg}
 	c.logAdmissionWarning(kind, name, outcome, warnings)
 	return warnings, nil
+}
+
+func (c *WebhookCostChecker) formatCreateMessage(kind, name string, est TemplateEstimate) string {
+	var header string
+	showSucceededBudget := false
+	switch {
+	case est.Verdict == VerdictUnknown:
+		header = fmt.Sprintf("%s %q CEL cost verdict: %s", kind, name, est.Verdict)
+	case est.TotalCost > c.budget:
+		header = fmt.Sprintf("%s %q CEL cost verdict: %s (estimated cost %d / budget %d)",
+			kind, name, est.Verdict, est.TotalCost, c.budget)
+	default:
+		header = fmt.Sprintf("%s %q CEL limit exceeded", kind, name)
+		showSucceededBudget = true
+	}
+
+	msg := header
+	if diag := formatCostDiagnostics(est); diag != "" {
+		msg = fmt.Sprintf("%s\n%s", msg, diag)
+	}
+	if showSucceededBudget {
+		msg = fmt.Sprintf("%s\nTotal render budget: %d / %d (succeeded)", msg, est.TotalCost, c.budget)
+	}
+	return msg
 }
 
 // CheckUpdate evaluates worst-case static compute cost upon resource update using the non-increasing ratchet.
@@ -307,6 +327,9 @@ func (c *WebhookCostChecker) CheckUpdate(
 	if diag := formatCostDiagnostics(newEst); diag != "" {
 		violMsg = fmt.Sprintf("%s\n%s", violMsg, diag)
 	}
+	if newEst.Verdict == VerdictOverBudget && newEst.TotalCost <= c.budget {
+		violMsg = fmt.Sprintf("%s\nTotal render budget: %d / %d (succeeded)", violMsg, newEst.TotalCost, c.budget)
+	}
 
 	if c.mode == ModeEnforce {
 		return nil, fmt.Errorf("%s", violMsg)
@@ -314,6 +337,13 @@ func (c *WebhookCostChecker) CheckUpdate(
 	warnings := admission.Warnings{violMsg}
 	c.logAdmissionWarning(kind, name, outcome, warnings)
 	return warnings, nil
+}
+
+func previousActual(prev *Violation) uint64 {
+	if prev == nil {
+		return 0
+	}
+	return prev.Actual
 }
 
 func formatRegressionReason(reg Regression) string {
@@ -331,18 +361,13 @@ func formatRegressionReason(reg Regression) string {
 		}
 		return fmt.Sprintf("expression at %s regressed from %d to %d", v.FieldPath, prev.Actual, v.Actual)
 	case ViolationKindRenderCap:
-		prevActual := uint64(0)
-		if prev != nil {
-			prevActual = prev.Actual
-		}
 		return fmt.Sprintf("worst-case forEach expansions %d exceeded render cap %d (old baseline: %d)",
-			v.Actual, v.Limit, prevActual)
+			v.Actual, v.Limit, previousActual(prev))
+	case ViolationKindPatchCap:
+		return fmt.Sprintf("worst-case patch operations %d exceeded patch limit %d (old baseline: %d)",
+			v.Actual, v.Limit, previousActual(prev))
 	case ViolationKindTotalBudget:
-		prevActual := uint64(0)
-		if prev != nil {
-			prevActual = prev.Actual
-		}
-		return fmt.Sprintf("estimated cost %d exceeded budget %d (old baseline: %d)", v.Actual, v.Limit, prevActual)
+		return fmt.Sprintf("estimated cost %d exceeded budget %d (old baseline: %d)", v.Actual, v.Limit, previousActual(prev))
 	default:
 		return fmt.Sprintf("violation on %s", v.Key)
 	}

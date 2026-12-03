@@ -231,4 +231,53 @@ func TestWebhookCostChecker(t *testing.T) {
 		require.NotEmpty(t, warnings)
 		assert.Contains(t, warnings[0], "allowed by ratchet")
 	})
+
+	t.Run("cap violations under total budget show succeeded budget footer on CREATE and UPDATE", func(t *testing.T) {
+		checker := cost.NewWebhookCostChecker(cost.WithMode(cost.ModeEnforce))
+		patchEst := func(ops uint64) cost.EstimateFunc {
+			return func(...cost.Option) (cost.TemplateEstimate, error) {
+				return cost.TemplateEstimate{
+					Verdict:   cost.VerdictOverBudget,
+					TotalCost: 8002,
+					Violations: []cost.Violation{{
+						Kind:   cost.ViolationKindPatchCap,
+						Key:    "template:patch_cap",
+						Actual: ops,
+						Limit:  2500,
+					}},
+				}, nil
+			}
+		}
+
+		_, err := checker.CheckCreate(ctx, "Trait", "patch-cap-trait", patchEst(3000))
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), `Trait "patch-cap-trait" CEL limit exceeded`)
+		assert.NotContains(t, err.Error(), "OVER BUDGET")
+		assert.Contains(t, err.Error(), "exceeded patch limit (2500)")
+		assert.Contains(t, err.Error(), "Total render budget: 8002 / 5000000 (succeeded)")
+
+		_, err = checker.CheckUpdate(ctx, "Trait", "patch-cap-trait", patchEst(3000), patchEst(4000))
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "worst-case patch operations 4000 exceeded patch limit 2500 (old baseline: 3000)")
+		assert.Contains(t, err.Error(), "Total render budget: 8002 / 5000000 (succeeded)")
+
+		unknownEst := func(...cost.Option) (cost.TemplateEstimate, error) {
+			return cost.TemplateEstimate{
+				Verdict:   cost.VerdictUnknown,
+				TotalCost: 20002,
+				Violations: []cost.Violation{{
+					Kind:       cost.ViolationKindExprUnknown,
+					Key:        "label-cm:forEach",
+					ResourceID: "label-cm",
+					FieldPath:  "resources[label-cm].forEach",
+					Expression: "metadata.labels",
+				}},
+			}, nil
+		}
+		_, err = checker.CheckCreate(ctx, "ComponentType", "unknown-ct", unknownEst)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), `ComponentType "unknown-ct" CEL cost verdict: UNKNOWN`)
+		assert.NotContains(t, err.Error(), "estimated cost 20002")
+		assert.NotContains(t, err.Error(), "Total render budget:")
+	})
 }

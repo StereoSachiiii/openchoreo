@@ -126,9 +126,10 @@ spec:
 
 #### 2. Nested comprehensions ($O(N^2)$ / $O(N^3)$)
 ```text
-ComponentType "heavy-app" CEL cost verdict: OVER BUDGET (estimated cost 2001001 / budget 5000000)
+ComponentType "heavy-app" CEL limit exceeded
 Violations & Remediation Guidance:
   * Resource "deployment" (resources[deployment].template...): expression "..." cost 2001001 / limit 1000000: cost exceeded single expression limit; simplify nested comprehensions or reduce collection bounds. Fix: reduce maxItems in openAPIV3Schema or split logic across separate resources
+Total render budget: 2001001 / 5000000 (succeeded)
 ```
 **Fix:** Avoid nesting `.map()` / `.filter()` over the same collection, or tighten `maxItems`
 on the outer and inner arrays so the product stays well below `1,000,000` units.
