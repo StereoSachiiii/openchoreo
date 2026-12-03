@@ -11,6 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 
 	openchoreodevv1alpha1 "github.com/openchoreo/openchoreo/api/v1alpha1"
+	"github.com/openchoreo/openchoreo/internal/limits"
 )
 
 const workloadTypeDeployment = "deployment"
@@ -1288,6 +1289,58 @@ var _ = Describe("ComponentRelease Webhook", func() {
 			// trait spec (ValidateTraitSpec).
 			Expect(err.Error()).To(ContainSubstring("spec.traits[0].spec.postRenderValidations"))
 			Expect(err.Error()).To(ContainSubstring("rule must return boolean"))
+		})
+	})
+
+	Context("Platform Schema Defaults", func() {
+		It("should enforce injected maxItems and note platform default bounds in the rejection error", func() {
+			sdValidator := Validator{
+				schemaDefaults: limits.SchemaDefaults{
+					Enabled:       true,
+					MaxItems:      2,
+					MaxProperties: 500,
+					MaxLength:     32768,
+				},
+			}
+			obj = validComponentRelease()
+			obj.Spec.ComponentType.Spec.Parameters = &openchoreodevv1alpha1.SchemaSection{
+				OpenAPIV3Schema: &runtime.RawExtension{
+					Raw: []byte(`{"type":"object","properties":{"hosts":{"type":"array","items":{"type":"string"}}}}`),
+				},
+			}
+			obj.Spec.ComponentProfile.Parameters = &runtime.RawExtension{
+				Raw: []byte(`{"hosts":["a","b","c"]}`),
+			}
+
+			_, err := sdValidator.ValidateCreate(ctx, obj)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("at most 2 items"))
+			Expect(err.Error()).To(ContainSubstring("(includes platform default bounds where omitted in the template schema)"))
+		})
+
+		It("should omit platform default note when schema bounds are explicitly declared", func() {
+			sdValidator := Validator{
+				schemaDefaults: limits.SchemaDefaults{
+					Enabled:       true,
+					MaxItems:      500,
+					MaxProperties: 500,
+					MaxLength:     32768,
+				},
+			}
+			obj = validComponentRelease()
+			obj.Spec.ComponentType.Spec.Parameters = &openchoreodevv1alpha1.SchemaSection{
+				OpenAPIV3Schema: &runtime.RawExtension{
+					Raw: []byte(`{"type":"object","additionalProperties":false,"properties":{"hosts":{"type":"array","maxItems":2,"items":{"type":"string","maxLength":64}}}}`),
+				},
+			}
+			obj.Spec.ComponentProfile.Parameters = &runtime.RawExtension{
+				Raw: []byte(`{"hosts":["a","b","c"]}`),
+			}
+
+			_, err := sdValidator.ValidateCreate(ctx, obj)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("at most 2 items"))
+			Expect(err.Error()).NotTo(ContainSubstring("includes platform default bounds"))
 		})
 	})
 
