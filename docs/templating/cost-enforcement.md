@@ -128,7 +128,8 @@ spec:
 ```text
 ComponentType "heavy-app" CEL limit exceeded
 Violations & Remediation Guidance:
-  * Resource "deployment" (resources[deployment].template...): expression "..." cost 2,001,001 / limit 1,000,000: cost exceeded single expression limit; simplify nested comprehensions or reduce collection bounds. Fix: reduce maxItems in openAPIV3Schema or split logic across separate resources
+  * Resource "deployment" (resources[deployment].template...): expression "..." cost 2,001,001 / limit 1,000,000: exceeds single-expression limit; reduce collection bounds (maxItems/maxProperties) in openAPIV3Schema or simplify the expression
+
 Total render budget: 2,001,001 / 5,000,000 (succeeded)
 ```
 **Fix:** Avoid nesting `.map()` / `.filter()` over the same collection, or tighten `maxItems`

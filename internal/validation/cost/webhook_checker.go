@@ -273,7 +273,7 @@ func (c *WebhookCostChecker) formatCreateMessage(kind, name string, est Template
 		msg = fmt.Sprintf("%s\n%s", msg, diag)
 	}
 	if showSucceededBudget {
-		msg = fmt.Sprintf("%s\nTotal render budget: %s / %s (succeeded)", msg, formatUint(est.TotalCost), formatUint(c.budget))
+		msg = fmt.Sprintf("%s\n\nTotal render budget: %s / %s (succeeded)", msg, formatUint(est.TotalCost), formatUint(c.budget))
 	}
 	return msg
 }
@@ -328,7 +328,7 @@ func (c *WebhookCostChecker) CheckUpdate(
 		violMsg = fmt.Sprintf("%s\n%s", violMsg, diag)
 	}
 	if newEst.Verdict == VerdictOverBudget && newEst.TotalCost <= c.budget {
-		violMsg = fmt.Sprintf("%s\nTotal render budget: %s / %s (succeeded)", violMsg, formatUint(newEst.TotalCost), formatUint(c.budget))
+		violMsg = fmt.Sprintf("%s\n\nTotal render budget: %s / %s (succeeded)", violMsg, formatUint(newEst.TotalCost), formatUint(c.budget))
 	}
 
 	if c.mode == ModeEnforce {

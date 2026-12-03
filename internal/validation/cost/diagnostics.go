@@ -70,10 +70,14 @@ func collectExpressionViolations(
 	for _, v := range estimate.Violations {
 		switch v.Kind {
 		case ViolationKindRenderCap:
-			details = append(details, fmt.Sprintf(
-				"  * Template worst-case forEach expansions (%s) exceeded render cap (%s); reduce maxItems/maxProperties in openAPIV3Schema across template resources",
+			msg := fmt.Sprintf(
+				"  * Template worst-case forEach expansions (%s) exceeded render cap (%s)",
 				formatUint(v.Actual), formatUint(v.Limit),
-			))
+			)
+			if contributors := formatTopLoopedResources(estimate.Resources, 5); contributors != "" {
+				msg += fmt.Sprintf(" across %s", contributors)
+			}
+			details = append(details, msg+"; reduce maxItems/maxProperties in openAPIV3Schema across template resources")
 		case ViolationKindPatchCap:
 			details = append(details, fmt.Sprintf(
 				"  * Template worst-case patch operations (%s) exceeded patch limit (%s); reduce patch operations or forEach bounds across spec.patches",
@@ -84,9 +88,9 @@ func collectExpressionViolations(
 			details = append(details, fmt.Sprintf("  * Resource %q: expression %q at %s evaluated as UNKNOWN (%s)",
 				v.ResourceID, v.Expression, v.FieldPath, hint))
 		case ViolationKindExprOverBudget:
-			reason, fix := formatExprOverBudgetDetails()
-			details = append(details, fmt.Sprintf("  * Resource %q (%s): expression %q cost %s / limit %s: %s. Fix: %s",
-				v.ResourceID, v.FieldPath, v.Expression, formatUint(v.Actual), formatUint(v.Limit), reason, fix))
+			details = append(details, fmt.Sprintf(
+				"  * Resource %q (%s): expression %q cost %s / limit %s: exceeds single-expression limit; reduce collection bounds (maxItems/maxProperties) in openAPIV3Schema or simplify the expression",
+				v.ResourceID, v.FieldPath, v.Expression, formatUint(v.Actual), formatUint(v.Limit)))
 		}
 		for _, mb := range v.MissingBounds {
 			key := mb.FieldPath + ":" + mb.MissingLimit
@@ -132,9 +136,36 @@ func formatUnknownHint(expr string) string {
 	return "platform field has no static size bound; avoid iterating it in forEach or comprehensions"
 }
 
-func formatExprOverBudgetDetails() (string, string) {
-	return "cost exceeded single expression limit; simplify nested comprehensions or reduce collection bounds",
-		"reduce maxItems in openAPIV3Schema or split logic across separate resources"
+func collectLoopedResources(resources []ResourceEstimate) []ResourceEstimate {
+	var looped []ResourceEstimate
+	for _, r := range resources {
+		if r.HasLoop && r.LoopBound > 0 {
+			looped = append(looped, r)
+		}
+	}
+	sort.Slice(looped, func(i, j int) bool {
+		if looped[i].LoopBound != looped[j].LoopBound {
+			return looped[i].LoopBound > looped[j].LoopBound
+		}
+		return looped[i].ID < looped[j].ID
+	})
+	return looped
+}
+
+func formatTopLoopedResources(resources []ResourceEstimate, topN int) string {
+	looped := collectLoopedResources(resources)
+	if len(looped) == 0 {
+		return ""
+	}
+	limit := min(topN, len(looped))
+	parts := make([]string, 0, limit)
+	for i := 0; i < limit; i++ {
+		parts = append(parts, fmt.Sprintf("%s (%s)", looped[i].ID, formatUint(looped[i].LoopBound)))
+	}
+	if len(looped) > limit {
+		return fmt.Sprintf("%s (+%d more)", strings.Join(parts, ", "), len(looped)-limit)
+	}
+	return strings.Join(parts, ", ")
 }
 
 type exprCostContribution struct {
