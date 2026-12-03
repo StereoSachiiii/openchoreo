@@ -24,12 +24,6 @@ func WithExpressionLimit(limit uint64) Option {
 	return func(c *budgetConfig) { c.expressionLimit = limit }
 }
 
-// WithBudgetFactor sets the multiplier scaling expressionLimit into the render budget.
-// Zero means DefaultCELBudgetFactor.
-func WithBudgetFactor(factor uint64) Option {
-	return func(c *budgetConfig) { c.budgetFactor = factor }
-}
-
 // WithForEachLimit sets the cumulative forEach expansion cap per render.
 // Zero means DefaultCELForEachLimit.
 func WithForEachLimit(limit uint64) Option {

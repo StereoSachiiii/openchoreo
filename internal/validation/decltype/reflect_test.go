@@ -346,7 +346,7 @@ func TestIsOmitempty(t *testing.T) {
 // TestPlatformBounds_CRDMarkersMatchLimits fails CI if any CRD-mirrored constant in
 // internal/limits/limits.go drifts from the embedded Workload CRD schema.
 func TestPlatformBounds_CRDMarkersMatchLimits(t *testing.T) {
-	b := ActiveWorkloadCRDBounds()
+	b := workloadBounds
 	assert.Equal(t, int64(1024), b.ImageLength, "workload.container.image drift")
 	assert.Equal(t, int64(32), b.Commands, "workload.container.command drift")
 	assert.Equal(t, int64(128), b.Args, "workload.container.args drift")
@@ -359,7 +359,7 @@ func TestPlatformBounds_CRDMarkersMatchLimits(t *testing.T) {
 }
 
 func TestActiveWorkloadCRDBounds(t *testing.T) {
-	b := ActiveWorkloadCRDBounds()
+	b := workloadBounds
 	assert.Positive(t, b.ImageLength)
 	assert.Positive(t, b.Commands)
 	assert.Positive(t, b.Args)

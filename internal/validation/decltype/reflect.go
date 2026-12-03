@@ -45,11 +45,6 @@ type WorkloadCRDBounds struct {
 
 var workloadBounds = mustExtractWorkloadCRDBounds()
 
-// ActiveWorkloadCRDBounds returns the bounds extracted from the embedded Workload CRD.
-func ActiveWorkloadCRDBounds() WorkloadCRDBounds {
-	return workloadBounds
-}
-
 func mustExtractWorkloadCRDBounds() WorkloadCRDBounds {
 	data, err := crdefs.FS.ReadFile("bases/openchoreo.dev_workloads.yaml")
 	if err != nil {
