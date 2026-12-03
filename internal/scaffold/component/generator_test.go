@@ -17,6 +17,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	corev1alpha1 "github.com/openchoreo/openchoreo/api/v1alpha1"
+	"github.com/openchoreo/openchoreo/internal/limits"
 	"github.com/openchoreo/openchoreo/internal/schema"
 )
 
@@ -216,7 +217,7 @@ func validateComponentParameters(t *testing.T, params map[string]any, componentT
 	}
 
 	// Convert schema to JSONSchema using OpenAPI v3 path (schemas are now in proper OpenAPI v3 format)
-	jsonSchema, err := schema.SectionToJSONSchema(componentType.Spec.Parameters)
+	jsonSchema, err := schema.SectionToJSONSchema(componentType.Spec.Parameters, limits.DefaultSchemaDefaults())
 	if err != nil {
 		t.Fatalf("failed to convert to JSON schema: %v", err)
 	}
@@ -257,7 +258,7 @@ func validateTraitParameters(t *testing.T, traitsSection []any, traits []*corev1
 		}
 
 		// Convert trait schema to JSONSchema using OpenAPI v3 path
-		jsonSchema, err := schema.SectionToJSONSchema(trait.Spec.Parameters)
+		jsonSchema, err := schema.SectionToJSONSchema(trait.Spec.Parameters, limits.DefaultSchemaDefaults())
 		if err != nil {
 			t.Fatalf("failed to convert Trait %s to JSON schema: %v", traitName, err)
 		}
@@ -284,7 +285,7 @@ func validateWorkflowParameters(t *testing.T, workflowSection map[string]any, wo
 	}
 
 	// Convert workflow schema to JSONSchema using OpenAPI v3 path
-	jsonSchema, err := schema.SectionToJSONSchema(workflow.Spec.Parameters)
+	jsonSchema, err := schema.SectionToJSONSchema(workflow.Spec.Parameters, limits.DefaultSchemaDefaults())
 	if err != nil {
 		t.Fatalf("failed to convert Workflow to JSON schema: %v", err)
 	}

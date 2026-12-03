@@ -5699,6 +5699,54 @@
       "required": [],
       "title": "webhookService",
       "type": "object"
+    },
+    "schemaDefaults": {
+      "additionalProperties": false,
+      "description": "Opt-in platform default bounds injected into OpenAPI v3 schemas when omitted by author",
+      "properties": {
+        "enabled": {
+          "default": null,
+          "description": "Enable platform default bounds injection. When null, the built-in default (false) or env var is used.",
+          "title": "enabled",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "maxItems": {
+          "default": null,
+          "description": "Platform default maxItems applied to OpenAPI array schemas when omitted by author (built-in default: 500)",
+          "minimum": 1,
+          "title": "maxItems",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "maxLength": {
+          "default": null,
+          "description": "Platform default maxLength applied to OpenAPI string schemas when omitted by author (built-in default: 32768)",
+          "minimum": 1,
+          "title": "maxLength",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "maxProperties": {
+          "default": null,
+          "description": "Platform default maxProperties applied to OpenAPI map/object schemas when omitted by author (built-in default: 500)",
+          "minimum": 1,
+          "title": "maxProperties",
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [],
+      "title": "schemaDefaults",
+      "type": "object"
     }
   },
   "required": [],

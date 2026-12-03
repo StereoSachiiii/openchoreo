@@ -8,7 +8,6 @@ import (
 	"crypto/tls"
 	"flag"
 	"fmt"
-	"math"
 	"os"
 	"strconv"
 	"time"
@@ -57,6 +56,7 @@ import (
 	"github.com/openchoreo/openchoreo/internal/controller/projectreleasebinding"
 	"github.com/openchoreo/openchoreo/internal/controller/projecttype"
 	"github.com/openchoreo/openchoreo/internal/controller/releasebinding"
+	coreconfig "github.com/openchoreo/openchoreo/internal/config"
 	"github.com/openchoreo/openchoreo/internal/controller/releaseline"
 	"github.com/openchoreo/openchoreo/internal/controller/renderedrelease"
 	"github.com/openchoreo/openchoreo/internal/controller/resource"
@@ -350,7 +350,6 @@ func main() {
 	var deploymentPlane string
 	var maxConcurrentReconciles int
 	var celLimits limits.CELExecutionLimits
-	var celListsRangeLimit uint64
 	var celCostMode string
 	var renderTimeout time.Duration
 	var secretRemoteKeyPrefix string
@@ -366,7 +365,7 @@ func main() {
 	celBudgetFactorDefault, celBudgetFactorEnvErr := getEnvUint("CEL_BUDGET_FACTOR", 0)
 	celForEachLimitDefault, celForEachLimitEnvErr := getEnvUint("CEL_FOREACH_LIMIT", 0)
 	celPatchLimitDefault, celPatchLimitEnvErr := getEnvUint("CEL_PATCH_LIMIT", 0)
-	celListsRangeLimitDefault, celListsRangeLimitEnvErr := getEnvUint("CEL_LISTS_RANGE_LIMIT", 0)
+	celListsRangeLimitDefault, celListsRangeLimitEnvErr := getEnvInt64("CEL_LISTS_RANGE_LIMIT", 0)
 	celCostModeDefault, celCostModeEnvErr := getEnvCostMode("CEL_COST_MODE", cost.ModeWarn)
 	renderTimeoutDefault, renderTimeoutEnvErr := getEnvDuration("RENDER_TIMEOUT", 0)
 	referencedConfigRolloutDefault, referencedConfigRolloutEnvErr := getEnvBoolStrict("REFERENCED_CONFIG_ROLLOUT", false)
@@ -374,6 +373,7 @@ func main() {
 		"RENDEREDRELEASE_STABLE_INTERVAL", renderedrelease.DefaultStableInterval)
 	rrProgressingIntervalDefault, rrProgressingIntervalEnvErr := getEnvDuration(
 		"RENDEREDRELEASE_PROGRESSING_INTERVAL", renderedrelease.DefaultProgressingInterval)
+
 	flag.StringVar(&metricsAddr, "metrics-bind-address", "0", "The address the metrics endpoint binds to. "+
 		"Use :8443 for HTTPS or :8080 for HTTP, or leave as 0 to disable the metrics service.")
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "The address the probe endpoint binds to.")
@@ -416,7 +416,7 @@ func main() {
 	flag.Uint64Var(&celLimits.PatchLimit, "cel-patch-limit", celPatchLimitDefault,
 		"Maximum cumulative trait JSON Patch operations applied across a single render pass. "+
 			"0 uses the built-in safe default. Defaults to the CEL_PATCH_LIMIT environment variable when set.")
-	flag.Uint64Var(&celListsRangeLimit, "cel-lists-range-limit", celListsRangeLimitDefault,
+	flag.Int64Var(&celLimits.ListsRangeLimit, "cel-lists-range-limit", celListsRangeLimitDefault,
 		"Maximum slice size allowed in CEL lists.range(). 0 uses the built-in safe default. "+
 			"Defaults to the CEL_LISTS_RANGE_LIMIT environment variable when set.")
 	flag.StringVar(&celCostMode, "cel-cost-mode", celCostModeDefault,
@@ -446,6 +446,26 @@ func main() {
 		"How long a RenderedRelease with transitioning resources waits before its next check, unless the "+
 			"release sets spec.progressingInterval. 20% jitter is added. Must be greater than 0. Defaults to "+
 			"the RENDEREDRELEASE_PROGRESSING_INTERVAL environment variable when set.")
+
+	sdDefaults := limits.DefaultSchemaDefaults()
+	sdEnabledDefault, sdEnabledEnvErr := getEnvBoolStrict("SCHEMA_DEFAULTS_ENABLED", sdDefaults.Enabled)
+	sdMaxItemsDefault, sdMaxItemsEnvErr := getEnvInt64("SCHEMA_DEFAULTS_MAX_ITEMS", sdDefaults.MaxItems)
+	sdMaxPropertiesDefault, sdMaxPropertiesEnvErr := getEnvInt64(
+		"SCHEMA_DEFAULTS_MAX_PROPERTIES", sdDefaults.MaxProperties)
+	sdMaxLengthDefault, sdMaxLengthEnvErr := getEnvInt64("SCHEMA_DEFAULTS_MAX_LENGTH", sdDefaults.MaxLength)
+	flag.BoolVar(&sdDefaults.Enabled, coreconfig.FlagSchemaDefaultsEnabled, sdEnabledDefault,
+		"Enable platform default bounds injection for openAPI schemas when omitted by author. "+
+			"Defaults to the SCHEMA_DEFAULTS_ENABLED environment variable when set.")
+	flag.Int64Var(&sdDefaults.MaxItems, coreconfig.FlagSchemaDefaultsMaxItems, sdMaxItemsDefault,
+		"Platform default maxItems applied to OpenAPI array schemas when omitted by author. "+
+			"Defaults to the SCHEMA_DEFAULTS_MAX_ITEMS environment variable when set.")
+	flag.Int64Var(&sdDefaults.MaxProperties, coreconfig.FlagSchemaDefaultsMaxProperties, sdMaxPropertiesDefault,
+		"Platform default maxProperties applied to OpenAPI property schemas when omitted by author. "+
+			"Defaults to the SCHEMA_DEFAULTS_MAX_PROPERTIES environment variable when set.")
+	flag.Int64Var(&sdDefaults.MaxLength, coreconfig.FlagSchemaDefaultsMaxLength, sdMaxLengthDefault,
+		"Platform default maxLength applied to strings in the OpenAPI schemas, when omitted by an author. "+
+			"Defaults to the SCHEMA_DEFAULTS_MAX_LENGTH environment variable when set.")
+
 	opts := zap.Options{
 		Development: true,
 	}
@@ -469,17 +489,20 @@ func main() {
 		{"CEL_PATCH_LIMIT", celPatchLimitEnvErr},
 		{"CEL_LISTS_RANGE_LIMIT", celListsRangeLimitEnvErr},
 		{"CEL_COST_MODE", celCostModeEnvErr},
+		{"SCHEMA_DEFAULTS_ENABLED", sdEnabledEnvErr},
+		{"SCHEMA_DEFAULTS_MAX_ITEMS", sdMaxItemsEnvErr},
+		{"SCHEMA_DEFAULTS_MAX_PROPERTIES", sdMaxPropertiesEnvErr},
+		{"SCHEMA_DEFAULTS_MAX_LENGTH", sdMaxLengthEnvErr},
 	} {
 		if envCheck.err != nil {
 			setupLog.Error(envCheck.err, "invalid "+envCheck.name)
 			os.Exit(1)
 		}
 	}
-	if celListsRangeLimit > math.MaxInt64 {
-		setupLog.Error(nil, "CEL lists range limit exceeds int64", "limit", celListsRangeLimit)
+	if celLimits.ListsRangeLimit < 0 {
+		setupLog.Error(nil, "CEL lists range limit cannot be negative", "limit", celLimits.ListsRangeLimit)
 		os.Exit(1)
 	}
-	celLimits.ListsRangeLimit = int64(celListsRangeLimit)
 	celLimits = celLimits.Resolve()
 	parsedCostMode, err := cost.ParseMode(celCostMode)
 	if err != nil {
@@ -516,6 +539,10 @@ func main() {
 	}
 	if err := validateRequeueInterval(rrIntervals.progressing); err != nil {
 		setupLog.Error(err, "invalid --renderedrelease-progressing-interval")
+		os.Exit(1)
+	}
+	if err := sdDefaults.Validate(); err != nil {
+		setupLog.Error(err, "invalid schema defaults configuration")
 		os.Exit(1)
 	}
 
@@ -651,6 +678,7 @@ func main() {
 		costOpts := []cost.Option{
 			cost.WithLimits(celLimits),
 			cost.WithMode(parsedCostMode),
+			cost.WithSchemaDefaults(sdDefaults),
 		}
 		webhookSetups := []struct {
 			name  string
@@ -671,7 +699,9 @@ func main() {
 			{"ClusterTrait", func(m ctrl.Manager) error {
 				return clustertraitwebhook.SetupClusterTraitWebhookWithManager(m, costOpts...)
 			}},
-			{"ComponentRelease", componentreleasewebhook.SetupComponentReleaseWebhookWithManager},
+			{"ComponentRelease", func(m ctrl.Manager) error {
+				return componentreleasewebhook.SetupComponentReleaseWebhookWithManager(m, sdDefaults)
+			}},
 			{"ReleaseBinding", releasebindingwebhook.SetupReleaseBindingWebhookWithManager},
 			{"ResourceType", func(m ctrl.Manager) error {
 				return resourcetypewebhook.SetupResourceTypeWebhookWithManager(m, costOpts...)
@@ -679,7 +709,9 @@ func main() {
 			{"ClusterResourceType", func(m ctrl.Manager) error {
 				return clusterresourcetypewebhook.SetupClusterResourceTypeWebhookWithManager(m, costOpts...)
 			}},
-			{"ResourceRelease", resourcereleasewebhook.SetupResourceReleaseWebhookWithManager},
+			{"ResourceRelease", func(m ctrl.Manager) error {
+				return resourcereleasewebhook.SetupResourceReleaseWebhookWithManager(m, sdDefaults)
+			}},
 			{"EndpointType", func(m ctrl.Manager) error {
 				return endpointtypewebhook.SetupEndpointTypeWebhookWithManager(m, costOpts...)
 			}},
@@ -770,6 +802,20 @@ func getEnvCostMode(key string, defaultValue cost.Mode) (string, error) {
 		return "", fmt.Errorf("parse %s=%q: %w", key, value, err)
 	}
 	return string(mode), nil
+}
+
+// getEnvInt64 retrieves an int64 environment variable, returning a default if
+// unset and an error if malformed.
+func getEnvInt64(key string, defaultValue int64) (int64, error) {
+	value := os.Getenv(key)
+	if value == "" {
+		return defaultValue, nil
+	}
+	parsed, err := strconv.ParseInt(value, 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("parse %s=%q: %w", key, value, err)
+	}
+	return parsed, nil
 }
 
 // getEnvUint retrieves an unsigned integer environment variable, returning a default if

@@ -14,13 +14,15 @@ import (
 
 	openchoreov1alpha1 "github.com/openchoreo/openchoreo/api/v1alpha1"
 	"github.com/openchoreo/openchoreo/internal/openchoreo-api/services"
+	"github.com/openchoreo/openchoreo/internal/limits"
 	"github.com/openchoreo/openchoreo/internal/schema"
 )
 
 // clusterProjectTypeService handles cluster project type business logic without authorization checks.
 type clusterProjectTypeService struct {
 	k8sClient client.Client
-	logger    *slog.Logger
+	logger         *slog.Logger
+	schemaDefaults limits.SchemaDefaults
 }
 
 var _ Service = (*clusterProjectTypeService)(nil)
@@ -31,10 +33,15 @@ var clusterProjectTypeTypeMeta = metav1.TypeMeta{
 }
 
 // NewService creates a new cluster project type service without authorization.
-func NewService(k8sClient client.Client, logger *slog.Logger) Service {
+func NewService(k8sClient client.Client, logger *slog.Logger, sd ...limits.SchemaDefaults) Service {
+	defaults := limits.DefaultSchemaDefaults()
+	if len(sd) > 0 {
+		defaults = sd[0]
+	}
 	return &clusterProjectTypeService{
-		k8sClient: k8sClient,
-		logger:    logger,
+		k8sClient:      k8sClient,
+		logger:         logger,
+		schemaDefaults: defaults,
 	}
 }
 
@@ -177,7 +184,7 @@ func (s *clusterProjectTypeService) GetClusterProjectTypeSchema(ctx context.Cont
 		return nil, err
 	}
 
-	rawSchema, err := schema.SectionToRawJSONSchema(cpt.Spec.Parameters)
+	rawSchema, err := schema.SectionToRawJSONSchema(cpt.Spec.Parameters, s.schemaDefaults)
 	if err != nil {
 		return nil, fmt.Errorf("failed to convert to JSON schema: %w", err)
 	}

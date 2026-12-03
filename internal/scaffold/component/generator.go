@@ -118,6 +118,7 @@ import (
 	extv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 
 	corev1alpha1 "github.com/openchoreo/openchoreo/api/v1alpha1"
+	"github.com/openchoreo/openchoreo/internal/limits"
 	openchoreoschema "github.com/openchoreo/openchoreo/internal/schema"
 )
 
@@ -195,14 +196,14 @@ func NewGenerator(
 	workflow *corev1alpha1.Workflow,
 	opts *Options,
 ) (*Generator, error) {
-	componentSchema, err := openchoreoschema.SectionToJSONSchema(componentType.Spec.Parameters)
+	componentSchema, err := openchoreoschema.SectionToJSONSchema(componentType.Spec.Parameters, limits.DefaultSchemaDefaults())
 	if err != nil {
 		return nil, fmt.Errorf("processing component schema: %w", err)
 	}
 
 	traitSchemas := make(map[string]*extv1.JSONSchemaProps)
 	for _, trait := range traits {
-		traitSchema, err := openchoreoschema.SectionToJSONSchema(trait.Spec.Parameters)
+		traitSchema, err := openchoreoschema.SectionToJSONSchema(trait.Spec.Parameters, limits.DefaultSchemaDefaults())
 		if err != nil {
 			return nil, fmt.Errorf("processing trait %s schema: %w", trait.Name, err)
 		}
@@ -214,7 +215,7 @@ func NewGenerator(
 	if workflow != nil {
 		workflowName = workflow.Name
 		if workflow.Spec.Parameters.GetRaw() != nil {
-			workflowSchema, err = openchoreoschema.SectionToJSONSchema(workflow.Spec.Parameters)
+			workflowSchema, err = openchoreoschema.SectionToJSONSchema(workflow.Spec.Parameters, limits.DefaultSchemaDefaults())
 			if err != nil {
 				return nil, fmt.Errorf("processing workflow schema: %w", err)
 			}

@@ -15,6 +15,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/openchoreo/openchoreo/api/v1alpha1"
+	"github.com/openchoreo/openchoreo/internal/limits"
 	"github.com/openchoreo/openchoreo/internal/pipeline/component/schemaextract"
 	"github.com/openchoreo/openchoreo/internal/releaseline"
 	"github.com/openchoreo/openchoreo/internal/schema"
@@ -440,7 +441,7 @@ type SchemaBundle struct {
 func BuildStructuralSchemas(input *SchemaInput) (*SchemaBundle, *SchemaBundle, error) {
 	// Build parameters schema bundle
 	var parametersBundle *SchemaBundle
-	structural, jsonSchema, err := schema.ResolveSectionToBundle(input.ParametersSchema)
+	structural, jsonSchema, err := schema.ResolveSectionToBundle(input.ParametersSchema, limits.DefaultSchemaDefaults())
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to create parameters schema: %w", err)
 	}
@@ -453,7 +454,7 @@ func BuildStructuralSchemas(input *SchemaInput) (*SchemaBundle, *SchemaBundle, e
 
 	// Build environmentConfigs schema bundle
 	var envConfigsBundle *SchemaBundle
-	structural, jsonSchema, err = schema.ResolveSectionToBundle(input.EnvironmentConfigsSchema)
+	structural, jsonSchema, err = schema.ResolveSectionToBundle(input.EnvironmentConfigsSchema, limits.DefaultSchemaDefaults())
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to create environmentConfigs schema: %w", err)
 	}

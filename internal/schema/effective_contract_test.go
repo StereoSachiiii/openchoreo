@@ -1,0 +1,130 @@
+// Copyright 2026 The OpenChoreo Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package schema_test
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/openchoreo/openchoreo/internal/limits"
+	"github.com/openchoreo/openchoreo/internal/schema"
+)
+
+func TestEffective_ParityContract(t *testing.T) {
+	rawComplexSchema := map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"unboundedArray": map[string]any{
+				"type": "array",
+				"items": map[string]any{
+					"type": "string",
+				},
+			},
+			"unboundedMap": map[string]any{
+				"type": "object",
+				"additionalProperties": map[string]any{
+					"type": "string",
+				},
+			},
+			"hybridObject": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"fixed": map[string]any{"type": "string"},
+				},
+				"additionalProperties": map[string]any{
+					"type": "string",
+				},
+			},
+			"unboundedString": map[string]any{
+				"type": "string",
+			},
+			"enumString": map[string]any{
+				"type": "string",
+				"enum": []any{"ready", "pending", "failed"},
+			},
+			"explicitArray": map[string]any{
+				"type":     "array",
+				"maxItems": int64(10),
+				"items":    map[string]any{"type": "string", "maxLength": int64(50)},
+			},
+			"untypedNode": map[string]any{},
+		},
+	}
+
+	t.Run("when Enabled is false, zero bounds injected and applied is empty", func(t *testing.T) {
+		cfg := limits.SchemaDefaults{Enabled: false}
+		eff, err := schema.NewEffective(rawComplexSchema, cfg)
+		require.NoError(t, err)
+
+		assert.Empty(t, eff.Applied())
+
+		st, err := eff.Structural()
+		require.NoError(t, err)
+		assert.Nil(t, st.Properties["unboundedArray"].ValueValidation.MaxItems)
+		assert.Nil(t, st.Properties["unboundedString"].ValueValidation.MaxLength)
+
+		js, err := eff.JSONSchema()
+		require.NoError(t, err)
+		assert.Nil(t, js.Properties["unboundedArray"].MaxItems)
+		assert.Nil(t, js.Properties["unboundedString"].MaxLength)
+	})
+
+	t.Run("when Enabled is true, bounds injected across all representations with exact parity", func(t *testing.T) {
+		cfg := limits.SchemaDefaults{
+			Enabled:       true,
+			MaxItems:      100,
+			MaxProperties: 50,
+			MaxLength:     1024,
+		}
+		eff, err := schema.NewEffective(rawComplexSchema, cfg)
+		require.NoError(t, err)
+
+		applied := eff.Applied()
+		assert.NotEmpty(t, applied)
+
+		st, err := eff.Structural()
+		require.NoError(t, err)
+
+		js, err := eff.JSONSchema()
+		require.NoError(t, err)
+
+		raw := eff.Raw()
+		require.NotNil(t, raw)
+
+		// 1. Array bounds parity
+		assert.Equal(t, int64(100), *st.Properties["unboundedArray"].ValueValidation.MaxItems)
+		assert.Equal(t, int64(100), *js.Properties["unboundedArray"].MaxItems)
+
+		// 2. String bounds parity
+		assert.Equal(t, int64(1024), *st.Properties["unboundedString"].ValueValidation.MaxLength)
+		assert.Equal(t, int64(1024), *js.Properties["unboundedString"].MaxLength)
+
+		// 3. Enum string skipped (not overwritten)
+		assert.Nil(t, st.Properties["enumString"].ValueValidation.MaxLength)
+		assert.Nil(t, js.Properties["enumString"].MaxLength)
+
+		// 4. Explicit bounds skipped (not overwritten)
+		assert.Equal(t, int64(10), *st.Properties["explicitArray"].ValueValidation.MaxItems)
+		assert.Equal(t, int64(10), *js.Properties["explicitArray"].MaxItems)
+		assert.Equal(t, int64(50), *st.Properties["explicitArray"].Items.ValueValidation.MaxLength)
+
+		// 5. Hybrid object maxProperties = bounds + numProps (50 + 1 = 51)
+		assert.Equal(t, int64(51), *st.Properties["hybridObject"].ValueValidation.MaxProperties)
+		assert.Equal(t, int64(51), *js.Properties["hybridObject"].MaxProperties)
+
+		// 6. Runtime validation enforces injected bounds
+		validPayload := map[string]any{
+			"unboundedString": "hello world",
+		}
+		assert.NoError(t, schema.ValidateWithJSONSchema(validPayload, js))
+
+		invalidPayload := map[string]any{
+			"unboundedString": strings.Repeat("a", 1025),
+		}
+		assert.Error(t, schema.ValidateWithJSONSchema(invalidPayload, js))
+	})
+}

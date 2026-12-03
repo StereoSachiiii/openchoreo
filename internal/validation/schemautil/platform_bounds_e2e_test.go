@@ -12,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation/field"
 
 	"github.com/openchoreo/openchoreo/api/v1alpha1"
+	"github.com/openchoreo/openchoreo/internal/limits"
 	"github.com/openchoreo/openchoreo/internal/validation/cost"
 	"github.com/openchoreo/openchoreo/internal/validation/endpoint"
 	"github.com/openchoreo/openchoreo/internal/validation/resource"
@@ -33,7 +34,7 @@ func TestSharedTreeEstimator_SingleExpressionLimit(t *testing.T) {
 	section := &v1alpha1.SchemaSection{
 		OpenAPIV3Schema: &runtime.RawExtension{Raw: rawSchema},
 	}
-	paramSchema, _, pErrs := schemautil.ExtractAndValidateSchemas(section, nil, field.NewPath("spec"))
+	paramSchema, _, _, pErrs := schemautil.ExtractAndValidateSchemas(section, nil, field.NewPath("spec"), limits.DefaultSchemaDefaults())
 	require.Empty(t, pErrs)
 
 	// Single expression with cost ~3.14M (> 1M single-expression limit, < 5M cumulative budget)
@@ -113,7 +114,7 @@ func TestAllOfIntersectionTakesTightestBound(t *testing.T) {
 		OpenAPIV3Schema: &runtime.RawExtension{Raw: rawSchema},
 	}
 
-	structural, _, sErrs := schemautil.ExtractAndValidateSchemas(section, nil, field.NewPath("spec"))
+	structural, _, _, sErrs := schemautil.ExtractAndValidateSchemas(section, nil, field.NewPath("spec"), limits.DefaultSchemaDefaults())
 	require.Empty(t, sErrs)
 
 	dt := schemautil.SchemaToDeclType(structural, "Parameters")

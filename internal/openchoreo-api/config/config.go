@@ -11,6 +11,7 @@ import (
 
 	"github.com/openchoreo/openchoreo/internal/auditconfig"
 	coreconfig "github.com/openchoreo/openchoreo/internal/config"
+	"github.com/openchoreo/openchoreo/internal/limits"
 	apiaudit "github.com/openchoreo/openchoreo/internal/openchoreo-api/audit"
 )
 
@@ -38,6 +39,8 @@ type Config struct {
 	// ResourceTree defines how the release resource tree walks from a root
 	// workload resource down to its children.
 	ResourceTree ResourceTreeConfig `koanf:"resource_tree"`
+	// SchemaDefaults defines opt-in default bounds for OpenAPI schemas.
+	SchemaDefaults limits.SchemaDefaults `koanf:"schema_defaults"`
 }
 
 // Defaults returns the default configuration.
@@ -53,14 +56,19 @@ func Defaults() Config {
 		Audit:            AuditDefaults(),
 		RemoteConnect:    RemoteConnectDefaults(),
 		ResourceTree:     ResourceTreeDefaults(),
+		SchemaDefaults:   limits.DefaultSchemaDefaults(),
 	}
 }
 
 // flagMappings maps CLI flag names to config paths.
 var flagMappings = map[string]string{
-	"server-bind-address": "server.bind_address",
-	"server-port":         "server.port",
-	"log-level":           "logging.level",
+	"server-bind-address":                      "server.bind_address",
+	"server-port":                              "server.port",
+	"log-level":                                "logging.level",
+	coreconfig.FlagSchemaDefaultsEnabled:       "schema_defaults.enabled",
+	coreconfig.FlagSchemaDefaultsMaxItems:      "schema_defaults.max_items",
+	coreconfig.FlagSchemaDefaultsMaxProperties: "schema_defaults.max_properties",
+	coreconfig.FlagSchemaDefaultsMaxLength:     "schema_defaults.max_length",
 }
 
 // NewLoader creates a configuration loader with all sources loaded.
@@ -92,6 +100,9 @@ func NewLoader(configPath string, flags *pflag.FlagSet) (*coreconfig.Loader, err
 	// unset, so it alone gets a strict, unknown-key-rejecting decode.
 	if err := loader.UnmarshalStrict("audit", new(AuditConfig)); err != nil {
 		return nil, fmt.Errorf("invalid audit config: %w", err)
+	}
+	if err := loader.UnmarshalStrict("schema_defaults", new(limits.SchemaDefaults)); err != nil {
+		return nil, fmt.Errorf("invalid schema_defaults config: %w", err)
 	}
 
 	return loader, nil

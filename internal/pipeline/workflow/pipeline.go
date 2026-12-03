@@ -292,7 +292,7 @@ func (p *Pipeline) BuildCELContext(input *RenderInput) (map[string]any, error) {
 
 // buildParameters builds the developer parameters with defaults applied from the Workflow schema.
 func (p *Pipeline) buildParameters(input *RenderInput) (map[string]any, error) {
-	structural, err := schema.ResolveSectionToStructural(input.Workflow.Spec.Parameters)
+	structural, err := schema.ResolveSectionToStructural(input.Workflow.Spec.Parameters, limits.DefaultSchemaDefaults())
 	if err != nil {
 		return nil, fmt.Errorf("failed to build structural schema: %w", err)
 	}

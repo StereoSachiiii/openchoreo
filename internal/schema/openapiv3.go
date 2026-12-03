@@ -11,94 +11,71 @@ import (
 	apiext "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions"
 	extv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apiextschema "k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
+
+	"github.com/openchoreo/openchoreo/internal/limits"
 )
 
-// OpenAPIV3ToStructural resolves $refs and converts an openAPIV3Schema to a
+// OpenAPIV3ToStructural resolves $refs, applies platform defaults if enabled, and converts an openAPIV3Schema to a
 // Kubernetes structural schema. Used by webhooks and pipeline for validation and defaulting.
-func OpenAPIV3ToStructural(rawSchema map[string]any) (*apiextschema.Structural, error) {
-	internalSchema, err := openAPIV3ToInternal(rawSchema)
+func OpenAPIV3ToStructural(rawSchema map[string]any, cfg limits.SchemaDefaults) (*apiextschema.Structural, error) {
+	eff, err := NewEffective(rawSchema, cfg)
 	if err != nil {
 		return nil, err
 	}
-
-	structural, err := apiextschema.NewStructural(internalSchema)
-	if err != nil {
-		return nil, fmt.Errorf("failed to build structural schema: %w", err)
+	if eff == nil {
+		return nil, nil
 	}
-	return structural, nil
+	return eff.Structural()
 }
 
-// OpenAPIV3ToJSONSchema resolves $refs and converts an openAPIV3Schema to
-// v1 JSONSchemaProps for API responses. Note: arbitrary vendor extensions (x-*)
-// are NOT preserved because extv1.JSONSchemaProps does not support them.
-// Use OpenAPIV3ToResolvedSchema for API responses that need vendor extensions.
-func OpenAPIV3ToJSONSchema(rawSchema map[string]any) (*extv1.JSONSchemaProps, error) {
-	resolved, err := ResolveRefs(rawSchema)
-	if err != nil {
-		return nil, fmt.Errorf("failed to resolve $ref: %w", err)
-	}
-
-	v1Schema, err := mapToV1JSONSchema(resolved)
+// OpenAPIV3ToJSONSchema resolves $refs, applies platform defaults if enabled, and converts an openAPIV3Schema to
+// v1 JSONSchemaProps for API responses.
+func OpenAPIV3ToJSONSchema(rawSchema map[string]any, cfg limits.SchemaDefaults) (*extv1.JSONSchemaProps, error) {
+	eff, err := NewEffective(rawSchema, cfg)
 	if err != nil {
 		return nil, err
 	}
-
-	sortRequiredFields(v1Schema)
-	return v1Schema, nil
+	if eff == nil {
+		return nil, nil
+	}
+	return eff.JSONSchema()
 }
 
-// OpenAPIV3ToResolvedSchema resolves $refs and removes $defs, returning the resolved
-// schema as a raw map. Unlike OpenAPIV3ToJSONSchema, this preserves all vendor
-// extensions (x-*) since it does not convert through extv1.JSONSchemaProps.
-// Use this for API responses where vendor extensions must be returned to the frontend.
-func OpenAPIV3ToResolvedSchema(rawSchema map[string]any) (map[string]any, error) {
-	resolved, err := ResolveRefs(rawSchema)
+// OpenAPIV3ToResolvedSchema resolves $refs, applies platform defaults if enabled, and removes $defs,
+// returning the resolved schema as a raw map. Preserves vendor extensions (x-*).
+func OpenAPIV3ToResolvedSchema(rawSchema map[string]any, cfg limits.SchemaDefaults) (map[string]any, error) {
+	eff, err := NewEffective(rawSchema, cfg)
 	if err != nil {
-		return nil, fmt.Errorf("failed to resolve $ref: %w", err)
+		return nil, err
 	}
-	return resolved, nil
+	if eff == nil {
+		return nil, nil
+	}
+	return eff.Raw(), nil
 }
 
 // OpenAPIV3ToStructuralAndJSONSchema returns both structural and JSON schema formats
-// from an openAPIV3Schema in one pass. Used by pipeline context (BuildStructuralSchemas).
-func OpenAPIV3ToStructuralAndJSONSchema(rawSchema map[string]any) (*apiextschema.Structural, *extv1.JSONSchemaProps, error) {
-	resolved, err := ResolveRefs(rawSchema)
+// from an openAPIV3Schema in one pass using the single Effective entry point.
+func OpenAPIV3ToStructuralAndJSONSchema(rawSchema map[string]any, cfg limits.SchemaDefaults) (*apiextschema.Structural, *extv1.JSONSchemaProps, error) {
+	eff, err := NewEffective(rawSchema, cfg)
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to resolve $ref: %w", err)
+		return nil, nil, err
+	}
+	if eff == nil {
+		return nil, nil, nil
 	}
 
-	// For structural: strip vendor extensions (K8s rejects x-* keys)
-	stripped := StripVendorExtensions(resolved)
-	internalSchema, err := mapToInternalJSONSchema(stripped)
+	st, err := eff.Structural()
 	if err != nil {
 		return nil, nil, err
 	}
 
-	structural, err := apiextschema.NewStructural(internalSchema)
-	if err != nil {
-		return nil, nil, fmt.Errorf("failed to build structural schema: %w", err)
-	}
-
-	// For JSON schema: preserve vendor extensions
-	v1Schema, err := mapToV1JSONSchema(resolved)
+	js, err := eff.JSONSchema()
 	if err != nil {
 		return nil, nil, err
 	}
 
-	sortRequiredFields(v1Schema)
-	return structural, v1Schema, nil
-}
-
-// openAPIV3ToInternal resolves refs, strips vendor extensions, and converts to internal type.
-func openAPIV3ToInternal(rawSchema map[string]any) (*apiext.JSONSchemaProps, error) {
-	resolved, err := ResolveRefs(rawSchema)
-	if err != nil {
-		return nil, fmt.Errorf("failed to resolve $ref: %w", err)
-	}
-
-	stripped := StripVendorExtensions(resolved)
-
-	return mapToInternalJSONSchema(stripped)
+	return st, js, nil
 }
 
 // mapToInternalJSONSchema marshals a map to JSON and unmarshals into internal JSONSchemaProps.

@@ -61,8 +61,8 @@ func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (adm
 	allErrs := field.ErrorList{}
 
 	// Extract and validate schemas, getting structural schemas for CEL validation
-	paramSchema, envSchema, schemaErrs := schemautil.ExtractAndValidateSchemas(
-		ct.Spec.Parameters, ct.Spec.EnvironmentConfigs, field.NewPath("spec"),
+	paramSchema, envSchema, boundWarnings, schemaErrs := schemautil.ExtractAndValidateSchemas(
+		ct.Spec.Parameters, ct.Spec.EnvironmentConfigs, field.NewPath("spec"), v.costChecker.SchemaDefaults(),
 	)
 	allErrs = append(allErrs, schemaErrs...)
 
@@ -81,7 +81,7 @@ func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (adm
 		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
 			return component.EstimateTrait(ct.Spec.ToTraitSpec(), paramSchema, envSchema, opts...)
 		})
-	return costWarnings, err
+	return append(boundWarnings, costWarnings...), err
 }
 
 // ValidateUpdate implements webhook.CustomValidator so a webhook will be registered for the type ClusterTrait.
@@ -99,8 +99,8 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 	allErrs := field.ErrorList{}
 
 	// Extract and validate schemas, getting structural schemas for CEL validation
-	paramSchema, envSchema, schemaErrs := schemautil.ExtractAndValidateSchemas(
-		newClusterTrait.Spec.Parameters, newClusterTrait.Spec.EnvironmentConfigs, field.NewPath("spec"),
+	paramSchema, envSchema, boundWarnings, schemaErrs := schemautil.ExtractAndValidateSchemas(
+		newClusterTrait.Spec.Parameters, newClusterTrait.Spec.EnvironmentConfigs, field.NewPath("spec"), v.costChecker.SchemaDefaults(),
 	)
 	allErrs = append(allErrs, schemaErrs...)
 
@@ -122,7 +122,7 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 	costWarnings, err := v.costChecker.CheckUpdate(ctx, "ClusterTrait", newClusterTrait.GetName(),
 		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
 			oldParamSchema, oldEnvSchema, err := schemautil.ExtractSchemasStrict(
-				oldCT.Spec.Parameters, oldCT.Spec.EnvironmentConfigs,
+				oldCT.Spec.Parameters, oldCT.Spec.EnvironmentConfigs, v.costChecker.SchemaDefaults(),
 			)
 			if err != nil {
 				return cost.TemplateEstimate{}, err
@@ -133,7 +133,7 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 			return component.EstimateTrait(newClusterTrait.Spec.ToTraitSpec(), paramSchema, envSchema, opts...)
 		},
 	)
-	return costWarnings, err
+	return append(boundWarnings, costWarnings...), err
 }
 
 // ValidateDelete implements webhook.CustomValidator so a webhook will be registered for the type ClusterTrait.

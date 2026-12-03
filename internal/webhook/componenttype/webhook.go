@@ -18,6 +18,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	openchoreodevv1alpha1 "github.com/openchoreo/openchoreo/api/v1alpha1"
+	"github.com/openchoreo/openchoreo/internal/limits"
 	"github.com/openchoreo/openchoreo/internal/validation/component"
 	"github.com/openchoreo/openchoreo/internal/validation/cost"
 	"github.com/openchoreo/openchoreo/internal/validation/schemautil"
@@ -59,7 +60,7 @@ func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (adm
 	}
 	componenttypelog.Info("Validation for ComponentType upon creation", "name", componenttype.GetName())
 
-	paramSchema, envSchema, allErrs := validateComponentType(componenttype)
+	paramSchema, envSchema, boundWarnings, allErrs := validateComponentType(componenttype, v.costChecker.SchemaDefaults())
 
 	if len(allErrs) > 0 {
 		return nil, apierrors.NewInvalid(componenttype.GroupVersionKind().GroupKind(), componenttype.GetName(), allErrs)
@@ -69,7 +70,7 @@ func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (adm
 		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
 			return component.EstimateComponentType(componenttype.Spec, paramSchema, envSchema, opts...)
 		})
-	return costWarnings, err
+	return append(boundWarnings, costWarnings...), err
 }
 
 // ValidateUpdate implements webhook.CustomValidator so a webhook will be registered for the type ComponentType.
@@ -87,7 +88,7 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 
 	// Note: spec.workloadType immutability is enforced by CEL rules in the CRD schema
 
-	paramSchema, envSchema, allErrs := validateComponentType(newComponentType)
+	paramSchema, envSchema, boundWarnings, allErrs := validateComponentType(newComponentType, v.costChecker.SchemaDefaults())
 
 	if len(allErrs) > 0 {
 		return nil, apierrors.NewInvalid(newComponentType.GroupVersionKind().GroupKind(), newComponentType.GetName(), allErrs)
@@ -100,7 +101,7 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 	costWarnings, err := v.costChecker.CheckUpdate(ctx, "ComponentType", newComponentType.GetName(),
 		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
 			oldParamSchema, oldEnvSchema, err := schemautil.ExtractSchemasStrict(
-				oldComponentType.Spec.Parameters, oldComponentType.Spec.EnvironmentConfigs,
+				oldComponentType.Spec.Parameters, oldComponentType.Spec.EnvironmentConfigs, v.costChecker.SchemaDefaults(),
 			)
 			if err != nil {
 				return cost.TemplateEstimate{}, err
@@ -111,7 +112,7 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 			return component.EstimateComponentType(newComponentType.Spec, paramSchema, envSchema, opts...)
 		},
 	)
-	return costWarnings, err
+	return append(boundWarnings, costWarnings...), err
 }
 
 // ValidateDelete implements webhook.CustomValidator so a webhook will be registered for the type ComponentType.
@@ -127,12 +128,12 @@ func (v *Validator) ValidateDelete(ctx context.Context, obj runtime.Object) (adm
 }
 
 // validateComponentType performs all validation for a ComponentType.
-func validateComponentType(ct *openchoreodevv1alpha1.ComponentType) (*apiextschema.Structural, *apiextschema.Structural, field.ErrorList) {
+func validateComponentType(ct *openchoreodevv1alpha1.ComponentType, schemaDefaults limits.SchemaDefaults) (*apiextschema.Structural, *apiextschema.Structural, admission.Warnings, field.ErrorList) {
 	allErrs := field.ErrorList{}
 
 	// Extract and validate schemas, getting structural schemas for CEL validation
-	paramSchema, envSchema, schemaErrs := schemautil.ExtractAndValidateSchemas(
-		ct.Spec.Parameters, ct.Spec.EnvironmentConfigs, field.NewPath("spec"),
+	paramSchema, envSchema, boundWarnings, schemaErrs := schemautil.ExtractAndValidateSchemas(
+		ct.Spec.Parameters, ct.Spec.EnvironmentConfigs, field.NewPath("spec"), schemaDefaults,
 	)
 	allErrs = append(allErrs, schemaErrs...)
 
@@ -162,7 +163,7 @@ func validateComponentType(ct *openchoreodevv1alpha1.ComponentType) (*apiextsche
 		ct.Spec.AllowedEndpoints, field.NewPath("spec", "allowedEndpoints"),
 	)...)
 
-	return paramSchema, envSchema, allErrs
+	return paramSchema, envSchema, boundWarnings, allErrs
 }
 
 // validateResourceStructure validates resource templates and ensures workloadType matches a resource kind

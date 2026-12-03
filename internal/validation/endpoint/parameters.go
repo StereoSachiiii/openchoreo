@@ -12,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 
 	"github.com/openchoreo/openchoreo/api/v1alpha1"
+	"github.com/openchoreo/openchoreo/internal/limits"
 	"github.com/openchoreo/openchoreo/internal/schema"
 )
 
@@ -29,7 +30,7 @@ func ValidateValues(section *v1alpha1.SchemaSection, raw *runtime.RawExtension) 
 		return nil
 	}
 
-	structural, jsonSchema, err := schema.ResolveSectionToBundle(section)
+	structural, jsonSchema, err := schema.ResolveSectionToBundle(section, limits.DefaultSchemaDefaults())
 	if err != nil {
 		return fmt.Errorf("invalid schema: %w", err)
 	}

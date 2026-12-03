@@ -5,6 +5,8 @@ package schema
 
 import (
 	"testing"
+
+	"github.com/openchoreo/openchoreo/internal/limits"
 )
 
 func TestOpenAPIV3ToStructural_Primitives(t *testing.T) {
@@ -22,7 +24,7 @@ func TestOpenAPIV3ToStructural_Primitives(t *testing.T) {
 		},
 	}
 
-	structural, err := OpenAPIV3ToStructural(schema)
+	structural, err := OpenAPIV3ToStructural(schema, limits.DefaultSchemaDefaults())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -56,7 +58,7 @@ func TestOpenAPIV3ToStructural_WithRefs(t *testing.T) {
 		},
 	}
 
-	structural, err := OpenAPIV3ToStructural(schema)
+	structural, err := OpenAPIV3ToStructural(schema, limits.DefaultSchemaDefaults())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -86,7 +88,7 @@ func TestOpenAPIV3ToJSONSchema_Primitives(t *testing.T) {
 		"required": []any{"name"},
 	}
 
-	jsonSchema, err := OpenAPIV3ToJSONSchema(schema)
+	jsonSchema, err := OpenAPIV3ToJSONSchema(schema, limits.DefaultSchemaDefaults())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -122,7 +124,7 @@ func TestOpenAPIV3ToJSONSchema_VendorExtensionsLost(t *testing.T) {
 
 	// extv1.JSONSchemaProps does NOT preserve arbitrary x-* extensions.
 	// Use OpenAPIV3ToResolvedSchema for API responses that need them.
-	jsonSchema, err := OpenAPIV3ToJSONSchema(schema)
+	jsonSchema, err := OpenAPIV3ToJSONSchema(schema, limits.DefaultSchemaDefaults())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -156,7 +158,7 @@ func TestOpenAPIV3ToStructural_VendorExtensionsStripped(t *testing.T) {
 	// Structural path should work even with vendor extensions in input.
 	// stripVendorExtensions removes x-* keys before conversion so that
 	// Kubernetes structural schema validation does not reject them.
-	structural, err := OpenAPIV3ToStructural(schema)
+	structural, err := OpenAPIV3ToStructural(schema, limits.DefaultSchemaDefaults())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -191,7 +193,7 @@ func TestOpenAPIV3ToStructuralAndJSONSchema(t *testing.T) {
 		"required": []any{"image"},
 	}
 
-	structural, jsonSchema, err := OpenAPIV3ToStructuralAndJSONSchema(schema)
+	structural, jsonSchema, err := OpenAPIV3ToStructuralAndJSONSchema(schema, limits.DefaultSchemaDefaults())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -231,7 +233,7 @@ func TestOpenAPIV3ToStructural_NestedObject(t *testing.T) {
 		},
 	}
 
-	structural, err := OpenAPIV3ToStructural(schema)
+	structural, err := OpenAPIV3ToStructural(schema, limits.DefaultSchemaDefaults())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -260,7 +262,7 @@ func TestOpenAPIV3ToStructural_ArrayItems(t *testing.T) {
 		},
 	}
 
-	structural, err := OpenAPIV3ToStructural(schema)
+	structural, err := OpenAPIV3ToStructural(schema, limits.DefaultSchemaDefaults())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -286,7 +288,7 @@ func TestOpenAPIV3ToStructural_Enum(t *testing.T) {
 		},
 	}
 
-	structural, err := OpenAPIV3ToStructural(schema)
+	structural, err := OpenAPIV3ToStructural(schema, limits.DefaultSchemaDefaults())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -311,7 +313,7 @@ func TestOpenAPIV3ToStructural_MapType(t *testing.T) {
 		},
 	}
 
-	structural, err := OpenAPIV3ToStructural(schema)
+	structural, err := OpenAPIV3ToStructural(schema, limits.DefaultSchemaDefaults())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -330,7 +332,7 @@ func TestOpenAPIV3ToStructural_EmptySchema(t *testing.T) {
 		"type": "object",
 	}
 
-	structural, err := OpenAPIV3ToStructural(schema)
+	structural, err := OpenAPIV3ToStructural(schema, limits.DefaultSchemaDefaults())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -396,7 +398,7 @@ func TestOpenAPIV3ToStructural_ArrayOfObjects(t *testing.T) {
 		},
 	}
 
-	structural, err := OpenAPIV3ToStructural(schema)
+	structural, err := OpenAPIV3ToStructural(schema, limits.DefaultSchemaDefaults())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -436,7 +438,7 @@ func TestOpenAPIV3ToStructural_BooleanAndNumber(t *testing.T) {
 		},
 	}
 
-	structural, err := OpenAPIV3ToStructural(schema)
+	structural, err := OpenAPIV3ToStructural(schema, limits.DefaultSchemaDefaults())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -474,7 +476,7 @@ func TestOpenAPIV3ToStructural_PatternAndFormat(t *testing.T) {
 		},
 	}
 
-	structural, err := OpenAPIV3ToStructural(schema)
+	structural, err := OpenAPIV3ToStructural(schema, limits.DefaultSchemaDefaults())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -514,7 +516,7 @@ func TestOpenAPIV3ToStructural_NestedDefaultsThroughRefs(t *testing.T) {
 		},
 	}
 
-	structural, err := OpenAPIV3ToStructural(schema)
+	structural, err := OpenAPIV3ToStructural(schema, limits.DefaultSchemaDefaults())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -555,7 +557,7 @@ func TestOpenAPIV3_DefaultsApplied(t *testing.T) {
 		},
 	}
 
-	structural, err := OpenAPIV3ToStructural(schema)
+	structural, err := OpenAPIV3ToStructural(schema, limits.DefaultSchemaDefaults())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -593,7 +595,7 @@ func TestOpenAPIV3ToResolvedSchema_PreservesVendorExtensions(t *testing.T) {
 		},
 	}
 
-	resolved, err := OpenAPIV3ToResolvedSchema(schema)
+	resolved, err := OpenAPIV3ToResolvedSchema(schema, limits.DefaultSchemaDefaults())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -650,7 +652,7 @@ func TestOpenAPIV3ToResolvedSchema_VendorExtensionsWithRefSiblings(t *testing.T)
 		},
 	}
 
-	resolved, err := OpenAPIV3ToResolvedSchema(schema)
+	resolved, err := OpenAPIV3ToResolvedSchema(schema, limits.DefaultSchemaDefaults())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -700,7 +702,7 @@ func TestOpenAPIV3ToResolvedSchema_NestedVendorExtensions(t *testing.T) {
 		"x-openchoreo-form-layout": "tabs",
 	}
 
-	resolved, err := OpenAPIV3ToResolvedSchema(schema)
+	resolved, err := OpenAPIV3ToResolvedSchema(schema, limits.DefaultSchemaDefaults())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -743,7 +745,7 @@ func TestOpenAPIV3ToResolvedSchema_DoesNotMutateInput(t *testing.T) {
 		},
 	}
 
-	_, err := OpenAPIV3ToResolvedSchema(schema)
+	_, err := OpenAPIV3ToResolvedSchema(schema, limits.DefaultSchemaDefaults())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -769,7 +771,7 @@ func TestOpenAPIV3ToStructural_RequiredFieldValidation(t *testing.T) {
 		"required": []any{"name", "image"},
 	}
 
-	structural, err := OpenAPIV3ToStructural(schema)
+	structural, err := OpenAPIV3ToStructural(schema, limits.DefaultSchemaDefaults())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -829,7 +831,7 @@ func TestOpenAPIV3ToResolvedSchema_DeeplyNestedVendorExtensions(t *testing.T) {
 		"x-top-level": "root",
 	}
 
-	resolved, err := OpenAPIV3ToResolvedSchema(schema)
+	resolved, err := OpenAPIV3ToResolvedSchema(schema, limits.DefaultSchemaDefaults())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -872,7 +874,7 @@ func TestOpenAPIV3ToStructural_OnlyAdditionalProperties(t *testing.T) {
 		"additionalProperties": map[string]any{"type": "string"},
 	}
 
-	structural, err := OpenAPIV3ToStructural(schema)
+	structural, err := OpenAPIV3ToStructural(schema, limits.DefaultSchemaDefaults())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -907,7 +909,7 @@ func TestOpenAPIV3ToJSONSchema_DescriptionPreserved(t *testing.T) {
 		},
 	}
 
-	jsonSchema, err := OpenAPIV3ToJSONSchema(schema)
+	jsonSchema, err := OpenAPIV3ToJSONSchema(schema, limits.DefaultSchemaDefaults())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -944,7 +946,7 @@ func TestOpenAPIV3ToResolvedSchema_NoVendorExtensions(t *testing.T) {
 		"required": []any{"name"},
 	}
 
-	resolved, err := OpenAPIV3ToResolvedSchema(schema)
+	resolved, err := OpenAPIV3ToResolvedSchema(schema, limits.DefaultSchemaDefaults())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -978,7 +980,7 @@ func TestOpenAPIV3ToJSONSchema_EmptyDefs(t *testing.T) {
 		},
 	}
 
-	jsonSchema, err := OpenAPIV3ToJSONSchema(schema)
+	jsonSchema, err := OpenAPIV3ToJSONSchema(schema, limits.DefaultSchemaDefaults())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1009,7 +1011,7 @@ func TestOpenAPIV3ToStructural_FormatField(t *testing.T) {
 		},
 	}
 
-	structural, err := OpenAPIV3ToStructural(schema)
+	structural, err := OpenAPIV3ToStructural(schema, limits.DefaultSchemaDefaults())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1080,7 +1082,7 @@ func TestOpenAPIV3ToStructuralAndJSONSchema_WithVendorExtensions(t *testing.T) {
 		},
 	}
 
-	structural, jsonSchema, err := OpenAPIV3ToStructuralAndJSONSchema(schema)
+	structural, jsonSchema, err := OpenAPIV3ToStructuralAndJSONSchema(schema, limits.DefaultSchemaDefaults())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1192,7 +1194,7 @@ func TestOpenAPIV3ToStructural_XKubernetesPreserveUnknownFields(t *testing.T) {
 		},
 	}
 
-	structural, err := OpenAPIV3ToStructural(schema)
+	structural, err := OpenAPIV3ToStructural(schema, limits.DefaultSchemaDefaults())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1230,7 +1232,7 @@ func TestOpenAPIV3ToJSONSchema_RequiredFieldsSorted(t *testing.T) {
 		"required": []any{"z_field", "a_field", "m_field"},
 	}
 
-	jsonSchema, err := OpenAPIV3ToJSONSchema(schema)
+	jsonSchema, err := OpenAPIV3ToJSONSchema(schema, limits.DefaultSchemaDefaults())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

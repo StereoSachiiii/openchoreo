@@ -62,6 +62,9 @@ spec:
         imagePullPolicy: {{ .Values.openchoreoApi.image.pullPolicy }}
         args:
           - --config=/etc/openchoreo/config.yaml
+          {{- with (include "openchoreo-control-plane.schemaDefaultsArgs" .) }}
+          {{- . | nindent 10 }}
+          {{- end }}
         ports:
         - containerPort: {{ .Values.openchoreoApi.config.server.port | default 8080 }}
           name: http

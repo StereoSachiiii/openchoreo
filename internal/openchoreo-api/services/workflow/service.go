@@ -14,6 +14,7 @@ import (
 
 	openchoreov1alpha1 "github.com/openchoreo/openchoreo/api/v1alpha1"
 	"github.com/openchoreo/openchoreo/internal/openchoreo-api/services"
+	"github.com/openchoreo/openchoreo/internal/limits"
 	"github.com/openchoreo/openchoreo/internal/schema"
 )
 
@@ -25,16 +26,22 @@ var workflowTypeMeta = metav1.TypeMeta{
 // workflowService handles workflow-related business logic without authorization checks.
 type workflowService struct {
 	k8sClient client.Client
-	logger    *slog.Logger
+	logger         *slog.Logger
+	schemaDefaults limits.SchemaDefaults
 }
 
 var _ Service = (*workflowService)(nil)
 
 // NewService creates a new workflow service without authorization.
-func NewService(k8sClient client.Client, logger *slog.Logger) Service {
+func NewService(k8sClient client.Client, logger *slog.Logger, sd ...limits.SchemaDefaults) Service {
+	defaults := limits.DefaultSchemaDefaults()
+	if len(sd) > 0 {
+		defaults = sd[0]
+	}
 	return &workflowService{
-		k8sClient: k8sClient,
-		logger:    logger,
+		k8sClient:      k8sClient,
+		logger:         logger,
+		schemaDefaults: defaults,
 	}
 }
 
@@ -101,7 +108,7 @@ func (s *workflowService) GetWorkflowSchema(ctx context.Context, namespaceName, 
 	}
 
 	// Convert to raw JSON Schema map, preserving vendor extensions (x-*) for frontend consumers
-	rawSchema, err := schema.SectionToRawJSONSchema(wf.Spec.Parameters)
+	rawSchema, err := schema.SectionToRawJSONSchema(wf.Spec.Parameters, s.schemaDefaults)
 	if err != nil {
 		return nil, fmt.Errorf("failed to convert to JSON schema: %w", err)
 	}

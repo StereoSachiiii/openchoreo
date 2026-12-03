@@ -18,6 +18,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	openchoreodevv1alpha1 "github.com/openchoreo/openchoreo/api/v1alpha1"
+	"github.com/openchoreo/openchoreo/internal/limits"
 	"github.com/openchoreo/openchoreo/internal/validation/cost"
 	"github.com/openchoreo/openchoreo/internal/validation/schemautil"
 	workflowvalidation "github.com/openchoreo/openchoreo/internal/validation/workflow"
@@ -71,7 +72,7 @@ func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (adm
 	}
 	clusterworkflowlog.Info("Validation for ClusterWorkflow upon creation", "name", cwf.GetName())
 
-	paramSchema, allErrs := validateClusterWorkflowWithSchema(cwf)
+	paramSchema, boundWarnings, allErrs := validateClusterWorkflowWithSchema(cwf, v.costChecker.SchemaDefaults())
 
 	if len(allErrs) > 0 {
 		return nil, apierrors.NewInvalid(cwf.GroupVersionKind().GroupKind(), cwf.GetName(), allErrs)
@@ -81,7 +82,7 @@ func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (adm
 		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
 			return workflowvalidation.Estimate(toWorkflowSpec(cwf.Spec), paramSchema, opts...)
 		})
-	return costWarnings, err
+	return append(boundWarnings, costWarnings...), err
 }
 
 // ValidateUpdate implements webhook.CustomValidator so a webhook will be registered for the type ClusterWorkflow.
@@ -96,7 +97,7 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 	}
 	clusterworkflowlog.Info("Validation for ClusterWorkflow upon update", "name", newCwf.GetName())
 
-	paramSchema, allErrs := validateClusterWorkflowWithSchema(newCwf)
+	paramSchema, boundWarnings, allErrs := validateClusterWorkflowWithSchema(newCwf, v.costChecker.SchemaDefaults())
 
 	if len(allErrs) > 0 {
 		return nil, apierrors.NewInvalid(newCwf.GroupVersionKind().GroupKind(), newCwf.GetName(), allErrs)
@@ -108,7 +109,7 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 
 	costWarnings, err := v.costChecker.CheckUpdate(ctx, "ClusterWorkflow", newCwf.GetName(),
 		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
-			oldParamSchema, _, err := schemautil.ExtractSchemasStrict(oldCwf.Spec.Parameters, nil)
+			oldParamSchema, _, err := schemautil.ExtractSchemasStrict(oldCwf.Spec.Parameters, nil, v.costChecker.SchemaDefaults())
 			if err != nil {
 				return cost.TemplateEstimate{}, err
 			}
@@ -118,7 +119,7 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 			return workflowvalidation.Estimate(toWorkflowSpec(newCwf.Spec), paramSchema, opts...)
 		},
 	)
-	return costWarnings, err
+	return append(boundWarnings, costWarnings...), err
 }
 
 // ValidateDelete implements webhook.CustomValidator so a webhook will be registered for the type ClusterWorkflow.
@@ -147,7 +148,7 @@ func (d *Defaulter) Default(_ context.Context, obj runtime.Object) error {
 }
 
 // validateClusterWorkflowWithSchema performs validation and returns the parameters schema.
-func validateClusterWorkflowWithSchema(cwf *openchoreodevv1alpha1.ClusterWorkflow) (*apiextschema.Structural, field.ErrorList) {
+func validateClusterWorkflowWithSchema(cwf *openchoreodevv1alpha1.ClusterWorkflow, schemaDefaults limits.SchemaDefaults) (*apiextschema.Structural, admission.Warnings, field.ErrorList) {
 	allErrs := field.ErrorList{}
 
 	// ClusterWorkflow scoping constraint: workflowPlaneRef.kind must be ClusterWorkflowPlane
@@ -161,10 +162,10 @@ func validateClusterWorkflowWithSchema(cwf *openchoreodevv1alpha1.ClusterWorkflo
 	}
 
 	// Reuse shared validation logic
-	paramSchema, sharedErrs := workflowwebhook.ValidateWorkflowSpecWithSchema(
-		cwf.Spec.RunTemplate, cwf.Spec.Resources, cwf.Spec.ExternalRefs, cwf.Spec.Parameters,
+	paramSchema, boundWarnings, sharedErrs := workflowwebhook.ValidateWorkflowSpecWithSchema(
+		cwf.Spec.RunTemplate, cwf.Spec.Resources, cwf.Spec.ExternalRefs, cwf.Spec.Parameters, schemaDefaults,
 	)
 	allErrs = append(allErrs, sharedErrs...)
 
-	return paramSchema, allErrs
+	return paramSchema, boundWarnings, allErrs
 }

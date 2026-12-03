@@ -27,6 +27,7 @@ import (
 	gatewayClient "github.com/openchoreo/openchoreo/internal/clients/gateway"
 	kubernetesClient "github.com/openchoreo/openchoreo/internal/clients/kubernetes"
 	coreconfig "github.com/openchoreo/openchoreo/internal/config"
+	"github.com/openchoreo/openchoreo/internal/limits"
 	"github.com/openchoreo/openchoreo/internal/logging"
 	"github.com/openchoreo/openchoreo/internal/openchoreo-api/api/gen"
 	openapihandlers "github.com/openchoreo/openchoreo/internal/openchoreo-api/api/handlers"
@@ -80,6 +81,7 @@ func main() {
 		bootLogger.Error("Failed to unmarshal configuration", "error", err)
 		os.Exit(1)
 	}
+
 	if err := cfg.ValidateWithRaw(loader); err != nil {
 		var validationErrs coreconfig.ValidationErrors
 		if errors.As(err, &validationErrs) {
@@ -89,6 +91,11 @@ func main() {
 		} else {
 			bootLogger.Error("Invalid configuration", "error", err)
 		}
+		os.Exit(1)
+	}
+
+	if err := cfg.SchemaDefaults.Validate(); err != nil {
+		bootLogger.Error("Invalid schema defaults configuration", "error", err)
 		os.Exit(1)
 	}
 
@@ -188,7 +195,7 @@ func main() {
 	// Initialize all handler services
 	services := handlerservices.NewServices(
 		k8sClient, runtime.pap, runtime.pdp, planeClientProvider, cfg.SecretManagement, logger, gwClient,
-		webhookProcessor, cfg.ResourceTree, cfg.Audit,
+		webhookProcessor, cfg.ResourceTree, cfg.Audit, cfg.SchemaDefaults,
 	)
 
 	// Initialize OpenAPI handlers
@@ -406,6 +413,17 @@ func setupFlags() (*pflag.FlagSet, *cliFlags) {
 	// Direct flags - bound to variables for immediate use
 	flags.StringVar(&cli.configPath, "config", "", "Path to config file")
 	flags.BoolVar(&cli.dumpConfig, "dump-config", false, "Print loaded configuration and exit")
+
+	// Schema default bounds flags (synced with controller-manager)
+	sdDefaults := limits.DefaultSchemaDefaults()
+	flags.Bool(coreconfig.FlagSchemaDefaultsEnabled, sdDefaults.Enabled,
+		"Enable platform default bounds injection for openAPI schemas when omitted by author")
+	flags.Int64(coreconfig.FlagSchemaDefaultsMaxItems, sdDefaults.MaxItems,
+		"Platform default maxItems applied to OpenAPI array schemas when omitted by author")
+	flags.Int64(coreconfig.FlagSchemaDefaultsMaxProperties, sdDefaults.MaxProperties,
+		"Platform default maxProperties applied to OpenAPI property schemas when omitted by author")
+	flags.Int64(coreconfig.FlagSchemaDefaultsMaxLength, sdDefaults.MaxLength,
+		"Platform default maxLength applied to strings in the OpenAPI schemas when omitted by an author")
 
 	return flags, cli
 }

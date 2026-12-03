@@ -17,6 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	openchoreodevv1alpha1 "github.com/openchoreo/openchoreo/api/v1alpha1"
+	"github.com/openchoreo/openchoreo/internal/limits"
 	"github.com/openchoreo/openchoreo/internal/schema"
 	resourcevalidation "github.com/openchoreo/openchoreo/internal/validation/resource"
 )
@@ -30,9 +31,13 @@ var omitValue = field.OmitValueType{}
 
 // SetupResourceReleaseWebhookWithManager registers the validating webhook for
 // ResourceRelease in the manager.
-func SetupResourceReleaseWebhookWithManager(mgr ctrl.Manager) error {
+func SetupResourceReleaseWebhookWithManager(mgr ctrl.Manager, sd ...limits.SchemaDefaults) error {
+	v := &Validator{schemaDefaults: limits.DefaultSchemaDefaults()}
+	if len(sd) > 0 {
+		v.schemaDefaults = sd[0]
+	}
 	return ctrl.NewWebhookManagedBy(mgr, &openchoreodevv1alpha1.ResourceRelease{}).
-		WithCustomValidator(&Validator{}).
+		WithCustomValidator(v).
 		Complete()
 }
 
@@ -40,7 +45,9 @@ func SetupResourceReleaseWebhookWithManager(mgr ctrl.Manager) error {
 
 // Validator validates ResourceRelease resources.
 // +kubebuilder:object:generate=false
-type Validator struct{}
+type Validator struct {
+	schemaDefaults limits.SchemaDefaults
+}
 
 var _ webhook.CustomValidator = &Validator{}
 
@@ -55,7 +62,7 @@ func (v *Validator) ValidateCreate(_ context.Context, obj runtime.Object) (admis
 	resourcereleaselog.Info("Validation for ResourceRelease upon creation", "name", rr.GetName())
 
 	allErrs := field.ErrorList{}
-	allErrs = append(allErrs, validateParametersAgainstSnapshot(rr)...)
+	allErrs = append(allErrs, v.validateParametersAgainstSnapshot(rr)...)
 	allErrs = append(allErrs, validateEmbeddedResourceType(rr)...)
 
 	if len(allErrs) > 0 {
@@ -93,7 +100,7 @@ func (v *Validator) ValidateDelete(_ context.Context, obj runtime.Object) (admis
 // embedded snapshot's parameters.openAPIV3Schema. Mirrors
 // internal/webhook/componentrelease/webhook.go::validateParamsAgainstSchema —
 // the snapshot lives on the same object, so no cross-CRD lookup is needed.
-func validateParametersAgainstSnapshot(rr *openchoreodevv1alpha1.ResourceRelease) field.ErrorList {
+func (v *Validator) validateParametersAgainstSnapshot(rr *openchoreodevv1alpha1.ResourceRelease) field.ErrorList {
 	section := rr.Spec.ResourceType.Spec.Parameters
 	if section == nil {
 		return nil
@@ -106,7 +113,7 @@ func validateParametersAgainstSnapshot(rr *openchoreodevv1alpha1.ResourceRelease
 
 	fieldPath := field.NewPath("spec", "parameters")
 
-	jsonSchema, err := schema.SectionToJSONSchema(section)
+	jsonSchema, err := schema.SectionToJSONSchema(section, v.schemaDefaults)
 	if err != nil {
 		return field.ErrorList{field.Invalid(fieldPath, omitValue,
 			fmt.Sprintf("ResourceType snapshot has invalid parameters schema: %v", err))}

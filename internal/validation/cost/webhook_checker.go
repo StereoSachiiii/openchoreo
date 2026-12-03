@@ -14,6 +14,8 @@ import (
 	ctrlLog "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
+
+	"github.com/openchoreo/openchoreo/internal/limits"
 )
 
 var costLog = ctrlLog.Log.WithName("cel-cost-webhook")
@@ -126,13 +128,14 @@ func outcomeForError(err error) string {
 
 // WebhookCostChecker executes admission cost analysis and update ratchets.
 type WebhookCostChecker struct {
-	mode         Mode
-	timeout      time.Duration
-	exprLimit    uint64
-	budget       uint64
-	forEachLimit uint64
-	patchLimit   uint64
-	sem          chan struct{}
+	mode           Mode
+	timeout        time.Duration
+	exprLimit      uint64
+	budget         uint64
+	forEachLimit   uint64
+	patchLimit     uint64
+	sem            chan struct{}
+	schemaDefaults limits.SchemaDefaults
 }
 
 // NewWebhookCostChecker creates a cost checker configured via opts.
@@ -149,14 +152,23 @@ func NewWebhookCostChecker(opts ...Option) *WebhookCostChecker {
 		timeout = DefaultCostTimeout
 	}
 	return &WebhookCostChecker{
-		mode:         mode,
-		timeout:      timeout,
-		exprLimit:    cfg.expressionLimit,
-		budget:       cfg.budget,
-		forEachLimit: cfg.forEachLimit,
-		patchLimit:   cfg.patchLimit,
-		sem:          make(chan struct{}, defaultMaxConcurrentEstimations),
+		mode:           mode,
+		timeout:        timeout,
+		exprLimit:      cfg.expressionLimit,
+		budget:         cfg.budget,
+		forEachLimit:   cfg.forEachLimit,
+		patchLimit:     cfg.patchLimit,
+		sem:            make(chan struct{}, defaultMaxConcurrentEstimations),
+		schemaDefaults: cfg.schemaDefaults,
 	}
+}
+
+// SchemaDefaults returns the configured platform schema defaults for this webhook.
+func (c *WebhookCostChecker) SchemaDefaults() limits.SchemaDefaults {
+	if c == nil {
+		return limits.DefaultSchemaDefaults()
+	}
+	return c.schemaDefaults
 }
 
 func (c *WebhookCostChecker) estOptions() []Option {

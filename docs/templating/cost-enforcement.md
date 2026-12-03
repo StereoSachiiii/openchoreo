@@ -314,6 +314,10 @@ Settings are cluster-wide, applied to the admission webhooks and rendering recon
 | `--cel-lists-range-limit` | `CEL_LISTS_RANGE_LIMIT` | `controllerManager.manager.celListsRangeLimit` | `0` (built-in `10000`) | `null` |
 | `--render-timeout` | `RENDER_TIMEOUT` | `controllerManager.manager.renderTimeout` | `0` (disabled) | `"0"` |
 | `--cel-cost-mode` | `CEL_COST_MODE` | `controllerManager.manager.celCostMode` | `warn` (`warn`, `enforce`, `off`) | `null` |
+| `--schema-defaults-enabled` | `SCHEMA_DEFAULTS_ENABLED` / `OC_API__SCHEMA_DEFAULTS__ENABLED` | `schemaDefaults.enabled` | `false` | `null` |
+| `--schema-defaults-max-items` | `SCHEMA_DEFAULTS_MAX_ITEMS` / `OC_API__SCHEMA_DEFAULTS__MAX_ITEMS` | `schemaDefaults.maxItems` | `500` | `null` |
+| `--schema-defaults-max-properties` | `SCHEMA_DEFAULTS_MAX_PROPERTIES` / `OC_API__SCHEMA_DEFAULTS__MAX_PROPERTIES` | `schemaDefaults.maxProperties` | `500` | `null` |
+| `--schema-defaults-max-length` | `SCHEMA_DEFAULTS_MAX_LENGTH` / `OC_API__SCHEMA_DEFAULTS__MAX_LENGTH` | `schemaDefaults.maxLength` | `32768` | `null` |
 
 `0` means "use the built-in limit" (`limits.DefaultCELExpressionLimit` in `internal/limits/limits.go`).
 When the chart value is `null` (the default), the flag is omitted so the controller uses its
@@ -338,14 +342,18 @@ escape hatch for a legitimate template, not a tuning knob.
 
 ## Non-breaking rollout guide
 
-To adopt admission cost enforcement on an existing cluster without disrupting template authors:
+To adopt admission cost enforcement and optional `schemaDefaults` on an existing cluster without disrupting template authors:
 
-1. **Upgrade with defaults (`celCostMode: null` -> built-in `warn`):**
+1. **Upgrade with defaults (`celCostMode: null` -> built-in `warn`, `schemaDefaults.enabled: null` -> built-in `false`):**
    - No `CREATE` or `UPDATE` is rejected. Runtime guards (`2,000,000` per expression, `2,000,000` per render, `10,000` `forEach` / `patches`) protect controllers immediately.
    - Admission emits Kubernetes warnings and Prometheus metrics (`openchoreo_cel_cost_validation_total`) for any template that is `OVER BUDGET`.
-2. **Audit and add missing bounds (still in `warn` mode):**
+2. **Audit and choose a bounding strategy (still in `warn` mode):**
    - Inspect admission warnings and webhook logs for flagged templates.
-   - Add explicit `maxItems`, `maxProperties`, or `maxLength` at the field paths reported in the warning messages.
+   - Either add explicit `maxItems`, `maxProperties`, or `maxLength` at the field paths reported in the warnings, **or** enable opt-in cluster-wide defaults:
+     ```bash
+     helm upgrade --reuse-values --set schemaDefaults.enabled=true ...
+     ```
+     This injects `500` / `500` / `32,768` wherever authors omitted bounds and emits one aggregated warning per CR. Verify no existing workloads exceed those limits (or tune `schemaDefaults.maxItems` / `maxProperties` / `maxLength` first).
 3. **Enable enforcement (`enforce`):**
    - Flip via Helm (`helm upgrade --reuse-values --set controllerManager.manager.celCostMode=enforce ...`). Avoid mixing `kubectl set env` with Helm-managed deployments, because an explicit `--cel-cost-mode` flag overrides `CEL_COST_MODE`.
    - **Legacy templates keep working:** On `UPDATE`, the ratchet only blocks edits that worsen cost or add new violations. Metadata edits and cost-neutral/cost-reducing edits still succeed. New `CREATE`s must fit within budget.

@@ -61,8 +61,8 @@ func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (adm
 	allErrs := field.ErrorList{}
 
 	// Extract and validate schemas, getting structural schemas for CEL validation
-	paramSchema, envSchema, schemaErrs := schemautil.ExtractAndValidateSchemas(
-		trait.Spec.Parameters, trait.Spec.EnvironmentConfigs, field.NewPath("spec"),
+	paramSchema, envSchema, boundWarnings, schemaErrs := schemautil.ExtractAndValidateSchemas(
+		trait.Spec.Parameters, trait.Spec.EnvironmentConfigs, field.NewPath("spec"), v.costChecker.SchemaDefaults(),
 	)
 	allErrs = append(allErrs, schemaErrs...)
 
@@ -81,7 +81,7 @@ func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (adm
 		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
 			return component.EstimateTrait(trait.Spec, paramSchema, envSchema, opts...)
 		})
-	return costWarnings, err
+	return append(boundWarnings, costWarnings...), err
 }
 
 // ValidateUpdate implements webhook.CustomValidator so a webhook will be registered for the type Trait.
@@ -99,8 +99,8 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 	allErrs := field.ErrorList{}
 
 	// Extract and validate schemas, getting structural schemas for CEL validation
-	paramSchema, envSchema, schemaErrs := schemautil.ExtractAndValidateSchemas(
-		newTrait.Spec.Parameters, newTrait.Spec.EnvironmentConfigs, field.NewPath("spec"),
+	paramSchema, envSchema, boundWarnings, schemaErrs := schemautil.ExtractAndValidateSchemas(
+		newTrait.Spec.Parameters, newTrait.Spec.EnvironmentConfigs, field.NewPath("spec"), v.costChecker.SchemaDefaults(),
 	)
 	allErrs = append(allErrs, schemaErrs...)
 
@@ -122,7 +122,7 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 	costWarnings, err := v.costChecker.CheckUpdate(ctx, "Trait", newTrait.GetName(),
 		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
 			oldParamSchema, oldEnvSchema, err := schemautil.ExtractSchemasStrict(
-				oldTrait.Spec.Parameters, oldTrait.Spec.EnvironmentConfigs,
+				oldTrait.Spec.Parameters, oldTrait.Spec.EnvironmentConfigs, v.costChecker.SchemaDefaults(),
 			)
 			if err != nil {
 				return cost.TemplateEstimate{}, err
@@ -133,7 +133,7 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 			return component.EstimateTrait(newTrait.Spec, paramSchema, envSchema, opts...)
 		},
 	)
-	return costWarnings, err
+	return append(boundWarnings, costWarnings...), err
 }
 
 // ValidateDelete implements webhook.CustomValidator so a webhook will be registered for the type Trait.
