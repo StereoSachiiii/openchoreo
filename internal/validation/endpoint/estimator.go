@@ -10,8 +10,8 @@ import (
 
 	"github.com/google/cel-go/cel"
 	apiextschema "k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
-	apiservercel "k8s.io/apiserver/pkg/cel"
 	"k8s.io/apimachinery/pkg/runtime"
+	apiservercel "k8s.io/apiserver/pkg/cel"
 
 	"github.com/openchoreo/openchoreo/api/v1alpha1"
 	"github.com/openchoreo/openchoreo/internal/validation/component"
