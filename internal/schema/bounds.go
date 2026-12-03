@@ -6,9 +6,30 @@ package schema
 import (
 	"fmt"
 	"sort"
+	"strconv"
+	"strings"
 
 	"github.com/openchoreo/openchoreo/internal/limits"
 )
+
+func formatInt64(n int64) string {
+	s := strconv.FormatInt(n, 10)
+	if len(s) <= 3 {
+		return s
+	}
+	var b strings.Builder
+	rem := len(s) % 3
+	if rem > 0 {
+		b.WriteString(s[:rem])
+	}
+	for i := rem; i < len(s); i += 3 {
+		if b.Len() > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(s[i : i+3])
+	}
+	return b.String()
+}
 
 const (
 	typeArray  = "array"
@@ -31,7 +52,7 @@ func (b AppliedDefaultBound) WarningMessage(sectionPath string) string {
 	} else {
 		loc = fmt.Sprintf("%s.openAPIV3Schema", sectionPath)
 	}
-	return fmt.Sprintf("%s: %s bound missing, using platform default of %d", loc, b.Keyword, b.Value)
+	return fmt.Sprintf("%s (%s=%s)", loc, b.Keyword, formatInt64(b.Value))
 }
 
 // InjectDefaultBounds walks a raw OpenAPI v3 schema map (after $ref resolution) in place,

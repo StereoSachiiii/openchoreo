@@ -113,7 +113,12 @@ func (v *Validator) validateParametersAgainstSnapshot(rr *openchoreodevv1alpha1.
 
 	fieldPath := field.NewPath("spec", "parameters")
 
-	jsonSchema, err := schema.SectionToJSONSchema(section, v.schemaDefaults)
+	eff, err := schema.NewEffectiveSection(section, v.schemaDefaults)
+	if err != nil {
+		return field.ErrorList{field.Invalid(fieldPath, omitValue,
+			fmt.Sprintf("ResourceType snapshot has invalid parameters schema: %v", err))}
+	}
+	jsonSchema, err := eff.JSONSchema()
 	if err != nil {
 		return field.ErrorList{field.Invalid(fieldPath, omitValue,
 			fmt.Sprintf("ResourceType snapshot has invalid parameters schema: %v", err))}
@@ -130,8 +135,11 @@ func (v *Validator) validateParametersAgainstSnapshot(rr *openchoreodevv1alpha1.
 	}
 
 	if err := schema.ValidateWithJSONSchema(params, jsonSchema); err != nil {
-		return field.ErrorList{field.Invalid(fieldPath, omitValue,
-			fmt.Sprintf("parameters do not match ResourceType schema: %v", err))}
+		detail := fmt.Sprintf("parameters do not match ResourceType schema: %v", err)
+		if len(eff.Applied()) > 0 {
+			detail += " (includes platform default bounds where omitted in the template schema)"
+		}
+		return field.ErrorList{field.Invalid(fieldPath, omitValue, detail)}
 	}
 	return nil
 }

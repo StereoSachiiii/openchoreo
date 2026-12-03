@@ -320,7 +320,12 @@ func (v *Validator) validateParamsAgainstSchema(
 		return allErrs
 	}
 
-	jsonSchema, err := schema.SectionToJSONSchema(schemaSection, v.schemaDefaults)
+	eff, err := schema.NewEffectiveSection(schemaSection, v.schemaDefaults)
+	if err != nil {
+		return append(allErrs, field.Invalid(fieldPath, omitValue,
+			fmt.Sprintf("%s snapshot has invalid schema definition: %v", schemaOwner, err)))
+	}
+	jsonSchema, err := eff.JSONSchema()
 	if err != nil {
 		return append(allErrs, field.Invalid(fieldPath, omitValue,
 			fmt.Sprintf("%s snapshot has invalid schema definition: %v", schemaOwner, err)))
@@ -337,8 +342,11 @@ func (v *Validator) validateParamsAgainstSchema(
 	}
 
 	if err := schema.ValidateWithJSONSchema(params, jsonSchema); err != nil {
-		allErrs = append(allErrs, field.Invalid(fieldPath, omitValue,
-			fmt.Sprintf("parameters do not match %s schema: %v", schemaOwner, err)))
+		detail := fmt.Sprintf("parameters do not match %s schema: %v", schemaOwner, err)
+		if len(eff.Applied()) > 0 {
+			detail += " (includes platform default bounds where omitted in the template schema)"
+		}
+		allErrs = append(allErrs, field.Invalid(fieldPath, omitValue, detail))
 	}
 
 	return allErrs
