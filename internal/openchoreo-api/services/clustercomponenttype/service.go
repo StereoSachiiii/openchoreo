@@ -14,13 +14,15 @@ import (
 
 	openchoreov1alpha1 "github.com/openchoreo/openchoreo/api/v1alpha1"
 	"github.com/openchoreo/openchoreo/internal/openchoreo-api/services"
+	"github.com/openchoreo/openchoreo/internal/limits"
 	"github.com/openchoreo/openchoreo/internal/schema"
 )
 
 // clusterComponentTypeService handles cluster component type business logic without authorization checks.
 type clusterComponentTypeService struct {
 	k8sClient client.Client
-	logger    *slog.Logger
+	logger         *slog.Logger
+	schemaDefaults limits.SchemaDefaults
 }
 
 var _ Service = (*clusterComponentTypeService)(nil)
@@ -31,10 +33,15 @@ var clusterComponentTypeTypeMeta = metav1.TypeMeta{
 }
 
 // NewService creates a new cluster component type service without authorization.
-func NewService(k8sClient client.Client, logger *slog.Logger) Service {
+func NewService(k8sClient client.Client, logger *slog.Logger, sd ...limits.SchemaDefaults) Service {
+	defaults := limits.DefaultSchemaDefaults()
+	if len(sd) > 0 {
+		defaults = sd[0]
+	}
 	return &clusterComponentTypeService{
-		k8sClient: k8sClient,
-		logger:    logger,
+		k8sClient:      k8sClient,
+		logger:         logger,
+		schemaDefaults: defaults,
 	}
 }
 
@@ -181,7 +188,7 @@ func (s *clusterComponentTypeService) GetClusterComponentTypeSchema(ctx context.
 	}
 
 	// Convert to raw JSON Schema map, preserving vendor extensions (x-*) for frontend consumers
-	rawSchema, err := schema.SectionToRawJSONSchema(cct.Spec.Parameters)
+	rawSchema, err := schema.SectionToRawJSONSchema(cct.Spec.Parameters, s.schemaDefaults)
 	if err != nil {
 		return nil, fmt.Errorf("failed to convert to JSON schema: %w", err)
 	}

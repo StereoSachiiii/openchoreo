@@ -60,7 +60,7 @@ func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (adm
 	}
 	resourcetypelog.Info("Validation for ResourceType upon creation", "name", rt.GetName())
 
-	paramSchema, envSchema, errs := resourcevalidation.ValidateResourceTypeSpecWithSchemas(&rt.Spec, field.NewPath("spec"))
+	paramSchema, envSchema, boundWarnings, errs := resourcevalidation.ValidateResourceTypeSpecWithSchemas(&rt.Spec, field.NewPath("spec"), v.costChecker.SchemaDefaults())
 	errs = append(errs, resourcevalidation.ValidateLocalDevAddressesAnnotation(
 		rt.Annotations, rt.Spec.Outputs, field.NewPath("metadata", "annotations"))...)
 	if len(errs) > 0 {
@@ -71,7 +71,7 @@ func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (adm
 		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
 			return resourcevalidation.Estimate(rt.Spec, paramSchema, envSchema, opts...)
 		})
-	return costWarnings, err
+	return append(boundWarnings, costWarnings...), err
 }
 
 // ValidateUpdate re-runs the validator on the new object. Spec immutability
@@ -88,7 +88,7 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 	}
 	resourcetypelog.Info("Validation for ResourceType upon update", "name", rt.GetName())
 
-	paramSchema, envSchema, errs := resourcevalidation.ValidateResourceTypeSpecWithSchemas(&rt.Spec, field.NewPath("spec"))
+	paramSchema, envSchema, boundWarnings, errs := resourcevalidation.ValidateResourceTypeSpecWithSchemas(&rt.Spec, field.NewPath("spec"), v.costChecker.SchemaDefaults())
 	errs = append(errs, resourcevalidation.ValidateLocalDevAddressesAnnotation(
 		rt.Annotations, rt.Spec.Outputs, field.NewPath("metadata", "annotations"))...)
 	if len(errs) > 0 {
@@ -102,7 +102,7 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 	costWarnings, err := v.costChecker.CheckUpdate(ctx, "ResourceType", rt.GetName(),
 		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
 			oldParamSchema, oldEnvSchema, err := schemautil.ExtractSchemasStrict(
-				oldRT.Spec.Parameters, oldRT.Spec.EnvironmentConfigs,
+				oldRT.Spec.Parameters, oldRT.Spec.EnvironmentConfigs, v.costChecker.SchemaDefaults(),
 			)
 			if err != nil {
 				return cost.TemplateEstimate{}, err
@@ -113,7 +113,7 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 			return resourcevalidation.Estimate(rt.Spec, paramSchema, envSchema, opts...)
 		},
 	)
-	return costWarnings, err
+	return append(boundWarnings, costWarnings...), err
 }
 
 // ValidateDelete is a no-op. ResourceType deletion is gated by RBAC and the

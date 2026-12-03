@@ -16,8 +16,10 @@ import (
 	apiextschema "k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation/field"
+	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	"github.com/openchoreo/openchoreo/api/v1alpha1"
+	"github.com/openchoreo/openchoreo/internal/limits"
 	"github.com/openchoreo/openchoreo/internal/localdevaddresses"
 	"github.com/openchoreo/openchoreo/internal/template"
 	"github.com/openchoreo/openchoreo/internal/validation/schemautil"
@@ -44,14 +46,14 @@ var celWrapPattern = regexp.MustCompile(`^\$\{([\s\S]+)\}\s*$`)
 //     configMapKeyRef.{name,key}) compiles against env-with-applied with the
 //     same applied.<id> declaration check.
 func ValidateResourceTypeSpec(spec *v1alpha1.ResourceTypeSpec, basePath *field.Path) field.ErrorList {
-	_, _, errs := ValidateResourceTypeSpecWithSchemas(spec, basePath)
+	_, _, _, errs := ValidateResourceTypeSpecWithSchemas(spec, basePath, limits.DefaultSchemaDefaults())
 	return errs
 }
 
-// ValidateResourceTypeSpecWithSchemas validates a ResourceTypeSpec and returns the extracted structural schemas.
-func ValidateResourceTypeSpecWithSchemas(spec *v1alpha1.ResourceTypeSpec, basePath *field.Path) (*apiextschema.Structural, *apiextschema.Structural, field.ErrorList) {
+// ValidateResourceTypeSpecWithSchemas validates a ResourceTypeSpec and returns the extracted structural schemas and bound warnings.
+func ValidateResourceTypeSpecWithSchemas(spec *v1alpha1.ResourceTypeSpec, basePath *field.Path, schemaDefaults limits.SchemaDefaults) (*apiextschema.Structural, *apiextschema.Structural, admission.Warnings, field.ErrorList) {
 	if spec == nil {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 	return validateResourceTypeSpecCommon(
 		spec.Parameters,
@@ -59,6 +61,7 @@ func ValidateResourceTypeSpecWithSchemas(spec *v1alpha1.ResourceTypeSpec, basePa
 		spec.Resources,
 		spec.Outputs,
 		basePath,
+		schemaDefaults,
 	)
 }
 
@@ -67,14 +70,14 @@ func ValidateResourceTypeSpecWithSchemas(spec *v1alpha1.ResourceTypeSpec, basePa
 // the shared inner function so future divergence (e.g. cluster-only fields)
 // has a single place to extend.
 func ValidateClusterResourceTypeSpec(spec *v1alpha1.ClusterResourceTypeSpec, basePath *field.Path) field.ErrorList {
-	_, _, errs := ValidateClusterResourceTypeSpecWithSchemas(spec, basePath)
+	_, _, _, errs := ValidateClusterResourceTypeSpecWithSchemas(spec, basePath, limits.DefaultSchemaDefaults())
 	return errs
 }
 
-// ValidateClusterResourceTypeSpecWithSchemas validates a ClusterResourceTypeSpec and returns the extracted structural schemas.
-func ValidateClusterResourceTypeSpecWithSchemas(spec *v1alpha1.ClusterResourceTypeSpec, basePath *field.Path) (*apiextschema.Structural, *apiextschema.Structural, field.ErrorList) {
+// ValidateClusterResourceTypeSpecWithSchemas validates a ClusterResourceTypeSpec and returns the extracted structural schemas and bound warnings.
+func ValidateClusterResourceTypeSpecWithSchemas(spec *v1alpha1.ClusterResourceTypeSpec, basePath *field.Path, schemaDefaults limits.SchemaDefaults) (*apiextschema.Structural, *apiextschema.Structural, admission.Warnings, field.ErrorList) {
 	if spec == nil {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 	return validateResourceTypeSpecCommon(
 		spec.Parameters,
@@ -82,6 +85,7 @@ func ValidateClusterResourceTypeSpecWithSchemas(spec *v1alpha1.ClusterResourceTy
 		spec.Resources,
 		spec.Outputs,
 		basePath,
+		schemaDefaults,
 	)
 }
 
@@ -91,11 +95,12 @@ func validateResourceTypeSpecCommon(
 	resources []v1alpha1.ResourceTypeManifest,
 	outputs []v1alpha1.ResourceTypeOutput,
 	basePath *field.Path,
-) (*apiextschema.Structural, *apiextschema.Structural, field.ErrorList) {
+	schemaDefaults limits.SchemaDefaults,
+) (*apiextschema.Structural, *apiextschema.Structural, admission.Warnings, field.ErrorList) {
 	var allErrs field.ErrorList
 
-	parametersSchema, envConfigsSchema, schemaErrs := schemautil.ExtractAndValidateSchemas(
-		parameters, environmentConfigs, basePath,
+	parametersSchema, envConfigsSchema, boundWarnings, schemaErrs := schemautil.ExtractAndValidateSchemas(
+		parameters, environmentConfigs, basePath, schemaDefaults,
 	)
 	allErrs = append(allErrs, schemaErrs...)
 
@@ -104,12 +109,12 @@ func validateResourceTypeSpecCommon(
 		EnvironmentConfigsSchema: envConfigsSchema,
 	})
 	if err != nil {
-		return parametersSchema, envConfigsSchema, append(allErrs, field.InternalError(basePath, fmt.Errorf("build CEL env: %w", err)))
+		return parametersSchema, envConfigsSchema, boundWarnings, append(allErrs, field.InternalError(basePath, fmt.Errorf("build CEL env: %w", err)))
 	}
 
 	appliedEnv, err := ExtendEnvWithApplied(baseEnv)
 	if err != nil {
-		return parametersSchema, envConfigsSchema, append(allErrs, field.InternalError(basePath, fmt.Errorf("extend CEL env with applied: %w", err)))
+		return parametersSchema, envConfigsSchema, boundWarnings, append(allErrs, field.InternalError(basePath, fmt.Errorf("extend CEL env with applied: %w", err)))
 	}
 
 	declaredIDs := make(map[string]bool, len(resources))
@@ -133,7 +138,7 @@ func validateResourceTypeSpecCommon(
 		)...)
 	}
 
-	return parametersSchema, envConfigsSchema, allErrs
+	return parametersSchema, envConfigsSchema, boundWarnings, allErrs
 }
 
 // ValidateLocalDevAddressesAnnotation checks that the annotation on a

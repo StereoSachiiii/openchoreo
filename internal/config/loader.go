@@ -21,6 +21,14 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// Shared CLI flag names for schema defaults across controller-manager and openchoreo-api.
+const (
+	FlagSchemaDefaultsEnabled       = "schema-defaults-enabled"
+	FlagSchemaDefaultsMaxItems      = "schema-defaults-max-items"
+	FlagSchemaDefaultsMaxProperties = "schema-defaults-max-properties"
+	FlagSchemaDefaultsMaxLength     = "schema-defaults-max-length"
+)
+
 // Loader handles configuration loading from multiple sources.
 type Loader struct {
 	k         *koanf.Koanf

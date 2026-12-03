@@ -1,0 +1,281 @@
+// Copyright 2026 The OpenChoreo Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package schema
+
+import (
+	"fmt"
+	"sort"
+
+	"github.com/openchoreo/openchoreo/internal/limits"
+)
+
+const (
+	typeArray  = "array"
+	typeObject = "object"
+	typeString = "string"
+)
+
+// AppliedDefaultBound records a default bound injected into an OpenAPI v3 schema.
+type AppliedDefaultBound struct {
+	Path    string // Schema path where the bound was applied, e.g. "properties.tags"
+	Keyword string // "maxItems", "maxProperties", or "maxLength"
+	Value   int64  // Injected integer limit
+}
+
+// WarningMessage returns a formatted warning string for the admission review response.
+func (b AppliedDefaultBound) WarningMessage(sectionPath string) string {
+	var loc string
+	if b.Path != "" {
+		loc = fmt.Sprintf("%s.openAPIV3Schema.%s", sectionPath, b.Path)
+	} else {
+		loc = fmt.Sprintf("%s.openAPIV3Schema", sectionPath)
+	}
+	return fmt.Sprintf("%s: %s bound missing, using platform default of %d", loc, b.Keyword, b.Value)
+}
+
+// InjectDefaultBounds walks a raw OpenAPI v3 schema map (after $ref resolution) in place,
+// injecting default maxItems, maxProperties, and maxLength wherever omitted by the author.
+// It returns the list of applied defaults (used for admission warnings).
+//
+// Rules enforced:
+//  1. Default bounds are injected at the owning node level.
+//  2. If any member of an allOf already declares the bound, the owning node
+//     is treated as bounded and no default bound is injected, preventing sibling narrowing.
+//  3. Sub-branches of composition (allOf/anyOf/oneOf) are NOT injected with top-level default bounds.
+//  4. Hybrid objects (properties + additionalProperties) receive maxProperties = cfg.MaxProperties + len(properties).
+//  5. Untyped {} nodes receive maxItems, maxProperties, and maxLength defaults.
+func InjectDefaultBounds(s map[string]any, cfg limits.SchemaDefaults) []AppliedDefaultBound {
+	if s == nil || !cfg.Enabled {
+		return nil
+	}
+	var applied []AppliedDefaultBound
+	injectBoundsRecursive(s, "", cfg, &applied)
+	return applied
+}
+
+func injectBoundsRecursive(
+	s map[string]any,
+	path string,
+	cfg limits.SchemaDefaults,
+	applied *[]AppliedDefaultBound,
+) {
+	if s == nil {
+		return
+	}
+
+	injectNodeBounds(s, path, cfg, applied)
+	injectChildrenBounds(s, path, cfg, applied)
+}
+
+type nodeMeta struct {
+	nodeType        string
+	hasItems        bool
+	numProps        int
+	hasAddProps     bool
+	preserveUnknown bool
+	intOrStr        bool
+	numEnum         int
+	hasComposition  bool
+	isUntyped       bool
+}
+
+func extractNodeMeta(s map[string]any) nodeMeta {
+	t, _ := s["type"].(string)
+	_, hasItems := s["items"]
+	props, _ := s["properties"].(map[string]any)
+	addPropsVal, hasAddPropsKey := s["additionalProperties"]
+	hasAddProps := hasAddPropsKey && addPropsVal != false
+	preserveUnknown, _ := s["x-kubernetes-preserve-unknown-fields"].(bool)
+	intOrStr, _ := s["x-kubernetes-int-or-string"].(bool)
+	enumSlice, _ := s["enum"].([]any)
+	_, hasOneOf := s["oneOf"]
+	_, hasAnyOf := s["anyOf"]
+	_, hasAllOf := s["allOf"]
+	hasComp := hasOneOf || hasAnyOf || hasAllOf
+	isUntyped := t == "" && !intOrStr && !hasItems && len(props) == 0 && !hasAddProps && !hasComp
+
+	return nodeMeta{
+		nodeType:        t,
+		hasItems:        hasItems,
+		numProps:        len(props),
+		hasAddProps:     hasAddProps,
+		preserveUnknown: preserveUnknown,
+		intOrStr:        intOrStr,
+		numEnum:         len(enumSlice),
+		hasComposition:  hasComp,
+		isUntyped:       isUntyped,
+	}
+}
+
+func injectNodeBounds(
+	s map[string]any,
+	path string,
+	cfg limits.SchemaDefaults,
+	applied *[]AppliedDefaultBound,
+) {
+	meta := extractNodeMeta(s)
+	injectArrayBounds(s, path, meta, cfg, applied)
+	injectMapBounds(s, path, meta, cfg, applied)
+	injectStringBounds(s, path, meta, cfg, applied)
+}
+
+func injectArrayBounds(
+	s map[string]any,
+	path string,
+	meta nodeMeta,
+	cfg limits.SchemaDefaults,
+	applied *[]AppliedDefaultBound,
+) {
+	if (meta.nodeType == typeArray || meta.hasItems || meta.isUntyped) && s["maxItems"] == nil && cfg.MaxItems > 0 {
+		if !hasAllOfBound(s, "maxItems") {
+			v := cfg.MaxItems
+			// Tuple-style items ([]any) define a fixed-length array, so bound maxItems to the tuple length.
+			if itemsSlice, ok := s["items"].([]any); ok && len(itemsSlice) > 0 {
+				v = int64(len(itemsSlice))
+			}
+			if minItems, ok := s["minItems"].(float64); ok && int64(minItems) > v {
+				v = int64(minItems)
+			} else if minItems, ok := s["minItems"].(int64); ok && minItems > v {
+				v = minItems
+			}
+			s["maxItems"] = v
+			*applied = append(*applied, AppliedDefaultBound{Path: path, Keyword: "maxItems", Value: v})
+		}
+	}
+}
+
+func injectMapBounds(
+	s map[string]any,
+	path string,
+	meta nodeMeta,
+	cfg limits.SchemaDefaults,
+	applied *[]AppliedDefaultBound,
+) {
+	// Closed objects (additionalProperties: false) only allow fixed keys, so no maxProperties bound is needed.
+	if addProps, ok := s["additionalProperties"].(bool); ok && !addProps {
+		return
+	}
+	// Only open maps and freeform objects (arbitrary keys allowed) need a default maxProperties bound.
+	isMapOrFreeform := meta.hasAddProps || (meta.nodeType == typeObject && (meta.preserveUnknown || (meta.numProps == 0 && !meta.hasComposition)))
+	if (isMapOrFreeform || meta.isUntyped) && s["maxProperties"] == nil && cfg.MaxProperties > 0 {
+		if !hasAllOfBound(s, "maxProperties") {
+			v := cfg.MaxProperties + int64(meta.numProps)
+			if minProps, ok := s["minProperties"].(float64); ok && int64(minProps) > v {
+				v = int64(minProps)
+			} else if minProps, ok := s["minProperties"].(int64); ok && minProps > v {
+				v = minProps
+			}
+			s["maxProperties"] = v
+			*applied = append(*applied, AppliedDefaultBound{Path: path, Keyword: "maxProperties", Value: v})
+		}
+	}
+}
+
+func injectStringBounds(
+	s map[string]any,
+	path string,
+	meta nodeMeta,
+	cfg limits.SchemaDefaults,
+	applied *[]AppliedDefaultBound,
+) {
+	if (meta.nodeType == typeString || meta.intOrStr || meta.isUntyped) && s["maxLength"] == nil && meta.numEnum == 0 && cfg.MaxLength > 0 {
+		if !hasAllOfBound(s, "maxLength") {
+			v := cfg.MaxLength
+			if minLen, ok := s["minLength"].(float64); ok && int64(minLen) > v {
+				v = int64(minLen)
+			} else if minLen, ok := s["minLength"].(int64); ok && minLen > v {
+				v = minLen
+			}
+			s["maxLength"] = v
+			*applied = append(*applied, AppliedDefaultBound{Path: path, Keyword: "maxLength", Value: v})
+		}
+	}
+}
+
+func injectChildrenBounds(
+	s map[string]any,
+	path string,
+	cfg limits.SchemaDefaults,
+	applied *[]AppliedDefaultBound,
+) {
+	props, _ := s["properties"].(map[string]any)
+
+	// Recurse into properties (e.g. object fields like properties.tags or nested properties.config.properties.endpoint).
+	// Keys are sorted so admission warnings are emitted in deterministic order.
+	if len(props) > 0 {
+		keys := make([]string, 0, len(props))
+		for k := range props {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			if propMap, ok := props[k].(map[string]any); ok {
+				injectBoundsRecursive(propMap, joinSchemaPath(path, "properties."+k), cfg, applied)
+			}
+		}
+	}
+
+	// Recurse into items: single schema (items: {type: string}) or tuple array (items: [{...}, {...}]).
+	switch items := s["items"].(type) {
+	case map[string]any:
+		injectBoundsRecursive(items, joinSchemaPath(path, "items"), cfg, applied)
+	case []any:
+		for i, item := range items {
+			if itemMap, ok := item.(map[string]any); ok {
+				injectBoundsRecursive(itemMap, joinSchemaPath(path, fmt.Sprintf("items[%d]", i)), cfg, applied)
+			}
+		}
+	}
+
+	// Recurse into additionalProperties (map/dictionary value schema, e.g. additionalProperties: {type: string}).
+	if addPropsMap, ok := s["additionalProperties"].(map[string]any); ok {
+		injectBoundsRecursive(addPropsMap, joinSchemaPath(path, "additionalProperties"), cfg, applied)
+	}
+
+	// Recurse into composition branches:
+	// - oneOf/anyOf have union (OR) semantics, so each branch must be bounded individually.
+	// - allOf has intersection (AND) semantics, so only inner children are bounded to avoid sibling narrowing.
+	for _, compKey := range []string{"oneOf", "anyOf"} {
+		if branches, ok := s[compKey].([]any); ok {
+			for i, b := range branches {
+				if branchMap, ok := b.(map[string]any); ok {
+					injectBoundsRecursive(branchMap, joinSchemaPath(path, fmt.Sprintf("%s[%d]", compKey, i)), cfg, applied)
+				}
+			}
+		}
+	}
+	if branches, ok := s["allOf"].([]any); ok {
+		for i, b := range branches {
+			if branchMap, ok := b.(map[string]any); ok {
+				injectChildrenBounds(branchMap, joinSchemaPath(path, fmt.Sprintf("allOf[%d]", i)), cfg, applied)
+			}
+		}
+	}
+}
+
+// hasAllOfBound checks whether any member of an allOf declares keyword.
+// allOf enforces intersection (AND) semantics, so an explicit bound on any branch protects the owning node.
+// oneOf/anyOf enforce union (OR) semantics, so unbounded branches must still be bounded individually.
+func hasAllOfBound(s map[string]any, keyword string) bool {
+	if branches, ok := s["allOf"].([]any); ok {
+		for _, b := range branches {
+			if bm, ok := b.(map[string]any); ok {
+				if bm[keyword] != nil {
+					return true
+				}
+				if hasAllOfBound(bm, keyword) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func joinSchemaPath(prefix, segment string) string {
+	if prefix == "" {
+		return segment
+	}
+	return prefix + "." + segment
+}

@@ -14,6 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 
 	"github.com/openchoreo/openchoreo/api/v1alpha1"
+	"github.com/openchoreo/openchoreo/internal/limits"
 )
 
 const (
@@ -38,7 +39,7 @@ func TestApplyDefaults_ArrayFieldBehaviour(t *testing.T) {
 		},
 	}
 
-	structural, err := OpenAPIV3ToStructural(schema)
+	structural, err := OpenAPIV3ToStructural(schema, limits.DefaultSchemaDefaults())
 	if err != nil {
 		t.Fatalf("OpenAPIV3ToStructural returned error: %v", err)
 	}
@@ -65,7 +66,7 @@ func TestApplyDefaults_ArrayFieldBehaviour(t *testing.T) {
 		},
 	}
 
-	structural, err = OpenAPIV3ToStructural(schemaWithDefault)
+	structural, err = OpenAPIV3ToStructural(schemaWithDefault, limits.DefaultSchemaDefaults())
 	if err != nil {
 		t.Fatalf("OpenAPIV3ToStructural returned error: %v", err)
 	}
@@ -100,7 +101,7 @@ func TestApplyDefaults_ArrayItems(t *testing.T) {
 		},
 	}
 
-	structural, err := OpenAPIV3ToStructural(schema)
+	structural, err := OpenAPIV3ToStructural(schema, limits.DefaultSchemaDefaults())
 	if err != nil {
 		t.Fatalf("OpenAPIV3ToStructural returned error: %v", err)
 	}
@@ -162,7 +163,7 @@ func TestResolveSectionToStructural_OpenAPIV3(t *testing.T) {
 		"required": []any{"image"},
 	})
 
-	structural, err := ResolveSectionToStructural(section)
+	structural, err := ResolveSectionToStructural(section, limits.DefaultSchemaDefaults())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -192,7 +193,7 @@ func TestResolveSectionToStructural_OpenAPIV3_WithRefs(t *testing.T) {
 		},
 	})
 
-	structural, err := ResolveSectionToStructural(section)
+	structural, err := ResolveSectionToStructural(section, limits.DefaultSchemaDefaults())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -219,7 +220,7 @@ func TestResolveSectionToBundle_OpenAPIV3(t *testing.T) {
 		},
 	})
 
-	structural, jsonSchema, err := ResolveSectionToBundle(section)
+	structural, jsonSchema, err := ResolveSectionToBundle(section, limits.DefaultSchemaDefaults())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -239,7 +240,7 @@ func TestResolveSectionToBundle_OpenAPIV3(t *testing.T) {
 }
 
 func TestResolveSectionToStructural_NilSection(t *testing.T) {
-	structural, err := ResolveSectionToStructural(nil)
+	structural, err := ResolveSectionToStructural(nil, limits.DefaultSchemaDefaults())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -260,7 +261,7 @@ func TestSectionToJSONSchema_OpenAPIV3(t *testing.T) {
 		},
 	})
 
-	jsonSchema, err := SectionToJSONSchema(section)
+	jsonSchema, err := SectionToJSONSchema(section, limits.DefaultSchemaDefaults())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -278,7 +279,7 @@ func TestSectionToJSONSchema_OpenAPIV3(t *testing.T) {
 }
 
 func TestSectionToJSONSchema_NilSection(t *testing.T) {
-	jsonSchema, err := SectionToJSONSchema(nil)
+	jsonSchema, err := SectionToJSONSchema(nil, limits.DefaultSchemaDefaults())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -304,7 +305,7 @@ func TestResolveSectionToStructural_OpenAPIV3_DefaultsWork(t *testing.T) {
 		},
 	})
 
-	structural, err := ResolveSectionToStructural(section)
+	structural, err := ResolveSectionToStructural(section, limits.DefaultSchemaDefaults())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -340,7 +341,7 @@ func loadTestdataAsSchemaSection(t *testing.T, filename string) *v1alpha1.Schema
 func TestTestdata_SimpleOpenAPIV3_Structural(t *testing.T) {
 	section := loadTestdataAsSchemaSection(t, "simple_openapiv3.yaml")
 
-	structural, err := ResolveSectionToStructural(section)
+	structural, err := ResolveSectionToStructural(section, limits.DefaultSchemaDefaults())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -374,7 +375,7 @@ func TestTestdata_SimpleOpenAPIV3_Structural(t *testing.T) {
 func TestTestdata_WithRefsOpenAPIV3_Structural(t *testing.T) {
 	section := loadTestdataAsSchemaSection(t, "with_refs_openapiv3.yaml")
 
-	structural, err := ResolveSectionToStructural(section)
+	structural, err := ResolveSectionToStructural(section, limits.DefaultSchemaDefaults())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -428,7 +429,7 @@ func TestTestdata_WithRefsOpenAPIV3_Structural(t *testing.T) {
 func TestTestdata_NestedOpenAPIV3_Structural(t *testing.T) {
 	section := loadTestdataAsSchemaSection(t, "nested_openapiv3.yaml")
 
-	structural, err := ResolveSectionToStructural(section)
+	structural, err := ResolveSectionToStructural(section, limits.DefaultSchemaDefaults())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -469,7 +470,7 @@ func TestTestdata_NestedOpenAPIV3_Structural(t *testing.T) {
 func TestTestdata_InvalidCircularRef_Error(t *testing.T) {
 	section := loadTestdataAsSchemaSection(t, "invalid_circular_ref.yaml")
 
-	_, err := ResolveSectionToStructural(section)
+	_, err := ResolveSectionToStructural(section, limits.DefaultSchemaDefaults())
 	if err == nil {
 		t.Fatal("expected error for circular ref, got nil")
 	}
@@ -481,7 +482,7 @@ func TestTestdata_InvalidCircularRef_Error(t *testing.T) {
 func TestTestdata_SimpleOpenAPIV3_JSONSchema(t *testing.T) {
 	section := loadTestdataAsSchemaSection(t, "simple_openapiv3.yaml")
 
-	jsonSchema, err := SectionToJSONSchema(section)
+	jsonSchema, err := SectionToJSONSchema(section, limits.DefaultSchemaDefaults())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -528,7 +529,7 @@ func TestSectionToJSONSchema_PreservesVendorExtensions(t *testing.T) {
 		"additionalProperties": false,
 	})
 
-	jsonSchema, err := SectionToJSONSchema(section)
+	jsonSchema, err := SectionToJSONSchema(section, limits.DefaultSchemaDefaults())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -568,7 +569,7 @@ func TestResolveSectionToBundle_OpenAPIV3_VendorExtensionsStrippedFromStructural
 		},
 	})
 
-	structural, jsonSchema, err := ResolveSectionToBundle(section)
+	structural, jsonSchema, err := ResolveSectionToBundle(section, limits.DefaultSchemaDefaults())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -609,7 +610,7 @@ func TestValidateWithJSONSchema_OpenAPIV3(t *testing.T) {
 		"required": []any{"image"},
 	})
 
-	jsonSchema, err := SectionToJSONSchema(section)
+	jsonSchema, err := SectionToJSONSchema(section, limits.DefaultSchemaDefaults())
 	if err != nil {
 		t.Fatalf("SectionToJSONSchema error: %v", err)
 	}
@@ -642,7 +643,7 @@ func TestValidateWithJSONSchema_OpenAPIV3(t *testing.T) {
 }
 
 func TestResolveSectionToBundle_NilSection(t *testing.T) {
-	structural, jsonSchema, err := ResolveSectionToBundle(nil)
+	structural, jsonSchema, err := ResolveSectionToBundle(nil, limits.DefaultSchemaDefaults())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -660,7 +661,7 @@ func TestSectionToJSONSchema_EmptyOpenAPIV3(t *testing.T) {
 		"type": "object",
 	})
 
-	jsonSchema, err := SectionToJSONSchema(section)
+	jsonSchema, err := SectionToJSONSchema(section, limits.DefaultSchemaDefaults())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -703,7 +704,7 @@ func TestOpenAPIV3_EndToEnd_DefaultsAndValidation(t *testing.T) {
 		"required": []any{"image"},
 	})
 
-	structural, jsonSchema, err := ResolveSectionToBundle(section)
+	structural, jsonSchema, err := ResolveSectionToBundle(section, limits.DefaultSchemaDefaults())
 	if err != nil {
 		t.Fatalf("ResolveSectionToBundle error: %v", err)
 	}
@@ -732,7 +733,7 @@ func TestOpenAPIV3_EndToEnd_DefaultsAndValidation(t *testing.T) {
 func TestTestdata_WithRefsOpenAPIV3_JSONSchemaPreservesFields(t *testing.T) {
 	section := loadTestdataAsSchemaSection(t, "with_refs_openapiv3.yaml")
 
-	jsonSchema, err := SectionToJSONSchema(section)
+	jsonSchema, err := SectionToJSONSchema(section, limits.DefaultSchemaDefaults())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -787,7 +788,7 @@ func TestSectionToRawJSONSchema_OpenAPIV3_PreservesVendorExtensions(t *testing.T
 		OpenAPIV3Schema: &runtime.RawExtension{Raw: []byte(rawJSON)},
 	}
 
-	result, err := SectionToRawJSONSchema(section)
+	result, err := SectionToRawJSONSchema(section, limits.DefaultSchemaDefaults())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -844,7 +845,7 @@ func TestSectionToRawJSONSchema_OpenAPIV3_RefWithVendorExtension(t *testing.T) {
 		OpenAPIV3Schema: &runtime.RawExtension{Raw: []byte(rawJSON)},
 	}
 
-	result, err := SectionToRawJSONSchema(section)
+	result, err := SectionToRawJSONSchema(section, limits.DefaultSchemaDefaults())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -873,7 +874,7 @@ func TestSectionToRawJSONSchema_OpenAPIV3_RefWithVendorExtension(t *testing.T) {
 }
 
 func TestSectionToRawJSONSchema_NilSection(t *testing.T) {
-	result, err := SectionToRawJSONSchema(nil)
+	result, err := SectionToRawJSONSchema(nil, limits.DefaultSchemaDefaults())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -893,7 +894,7 @@ func TestResolveSectionToStructural_BothSchemasSet(t *testing.T) {
 		}`)},
 	}
 
-	structural, err := ResolveSectionToStructural(section)
+	structural, err := ResolveSectionToStructural(section, limits.DefaultSchemaDefaults())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -957,7 +958,7 @@ func TestSectionToJSONSchema_ComplexNestedOpenAPIV3(t *testing.T) {
 		"required": []any{"database"},
 	})
 
-	jsonSchema, err := SectionToJSONSchema(section)
+	jsonSchema, err := SectionToJSONSchema(section, limits.DefaultSchemaDefaults())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1045,7 +1046,7 @@ func TestOpenAPIV3_EndToEnd_DefaultsThenValidation(t *testing.T) {
 		"required": []any{"name"},
 	})
 
-	structural, jsonSchema, err := ResolveSectionToBundle(section)
+	structural, jsonSchema, err := ResolveSectionToBundle(section, limits.DefaultSchemaDefaults())
 	if err != nil {
 		t.Fatalf("ResolveSectionToBundle error: %v", err)
 	}
@@ -1084,7 +1085,7 @@ func TestValidateWithJSONSchema_OpenAPIV3_WrongType(t *testing.T) {
 		},
 	})
 
-	jsonSchema, err := SectionToJSONSchema(section)
+	jsonSchema, err := SectionToJSONSchema(section, limits.DefaultSchemaDefaults())
 	if err != nil {
 		t.Fatalf("SectionToJSONSchema error: %v", err)
 	}
@@ -1108,7 +1109,7 @@ func TestValidateWithJSONSchema_OpenAPIV3_ExtraFields(t *testing.T) {
 		"additionalProperties": false,
 	})
 
-	jsonSchema, err := SectionToJSONSchema(section)
+	jsonSchema, err := SectionToJSONSchema(section, limits.DefaultSchemaDefaults())
 	if err != nil {
 		t.Fatalf("SectionToJSONSchema error: %v", err)
 	}
@@ -1133,7 +1134,7 @@ func TestValidateWithJSONSchema_OpenAPIV3_MissingRequired(t *testing.T) {
 		"required": []any{"name", "image"},
 	})
 
-	jsonSchema, err := SectionToJSONSchema(section)
+	jsonSchema, err := SectionToJSONSchema(section, limits.DefaultSchemaDefaults())
 	if err != nil {
 		t.Fatalf("SectionToJSONSchema error: %v", err)
 	}
@@ -1192,7 +1193,7 @@ func TestSectionToRawJSONSchema_DeeplyNestedVendorExtensions(t *testing.T) {
 		OpenAPIV3Schema: &runtime.RawExtension{Raw: []byte(rawJSON)},
 	}
 
-	result, err := SectionToRawJSONSchema(section)
+	result, err := SectionToRawJSONSchema(section, limits.DefaultSchemaDefaults())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1242,7 +1243,7 @@ func TestResolveSectionToStructural_EmptyRaw(t *testing.T) {
 		OpenAPIV3Schema: &runtime.RawExtension{Raw: []byte{}},
 	}
 
-	structural, err := ResolveSectionToStructural(section)
+	structural, err := ResolveSectionToStructural(section, limits.DefaultSchemaDefaults())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1257,7 +1258,7 @@ func TestSectionToRawJSONSchema_EmptyOpenAPIV3(t *testing.T) {
 		"type": "object",
 	})
 
-	result, err := SectionToRawJSONSchema(section)
+	result, err := SectionToRawJSONSchema(section, limits.DefaultSchemaDefaults())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1277,7 +1278,7 @@ func TestSectionToJSONSchema_BothSchemasSet(t *testing.T) {
 		}`)},
 	}
 
-	jsonSchema, err := SectionToJSONSchema(section)
+	jsonSchema, err := SectionToJSONSchema(section, limits.DefaultSchemaDefaults())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

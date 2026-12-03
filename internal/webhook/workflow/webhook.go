@@ -19,6 +19,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	openchoreodevv1alpha1 "github.com/openchoreo/openchoreo/api/v1alpha1"
+	"github.com/openchoreo/openchoreo/internal/limits"
 	"github.com/openchoreo/openchoreo/internal/validation/component"
 	"github.com/openchoreo/openchoreo/internal/validation/cost"
 	"github.com/openchoreo/openchoreo/internal/validation/schemautil"
@@ -62,7 +63,7 @@ func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (adm
 	}
 	workflowlog.Info("Validation for Workflow upon creation", "name", wf.GetName())
 
-	paramSchema, allErrs := ValidateWorkflowSpecWithSchema(wf.Spec.RunTemplate, wf.Spec.Resources, wf.Spec.ExternalRefs, wf.Spec.Parameters)
+	paramSchema, boundWarnings, allErrs := ValidateWorkflowSpecWithSchema(wf.Spec.RunTemplate, wf.Spec.Resources, wf.Spec.ExternalRefs, wf.Spec.Parameters, v.costChecker.SchemaDefaults())
 
 	if len(allErrs) > 0 {
 		return nil, apierrors.NewInvalid(wf.GroupVersionKind().GroupKind(), wf.GetName(), allErrs)
@@ -72,7 +73,7 @@ func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (adm
 		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
 			return workflowvalidation.Estimate(wf.Spec, paramSchema, opts...)
 		})
-	return costWarnings, err
+	return append(boundWarnings, costWarnings...), err
 }
 
 // ValidateUpdate implements webhook.CustomValidator so a webhook will be registered for the type Workflow.
@@ -87,7 +88,7 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 	}
 	workflowlog.Info("Validation for Workflow upon update", "name", newWf.GetName())
 
-	paramSchema, allErrs := ValidateWorkflowSpecWithSchema(newWf.Spec.RunTemplate, newWf.Spec.Resources, newWf.Spec.ExternalRefs, newWf.Spec.Parameters)
+	paramSchema, boundWarnings, allErrs := ValidateWorkflowSpecWithSchema(newWf.Spec.RunTemplate, newWf.Spec.Resources, newWf.Spec.ExternalRefs, newWf.Spec.Parameters, v.costChecker.SchemaDefaults())
 
 	if len(allErrs) > 0 {
 		return nil, apierrors.NewInvalid(newWf.GroupVersionKind().GroupKind(), newWf.GetName(), allErrs)
@@ -99,7 +100,7 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 
 	costWarnings, err := v.costChecker.CheckUpdate(ctx, "Workflow", newWf.GetName(),
 		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
-			oldParamSchema, _, err := schemautil.ExtractSchemasStrict(oldWf.Spec.Parameters, nil)
+			oldParamSchema, _, err := schemautil.ExtractSchemasStrict(oldWf.Spec.Parameters, nil, v.costChecker.SchemaDefaults())
 			if err != nil {
 				return cost.TemplateEstimate{}, err
 			}
@@ -109,7 +110,7 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 			return workflowvalidation.Estimate(newWf.Spec, paramSchema, opts...)
 		},
 	)
-	return costWarnings, err
+	return append(boundWarnings, costWarnings...), err
 }
 
 // ValidateDelete implements webhook.CustomValidator so a webhook will be registered for the type Workflow.
@@ -150,7 +151,7 @@ func ValidateWorkflowSpec(
 	externalRefs []openchoreodevv1alpha1.ExternalRef,
 	parameters *openchoreodevv1alpha1.SchemaSection,
 ) field.ErrorList {
-	_, errs := ValidateWorkflowSpecWithSchema(runTemplate, resources, externalRefs, parameters)
+	_, _, errs := ValidateWorkflowSpecWithSchema(runTemplate, resources, externalRefs, parameters, limits.DefaultSchemaDefaults())
 	return errs
 }
 
@@ -160,9 +161,11 @@ func ValidateWorkflowSpecWithSchema(
 	resources []openchoreodevv1alpha1.WorkflowResource,
 	externalRefs []openchoreodevv1alpha1.ExternalRef,
 	parameters *openchoreodevv1alpha1.SchemaSection,
-) (*apiextschema.Structural, field.ErrorList) {
+	schemaDefaults limits.SchemaDefaults,
+) (*apiextschema.Structural, admission.Warnings, field.ErrorList) {
 	allErrs := field.ErrorList{}
 	var paramSchema *apiextschema.Structural
+	var boundWarnings admission.Warnings
 
 	// Validate runTemplate structure and namespace
 	runTemplatePath := field.NewPath("spec", "runTemplate")
@@ -214,11 +217,11 @@ func ValidateWorkflowSpecWithSchema(
 	// Validate parameters schema
 	if parameters != nil {
 		var schemaErrs field.ErrorList
-		paramSchema, _, schemaErrs = schemautil.ExtractAndValidateSchemas(parameters, nil, field.NewPath("spec"))
+		paramSchema, _, boundWarnings, schemaErrs = schemautil.ExtractAndValidateSchemas(parameters, nil, field.NewPath("spec"), schemaDefaults)
 		allErrs = append(allErrs, schemaErrs...)
 	}
 
-	return paramSchema, allErrs
+	return paramSchema, boundWarnings, allErrs
 }
 
 // templateMetadata is used to extract metadata.namespace from a raw template

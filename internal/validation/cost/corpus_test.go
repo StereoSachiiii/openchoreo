@@ -16,6 +16,7 @@ import (
 	k8syaml "sigs.k8s.io/yaml"
 
 	"github.com/openchoreo/openchoreo/api/v1alpha1"
+	"github.com/openchoreo/openchoreo/internal/limits"
 	"github.com/openchoreo/openchoreo/internal/validation/component"
 	"github.com/openchoreo/openchoreo/internal/validation/cost"
 	resourcevalidation "github.com/openchoreo/openchoreo/internal/validation/resource"
@@ -118,8 +119,8 @@ func evaluateCorpusComponentType(t *testing.T, file, doc string, header corpusDo
 		ctSpec = cct.Spec.ToComponentTypeSpec()
 	}
 
-	paramSchema, envConfigSchema, _ := schemautil.ExtractAndValidateSchemas(
-		ctSpec.Parameters, ctSpec.EnvironmentConfigs, field.NewPath("spec"),
+	paramSchema, envConfigSchema, _, _ := schemautil.ExtractAndValidateSchemas(
+		ctSpec.Parameters, ctSpec.EnvironmentConfigs, field.NewPath("spec"), limits.DefaultSchemaDefaults(),
 	)
 
 	errs := component.ValidateResourcesWithSchema(
@@ -169,8 +170,8 @@ func evaluateCorpusTrait(t *testing.T, doc string, header corpusDocHeader, stats
 		traitSpec = v1alpha1.TraitSpec(ctr.Spec)
 	}
 
-	paramStruct, envConfigStruct, schemaErrs := schemautil.ExtractAndValidateSchemas(
-		traitSpec.Parameters, traitSpec.EnvironmentConfigs, field.NewPath("spec"),
+	paramStruct, envConfigStruct, _, schemaErrs := schemautil.ExtractAndValidateSchemas(
+		traitSpec.Parameters, traitSpec.EnvironmentConfigs, field.NewPath("spec"), limits.DefaultSchemaDefaults(),
 	)
 	if len(schemaErrs) > 0 {
 		stats.totalErrors += len(schemaErrs)
@@ -225,8 +226,8 @@ func evaluateCorpusResourceType(t *testing.T, doc string, header corpusDocHeader
 		t.Errorf("[%s %s] validation errors: %v", header.Kind, header.Metadata.Name, errs)
 	}
 
-	paramSchema, envConfigSchema, _ := schemautil.ExtractAndValidateSchemas(
-		rtSpec.Parameters, rtSpec.EnvironmentConfigs, field.NewPath("spec"),
+	paramSchema, envConfigSchema, _, _ := schemautil.ExtractAndValidateSchemas(
+		rtSpec.Parameters, rtSpec.EnvironmentConfigs, field.NewPath("spec"), limits.DefaultSchemaDefaults(),
 	)
 	if tEst, err := resourcevalidation.Estimate(rtSpec, paramSchema, envConfigSchema); err == nil {
 		t.Logf("[%s %s] estimate: cost=%d, verdict=%s", header.Kind, header.Metadata.Name, tEst.TotalCost, tEst.Verdict)
@@ -267,8 +268,8 @@ func evaluateCorpusWorkflow(t *testing.T, doc string, header corpusDocHeader, st
 		t.Errorf("[%s %s] validation errors: %v", header.Kind, header.Metadata.Name, errs)
 	}
 
-	paramSchema, _, _ := schemautil.ExtractAndValidateSchemas(
-		wfSpec.Parameters, nil, field.NewPath("spec"),
+	paramSchema, _, _, _ := schemautil.ExtractAndValidateSchemas(
+		wfSpec.Parameters, nil, field.NewPath("spec"), limits.DefaultSchemaDefaults(),
 	)
 	if tEst, err := workflowvalidation.Estimate(wfSpec, paramSchema); err == nil {
 		t.Logf("[%s %s] estimate: cost=%d, verdict=%s", header.Kind, header.Metadata.Name, tEst.TotalCost, tEst.Verdict)

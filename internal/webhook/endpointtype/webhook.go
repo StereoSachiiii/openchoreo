@@ -58,7 +58,7 @@ func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (adm
 	}
 	endpointtypelog.Info("Validation for EndpointType upon creation", "name", et.GetName())
 
-	paramSchema, envSchema, err := validate(et)
+	paramSchema, envSchema, boundWarnings, err := v.validate(et)
 	if err != nil {
 		return nil, err
 	}
@@ -67,7 +67,7 @@ func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (adm
 		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
 			return endpointvalidation.Estimate(et.Spec, paramSchema, envSchema, opts...)
 		})
-	return costWarnings, err
+	return append(boundWarnings, costWarnings...), err
 }
 
 // ValidateUpdate re-runs the validator on the new object. Endpoints pin a
@@ -84,7 +84,7 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 	}
 	endpointtypelog.Info("Validation for EndpointType upon update", "name", et.GetName())
 
-	paramSchema, envSchema, err := validate(et)
+	paramSchema, envSchema, boundWarnings, err := v.validate(et)
 	if err != nil {
 		return nil, err
 	}
@@ -96,7 +96,7 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 	costWarnings, err := v.costChecker.CheckUpdate(ctx, "EndpointType", et.GetName(),
 		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
 			oldParamSchema, oldEnvSchema, err := schemautil.ExtractSchemasStrict(
-				oldET.Spec.Parameters, oldET.Spec.EnvironmentConfigs,
+				oldET.Spec.Parameters, oldET.Spec.EnvironmentConfigs, v.costChecker.SchemaDefaults(),
 			)
 			if err != nil {
 				return cost.TemplateEstimate{}, err
@@ -107,7 +107,7 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 			return endpointvalidation.Estimate(et.Spec, paramSchema, envSchema, opts...)
 		},
 	)
-	return costWarnings, err
+	return append(boundWarnings, costWarnings...), err
 }
 
 // ValidateDelete is a no-op. Existing Endpoints keep rendering from the
@@ -119,10 +119,10 @@ func (v *Validator) ValidateDelete(_ context.Context, obj runtime.Object) (admis
 	return nil, nil
 }
 
-func validate(et *openchoreodevv1alpha1.EndpointType) (*apiextschema.Structural, *apiextschema.Structural, error) {
-	paramSchema, envSchema, errs := endpointvalidation.ValidateEndpointTypeSpecWithSchemas(&et.Spec, field.NewPath("spec"))
+func (v *Validator) validate(et *openchoreodevv1alpha1.EndpointType) (*apiextschema.Structural, *apiextschema.Structural, admission.Warnings, error) {
+	paramSchema, envSchema, boundWarnings, errs := endpointvalidation.ValidateEndpointTypeSpecWithSchemas(&et.Spec, field.NewPath("spec"), v.costChecker.SchemaDefaults())
 	if len(errs) > 0 {
-		return nil, nil, apierrors.NewInvalid(et.GroupVersionKind().GroupKind(), et.GetName(), errs)
+		return nil, nil, nil, apierrors.NewInvalid(et.GroupVersionKind().GroupKind(), et.GetName(), errs)
 	}
-	return paramSchema, envSchema, nil
+	return paramSchema, envSchema, boundWarnings, nil
 }

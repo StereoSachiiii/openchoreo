@@ -14,6 +14,7 @@ import (
 
 	openchoreov1alpha1 "github.com/openchoreo/openchoreo/api/v1alpha1"
 	"github.com/openchoreo/openchoreo/internal/openchoreo-api/services"
+	"github.com/openchoreo/openchoreo/internal/limits"
 	"github.com/openchoreo/openchoreo/internal/schema"
 )
 
@@ -21,7 +22,8 @@ import (
 // Other services within this layer should use this directly to avoid double authz.
 type traitService struct {
 	k8sClient client.Client
-	logger    *slog.Logger
+	logger         *slog.Logger
+	schemaDefaults limits.SchemaDefaults
 }
 
 var traitTypeMeta = metav1.TypeMeta{
@@ -32,10 +34,15 @@ var traitTypeMeta = metav1.TypeMeta{
 var _ Service = (*traitService)(nil)
 
 // NewService creates a new trait service without authorization.
-func NewService(k8sClient client.Client, logger *slog.Logger) Service {
+func NewService(k8sClient client.Client, logger *slog.Logger, sd ...limits.SchemaDefaults) Service {
+	defaults := limits.DefaultSchemaDefaults()
+	if len(sd) > 0 {
+		defaults = sd[0]
+	}
 	return &traitService{
-		k8sClient: k8sClient,
-		logger:    logger,
+		k8sClient:      k8sClient,
+		logger:         logger,
+		schemaDefaults: defaults,
 	}
 }
 
@@ -196,7 +203,7 @@ func (s *traitService) GetTraitSchema(ctx context.Context, namespaceName, traitN
 	}
 
 	// Convert to raw JSON Schema map, preserving vendor extensions (x-*) for frontend consumers
-	rawSchema, err := schema.SectionToRawJSONSchema(t.Spec.Parameters)
+	rawSchema, err := schema.SectionToRawJSONSchema(t.Spec.Parameters, s.schemaDefaults)
 	if err != nil {
 		return nil, fmt.Errorf("failed to convert to JSON schema: %w", err)
 	}

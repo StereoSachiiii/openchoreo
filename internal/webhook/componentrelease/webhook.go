@@ -17,6 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	openchoreodevv1alpha1 "github.com/openchoreo/openchoreo/api/v1alpha1"
+	"github.com/openchoreo/openchoreo/internal/limits"
 	"github.com/openchoreo/openchoreo/internal/schema"
 	"github.com/openchoreo/openchoreo/internal/validation/component"
 	"github.com/openchoreo/openchoreo/internal/validation/schemautil"
@@ -31,9 +32,13 @@ var componentreleaselog = logf.Log.WithName("componentrelease-resource")
 var omitValue = field.OmitValueType{}
 
 // SetupComponentReleaseWebhookWithManager registers the webhook for ComponentRelease in the manager.
-func SetupComponentReleaseWebhookWithManager(mgr ctrl.Manager) error {
+func SetupComponentReleaseWebhookWithManager(mgr ctrl.Manager, sd ...limits.SchemaDefaults) error {
+	v := &Validator{schemaDefaults: limits.DefaultSchemaDefaults()}
+	if len(sd) > 0 {
+		v.schemaDefaults = sd[0]
+	}
 	return ctrl.NewWebhookManagedBy(mgr, &openchoreodevv1alpha1.ComponentRelease{}).
-		WithCustomValidator(&Validator{}).
+		WithCustomValidator(v).
 		WithCustomDefaulter(&Defaulter{}).
 		Complete()
 }
@@ -70,7 +75,7 @@ func (d *Defaulter) Default(_ context.Context, obj runtime.Object) error {
 // NOTE: The +kubebuilder:object:generate=false marker prevents controller-gen from generating DeepCopy methods,
 // as this struct is used only for temporary operations and does not need to be deeply copied.
 type Validator struct {
-	// TODO(user): Add more fields as needed for validation
+	schemaDefaults limits.SchemaDefaults
 }
 
 var _ webhook.CustomValidator = &Validator{}
@@ -116,7 +121,7 @@ func (v *Validator) ValidateCreate(_ context.Context, obj runtime.Object) (admis
 	}
 
 	// Validate component profile against embedded schemas
-	errs := validateComponentProfileAgainstSchemas(componentrelease)
+	errs := v.validateComponentProfileAgainstSchemas(componentrelease)
 	allErrs = append(allErrs, errs...)
 
 	// Validate embedded ComponentType and Trait templates have required fields
@@ -175,27 +180,27 @@ func (v *Validator) ValidateDelete(ctx context.Context, obj runtime.Object) (adm
 }
 
 // validateComponentProfileAgainstSchemas validates the component profile against embedded schemas
-func validateComponentProfileAgainstSchemas(release *openchoreodevv1alpha1.ComponentRelease) field.ErrorList {
+func (v *Validator) validateComponentProfileAgainstSchemas(release *openchoreodevv1alpha1.ComponentRelease) field.ErrorList {
 	allErrs := field.ErrorList{}
 
 	// Validate component profile parameters against ComponentType schema
-	errs := validateComponentParameters(release)
+	errs := v.validateComponentParameters(release)
 	allErrs = append(allErrs, errs...)
 
 	// Validate trait instance parameters against Trait schemas
-	errs = validateTraitInstanceParameters(release)
+	errs = v.validateTraitInstanceParameters(release)
 	allErrs = append(allErrs, errs...)
 
 	return allErrs
 }
 
 // validateComponentParameters validates component profile parameters against ComponentType schema
-func validateComponentParameters(release *openchoreodevv1alpha1.ComponentRelease) field.ErrorList {
+func (v *Validator) validateComponentParameters(release *openchoreodevv1alpha1.ComponentRelease) field.ErrorList {
 	var rawParams *runtime.RawExtension
 	if release.Spec.ComponentProfile != nil {
 		rawParams = release.Spec.ComponentProfile.Parameters
 	}
-	return validateParamsAgainstSchema(
+	return v.validateParamsAgainstSchema(
 		release.Spec.ComponentType.Spec.Parameters,
 		rawParams,
 		field.NewPath("spec", "componentProfile", "parameters"),
@@ -204,7 +209,7 @@ func validateComponentParameters(release *openchoreodevv1alpha1.ComponentRelease
 }
 
 // validateTraitInstanceParameters validates trait instance parameters against Trait schemas
-func validateTraitInstanceParameters(release *openchoreodevv1alpha1.ComponentRelease) field.ErrorList {
+func (v *Validator) validateTraitInstanceParameters(release *openchoreodevv1alpha1.ComponentRelease) field.ErrorList {
 	allErrs := field.ErrorList{}
 
 	// If ComponentProfile is nil, there are no trait instances to validate
@@ -232,7 +237,7 @@ func validateTraitInstanceParameters(release *openchoreodevv1alpha1.ComponentRel
 			continue
 		}
 
-		allErrs = append(allErrs, validateParamsAgainstSchema(
+		allErrs = append(allErrs, v.validateParamsAgainstSchema(
 			traitSpec.Parameters,
 			traitInstance.Parameters,
 			traitPath.Child("parameters"),
@@ -298,7 +303,7 @@ func validateEmbeddedResourceTemplates(release *openchoreodevv1alpha1.ComponentR
 }
 
 // validateParamsAgainstSchema validates raw parameters against a schema section.
-func validateParamsAgainstSchema(
+func (v *Validator) validateParamsAgainstSchema(
 	schemaSection *openchoreodevv1alpha1.SchemaSection,
 	rawParams *runtime.RawExtension,
 	fieldPath *field.Path,
@@ -315,7 +320,7 @@ func validateParamsAgainstSchema(
 		return allErrs
 	}
 
-	jsonSchema, err := schema.SectionToJSONSchema(schemaSection)
+	jsonSchema, err := schema.SectionToJSONSchema(schemaSection, v.schemaDefaults)
 	if err != nil {
 		return append(allErrs, field.Invalid(fieldPath, omitValue,
 			fmt.Sprintf("%s snapshot has invalid schema definition: %v", schemaOwner, err)))

@@ -115,6 +115,9 @@ spec:
         {{- /* Always passed, so the chart value wins over the controller's built-in default.
                dig: an upgrade with --reuse-values from a chart without this value has no key. */}}
         - --referenced-config-rollout={{ dig "referencedConfigRollout" "enabled" false .Values.features }}
+        {{- with (include "openchoreo-control-plane.schemaDefaultsArgs" .) }}
+        {{- . | nindent 8 }}
+        {{- end }}
         env:
         - name: ENABLE_WEBHOOKS
           value: {{ quote .Values.controllerManager.manager.env.enableWebhooks }}

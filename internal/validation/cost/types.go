@@ -59,6 +59,11 @@ func WithTimeout(timeout time.Duration) Option {
 	return func(c *budgetConfig) { c.timeout = timeout }
 }
 
+// WithSchemaDefaults sets the platform schema defaults used by admission webhooks.
+func WithSchemaDefaults(cfg limits.SchemaDefaults) Option {
+	return func(c *budgetConfig) { c.schemaDefaults = cfg }
+}
+
 // budgetConfig holds the resolved ceilings and webhook checker settings.
 type budgetConfig struct {
 	expressionLimit uint64
@@ -68,6 +73,7 @@ type budgetConfig struct {
 	patchLimit      uint64
 	mode            Mode
 	timeout         time.Duration
+	schemaDefaults  limits.SchemaDefaults
 }
 
 // resolveBudgetConfig applies opts and fills in defaults:

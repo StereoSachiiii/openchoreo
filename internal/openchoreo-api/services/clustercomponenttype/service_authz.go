@@ -11,6 +11,7 @@ import (
 
 	openchoreov1alpha1 "github.com/openchoreo/openchoreo/api/v1alpha1"
 	authz "github.com/openchoreo/openchoreo/internal/authz/core"
+	"github.com/openchoreo/openchoreo/internal/limits"
 	"github.com/openchoreo/openchoreo/internal/openchoreo-api/services"
 )
 
@@ -28,9 +29,9 @@ type clusterComponentTypeServiceWithAuthz struct {
 var _ Service = (*clusterComponentTypeServiceWithAuthz)(nil)
 
 // NewServiceWithAuthz creates a cluster component type service with authorization checks.
-func NewServiceWithAuthz(k8sClient client.Client, authzPDP authz.PDP, logger *slog.Logger) Service {
+func NewServiceWithAuthz(k8sClient client.Client, authzPDP authz.PDP, logger *slog.Logger, sd ...limits.SchemaDefaults) Service {
 	return &clusterComponentTypeServiceWithAuthz{
-		internal: NewService(k8sClient, logger),
+		internal: NewService(k8sClient, logger, sd...),
 		authz:    services.NewAuthzChecker(authzPDP, logger),
 	}
 }

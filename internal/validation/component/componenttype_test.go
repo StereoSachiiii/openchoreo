@@ -14,6 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation/field"
 
 	"github.com/openchoreo/openchoreo/api/v1alpha1"
+	"github.com/openchoreo/openchoreo/internal/limits"
 	ocschema "github.com/openchoreo/openchoreo/internal/schema"
 )
 
@@ -190,7 +191,7 @@ func TestValidateResourcesWithSchema_OneOfInEnvironmentConfigs(t *testing.T) {
 				"default": float64(3600),
 			},
 		},
-	})
+	}, limits.DefaultSchemaDefaults())
 	require.NoError(t, err, "failed to build environmentConfigs structural schema")
 
 	tests := []struct {

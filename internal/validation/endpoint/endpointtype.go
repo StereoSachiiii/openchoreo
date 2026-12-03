@@ -9,8 +9,10 @@ import (
 	apiextschema "k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation/field"
+	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	"github.com/openchoreo/openchoreo/api/v1alpha1"
+	"github.com/openchoreo/openchoreo/internal/limits"
 	componentvalidation "github.com/openchoreo/openchoreo/internal/validation/component"
 	"github.com/openchoreo/openchoreo/internal/validation/schemautil"
 )
@@ -29,35 +31,35 @@ import (
 //     data-plane RenderedRelease, so a template aimed elsewhere could never be
 //     delivered.
 func ValidateEndpointTypeSpec(spec *v1alpha1.EndpointTypeSpec, basePath *field.Path) field.ErrorList {
-	_, _, errs := ValidateEndpointTypeSpecWithSchemas(spec, basePath)
+	_, _, _, errs := ValidateEndpointTypeSpecWithSchemas(spec, basePath, limits.DefaultSchemaDefaults())
 	return errs
 }
 
-// ValidateEndpointTypeSpecWithSchemas validates spec and returns the extracted structural schemas
+// ValidateEndpointTypeSpecWithSchemas validates spec and returns the extracted structural schemas and bound warnings
 // so callers (webhooks) do not extract schemas twice.
-func ValidateEndpointTypeSpecWithSchemas(spec *v1alpha1.EndpointTypeSpec, basePath *field.Path) (*apiextschema.Structural, *apiextschema.Structural, field.ErrorList) {
+func ValidateEndpointTypeSpecWithSchemas(spec *v1alpha1.EndpointTypeSpec, basePath *field.Path, schemaDefaults limits.SchemaDefaults) (*apiextschema.Structural, *apiextschema.Structural, admission.Warnings, field.ErrorList) {
 	if spec == nil {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 	return validateEndpointTypeSpecCommon(spec.Parameters, spec.EnvironmentConfigs,
-		spec.Validations, spec.Resources, spec.URLs, basePath)
+		spec.Validations, spec.Resources, spec.URLs, basePath, schemaDefaults)
 }
 
 // ValidateClusterEndpointTypeSpec is the cluster-scoped sibling. The spec shape
 // is currently identical to EndpointTypeSpec; this delegates through the shared
 // inner function so future divergence has a single place to extend.
 func ValidateClusterEndpointTypeSpec(spec *v1alpha1.ClusterEndpointTypeSpec, basePath *field.Path) field.ErrorList {
-	_, _, errs := ValidateClusterEndpointTypeSpecWithSchemas(spec, basePath)
+	_, _, _, errs := ValidateClusterEndpointTypeSpecWithSchemas(spec, basePath, limits.DefaultSchemaDefaults())
 	return errs
 }
 
-// ValidateClusterEndpointTypeSpecWithSchemas validates spec and returns the extracted structural schemas.
-func ValidateClusterEndpointTypeSpecWithSchemas(spec *v1alpha1.ClusterEndpointTypeSpec, basePath *field.Path) (*apiextschema.Structural, *apiextschema.Structural, field.ErrorList) {
+// ValidateClusterEndpointTypeSpecWithSchemas validates spec and returns the extracted structural schemas and bound warnings.
+func ValidateClusterEndpointTypeSpecWithSchemas(spec *v1alpha1.ClusterEndpointTypeSpec, basePath *field.Path, schemaDefaults limits.SchemaDefaults) (*apiextschema.Structural, *apiextschema.Structural, admission.Warnings, field.ErrorList) {
 	if spec == nil {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 	return validateEndpointTypeSpecCommon(spec.Parameters, spec.EnvironmentConfigs,
-		spec.Validations, spec.Resources, spec.URLs, basePath)
+		spec.Validations, spec.Resources, spec.URLs, basePath, schemaDefaults)
 }
 
 func validateEndpointTypeSpecCommon(
@@ -67,9 +69,10 @@ func validateEndpointTypeSpecCommon(
 	resources []v1alpha1.ResourceTemplate,
 	urls *v1alpha1.EndpointTypeURLs,
 	basePath *field.Path,
-) (*apiextschema.Structural, *apiextschema.Structural, field.ErrorList) {
-	parametersSchema, envConfigsSchema, allErrs := schemautil.ExtractAndValidateSchemas(
-		parameters, environmentConfigs, basePath,
+	schemaDefaults limits.SchemaDefaults,
+) (*apiextschema.Structural, *apiextschema.Structural, admission.Warnings, field.ErrorList) {
+	parametersSchema, envConfigsSchema, boundWarnings, allErrs := schemautil.ExtractAndValidateSchemas(
+		parameters, environmentConfigs, basePath, schemaDefaults,
 	)
 
 	for i := range resources {
@@ -83,7 +86,7 @@ func validateEndpointTypeSpecCommon(
 	allErrs = append(allErrs, componentvalidation.ValidateEndpointTypeResourcesWithSchema(
 		resources, validations, urls, parametersSchema, envConfigsSchema, basePath,
 	)...)
-	return parametersSchema, envConfigsSchema, allErrs
+	return parametersSchema, envConfigsSchema, boundWarnings, allErrs
 }
 
 // ValidateValuesField reports ValidateValues as a field error at path, for

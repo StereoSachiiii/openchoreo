@@ -62,7 +62,7 @@ func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (adm
 	}
 	clusterendpointtypelog.Info("Validation for ClusterEndpointType upon creation", "name", cet.GetName())
 
-	paramSchema, envSchema, err := validate(cet)
+	paramSchema, envSchema, boundWarnings, err := v.validate(cet)
 	if err != nil {
 		return nil, err
 	}
@@ -71,7 +71,7 @@ func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (adm
 		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
 			return endpointvalidation.Estimate(toEndpointTypeSpec(cet.Spec), paramSchema, envSchema, opts...)
 		})
-	return costWarnings, err
+	return append(boundWarnings, costWarnings...), err
 }
 
 // ValidateUpdate re-runs the validator on the new object. Endpoints pin a
@@ -88,7 +88,7 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 	}
 	clusterendpointtypelog.Info("Validation for ClusterEndpointType upon update", "name", cet.GetName())
 
-	paramSchema, envSchema, err := validate(cet)
+	paramSchema, envSchema, boundWarnings, err := v.validate(cet)
 	if err != nil {
 		return nil, err
 	}
@@ -100,7 +100,7 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 	costWarnings, err := v.costChecker.CheckUpdate(ctx, "ClusterEndpointType", cet.GetName(),
 		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
 			oldParamSchema, oldEnvSchema, err := schemautil.ExtractSchemasStrict(
-				oldCET.Spec.Parameters, oldCET.Spec.EnvironmentConfigs,
+				oldCET.Spec.Parameters, oldCET.Spec.EnvironmentConfigs, v.costChecker.SchemaDefaults(),
 			)
 			if err != nil {
 				return cost.TemplateEstimate{}, err
@@ -111,7 +111,7 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 			return endpointvalidation.Estimate(toEndpointTypeSpec(cet.Spec), paramSchema, envSchema, opts...)
 		},
 	)
-	return costWarnings, err
+	return append(boundWarnings, costWarnings...), err
 }
 
 // ValidateDelete is a no-op. Existing Endpoints keep rendering from the
@@ -123,10 +123,10 @@ func (v *Validator) ValidateDelete(_ context.Context, obj runtime.Object) (admis
 	return nil, nil
 }
 
-func validate(cet *openchoreodevv1alpha1.ClusterEndpointType) (*apiextschema.Structural, *apiextschema.Structural, error) {
-	paramSchema, envSchema, errs := endpointvalidation.ValidateClusterEndpointTypeSpecWithSchemas(&cet.Spec, field.NewPath("spec"))
+func (v *Validator) validate(cet *openchoreodevv1alpha1.ClusterEndpointType) (*apiextschema.Structural, *apiextschema.Structural, admission.Warnings, error) {
+	paramSchema, envSchema, boundWarnings, errs := endpointvalidation.ValidateClusterEndpointTypeSpecWithSchemas(&cet.Spec, field.NewPath("spec"), v.costChecker.SchemaDefaults())
 	if len(errs) > 0 {
-		return nil, nil, apierrors.NewInvalid(cet.GroupVersionKind().GroupKind(), cet.GetName(), errs)
+		return nil, nil, nil, apierrors.NewInvalid(cet.GroupVersionKind().GroupKind(), cet.GetName(), errs)
 	}
-	return paramSchema, envSchema, nil
+	return paramSchema, envSchema, boundWarnings, nil
 }
