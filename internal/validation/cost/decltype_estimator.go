@@ -462,16 +462,6 @@ func (e *declTypeCostEstimator) EstimateCallCost(function, overloadID string, ta
 	case "oc_omit":
 		return callEstimate(1, 0, 0)
 
-	case "distinct":
-		// cel-go's ext.Lists distinct estimator returns MaxUint64 when element sizes are unknown
-		// (e.g., optional.value() chains in service.yaml). Price O(N^2) so small lists pass
-		// while large lists (e.g., N=1000 -> 1,000,001 > 1M) match runtime's quadratic tracker.
-		if target == nil || (*target).ComputedSize() == nil {
-			return nil
-		}
-		n := (*target).ComputedSize().Max
-		return callEstimate(satAdd(1, satMul(n, n)), 0, n)
-
 	case "_+_":
 		return estimateStringConcat(overloadID, args)
 	}

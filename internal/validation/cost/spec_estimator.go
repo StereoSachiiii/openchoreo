@@ -252,6 +252,7 @@ func (e *SpecEstimator) Result() TemplateEstimate {
 	if e.patchLimit > 0 && e.totalPatchOps > e.patchLimit {
 		anyOverBudget = true
 		violations = append(violations, Violation{
+			Key:       "template:patchCap",
 			Kind:      ViolationKindPatchCap,
 			FieldPath: e.patchPath,
 			Limit:     e.patchLimit,
@@ -495,7 +496,6 @@ func (r *ResourceScope) violations(rEst ResourceEstimate, exprLimit uint64) []Vi
 				FieldPath:     expr.FieldPath,
 				Expression:    expr.Expression,
 				Actual:        expr.Cost,
-				Limit:         exprLimit,
 				MissingBounds: expr.MissingBounds,
 			})
 		} else if expr.Verdict == VerdictOverBudget || (exprLimit > 0 && expr.Cost > exprLimit) {
@@ -506,7 +506,6 @@ func (r *ResourceScope) violations(rEst ResourceEstimate, exprLimit uint64) []Vi
 				FieldPath:     expr.FieldPath,
 				Expression:    expr.Expression,
 				Actual:        expr.Cost,
-				Limit:         exprLimit,
 				MissingBounds: expr.MissingBounds,
 			})
 		}

@@ -380,8 +380,12 @@ func formatRatchetWarning(kind, name string, oldEst, newEst TemplateEstimate) st
 			kind, name, oldEst.Verdict, newEst.Verdict)
 	}
 	if newEst.Verdict == VerdictOverBudget {
-		return fmt.Sprintf("%s %q retained cost verdict %s (cost %s <= old %s; allowed by ratchet)",
-			kind, name, newEst.Verdict, formatUint(newEst.TotalCost), formatUint(oldEst.TotalCost))
+		if newEst.TotalCost <= oldEst.TotalCost {
+			return fmt.Sprintf("%s %q retained cost verdict %s (cost %s <= old %s; allowed by ratchet)",
+				kind, name, newEst.Verdict, formatUint(newEst.TotalCost), formatUint(oldEst.TotalCost))
+		}
+		return fmt.Sprintf("%s %q retained cost verdict %s (cost %s; allowed by ratchet)",
+			kind, name, newEst.Verdict, formatUint(newEst.TotalCost))
 	}
 	return fmt.Sprintf("%s %q retained cost verdict %s (allowed by ratchet)",
 		kind, name, newEst.Verdict)

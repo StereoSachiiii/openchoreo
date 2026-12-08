@@ -207,7 +207,13 @@ func formatCumulativeContributors(estimate TemplateEstimate, topN int) []string 
 	}
 
 	sort.Slice(contribs, func(i, j int) bool {
-		return contribs[i].totalCost > contribs[j].totalCost
+		if contribs[i].totalCost != contribs[j].totalCost {
+			return contribs[i].totalCost > contribs[j].totalCost
+		}
+		if contribs[i].resID != contribs[j].resID {
+			return contribs[i].resID < contribs[j].resID
+		}
+		return contribs[i].fieldPath < contribs[j].fieldPath
 	})
 
 	var lines []string
