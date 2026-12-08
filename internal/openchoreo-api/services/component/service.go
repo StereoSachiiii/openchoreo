@@ -17,10 +17,10 @@ import (
 	openchoreov1alpha1 "github.com/openchoreo/openchoreo/api/v1alpha1"
 	"github.com/openchoreo/openchoreo/internal/componentrelease"
 	"github.com/openchoreo/openchoreo/internal/labels"
+	"github.com/openchoreo/openchoreo/internal/limits"
 	"github.com/openchoreo/openchoreo/internal/openchoreo-api/services"
 	projectsvc "github.com/openchoreo/openchoreo/internal/openchoreo-api/services/project"
 	"github.com/openchoreo/openchoreo/internal/releaseline"
-	"github.com/openchoreo/openchoreo/internal/limits"
 	openchoreoschema "github.com/openchoreo/openchoreo/internal/schema"
 	componentvalidation "github.com/openchoreo/openchoreo/internal/validation/component"
 )

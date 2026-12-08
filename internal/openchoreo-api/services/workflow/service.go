@@ -13,8 +13,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openchoreov1alpha1 "github.com/openchoreo/openchoreo/api/v1alpha1"
-	"github.com/openchoreo/openchoreo/internal/openchoreo-api/services"
 	"github.com/openchoreo/openchoreo/internal/limits"
+	"github.com/openchoreo/openchoreo/internal/openchoreo-api/services"
 	"github.com/openchoreo/openchoreo/internal/schema"
 )
 
@@ -25,7 +25,7 @@ var workflowTypeMeta = metav1.TypeMeta{
 
 // workflowService handles workflow-related business logic without authorization checks.
 type workflowService struct {
-	k8sClient client.Client
+	k8sClient      client.Client
 	logger         *slog.Logger
 	schemaDefaults limits.SchemaDefaults
 }
