@@ -22,7 +22,7 @@ Four layers cover what the others cannot see, plus a wall-clock backstop:
 | `CostBudget` | Attached: one reconcile; fallback: one `Render` | cost limit × 5 (`5,000,000` units) | `ErrCostBudgetExceeded` |
 | Custom-function estimator | `oc_*` data traversal (static & runtime) | same tracker as the limit | (feeds the bounds above) |
 | `forEach` render cap | Cumulative per render | `2,500` | `ErrExpansionLimitExceeded` / admission rejection |
-| Patch operations | Per component render | `2,500` | `ErrExpansionLimitExceeded` |
+| Patch operations | Per component render (and static on traits) | `2,500` | `ErrExpansionLimitExceeded` / admission rejection |
 | `lists.range` size | Elements per call | `10,000` | plain evaluation error |
 | Render timeout | Wall clock per rendering step | disabled (`0`) | `context.DeadlineExceeded` |
 
@@ -73,8 +73,10 @@ traverses:
    - `dependencies.items` / `dependencies.resources`: `50` items (`envVars`: `1,024` items, `volumeMounts` / `volumes`: `256` items)
    - `gateway.ingress.backends` / `backendRefs`: `16` items
    - `metadata.podSelectors`: `8` entries
-   - `metadata.labels` / `metadata.annotations`: unbounded (`MaxElements = 0`; `O(1)` key lookup
-     permitted, comprehension iteration rejected as `UNKNOWN`)
+   - `metadata.labels` (Component/Trait/Endpoint/Resource): `16` entries (controller-built `standardLabels`)
+   - `metadata.annotations`, `dataplane.annotations`, and Workflow `metadata.labels`: unbounded (`MaxElements = 0`; `O(1)` key lookup
+     and `oc_merge` permitted; comprehension or `forEach` iteration rejected as `OVER BUDGET`
+     with `"unbounded"` cost)
 4. **Multiplicative `forEach` scaling.**
    When a resource template or trait rule declares `forEach: ${...}`, the static cost of
    every inner expression is multiplied by the upper bound of the `forEach` collection
@@ -86,21 +88,30 @@ To ensure existing or legacy templates can be updated safely without downtime, a
 updates are governed by a 4-rule non-increasing ratchet (`Regressions(prev)` in
 `internal/validation/cost/types.go`). When a template update is `WITHIN BUDGET`, it is
 admitted immediately without evaluating the old baseline. Otherwise, `CheckUpdate` evaluates
-the old baseline lazily and admits the update if and only if none of four invariants regress:
+the old baseline lazily and admits the update if and only if no violation is newly introduced
+or worsened ($\text{Actual}_{\text{new}} \le \text{Actual}_{\text{old}}$ across all four
+violation kinds; moving from unbounded `math.MaxUint64` to any finite cost counts as progress):
 
-- **No new `UNKNOWN` paths:** Every expression with `UNKNOWN` bounds in the updated template
-  must have been `UNKNOWN` at the same field path in the existing template (and a bounded
-  template cannot degrade to `UNKNOWN`).
-- **No new or regressing `OVER BUDGET` paths:** Every expression exceeding the `1,000,000`
-  per-expression limit must have existed at the same field path in the old template either as
-  `UNKNOWN` (adding bounds to improve certainty) or as `OVER BUDGET` with
+- **No new or regressing `EXPR_OVER_BUDGET` paths:** Every expression exceeding the `1,000,000`
+  per-expression limit must have existed at the same field path in the old template with
   $\text{Cost}_{\text{new}} \le \text{Cost}_{\text{old}}$.
-- **No cumulative budget regression:** If cumulative template cost exceeds the `5,000,000`
-  render budget, the update is admitted only if
+- **No cumulative budget regression (`TOTAL_BUDGET`):** If cumulative template cost exceeds
+  the `5,000,000` render budget, the update is admitted only if
   $\text{TotalCost}_{\text{new}} \le \text{TotalCost}_{\text{old}}$.
-- **No `forEach` expansion cap regression:** If worst-case `forEach` expansions exceed the
-  `2,500` render cap, the update is admitted only if
+- **No `forEach` expansion cap regression (`RENDER_CAP`):** If worst-case `forEach` expansions
+  exceed the `2,500` render cap, the update is admitted only if
   $\text{Expansions}_{\text{new}} \le \text{Expansions}_{\text{old}}$.
+- **No patch operation cap regression (`PATCH_CAP`):** If worst-case trait patch operations
+  exceed the `2,500` patch cap, the update is admitted only if
+  $\text{PatchOps}_{\text{new}} \le \text{PatchOps}_{\text{old}}$.
+
+### Admission watchdog timeout
+
+Static cost estimation runs inside a `2s` watchdog (`DefaultCostTimeout` in
+`internal/validation/cost/webhook_checker.go`) with panic recovery so an adversarial or
+pathological schema cannot stall the webhook server. On timeout or internal error, `warn`
+mode fails open with a `"CEL cost analysis skipped: ..."` warning, while `enforce` mode
+fails closed and rejects the request.
 
 ### Fixing common admission rejections
 
@@ -158,7 +169,7 @@ every evaluation charges against, seeded on the reconcile context by each render
 reconciler and shared by everything that renders during that reconcile — manifests, outputs
 and each `readyWhen`.
 
-The cumulative budget is `cost limit × 5` (`limits.RenderBudgetFactor = 5`, or `5,000,000`
+The cumulative budget is `cost limit × 5` (`limits.DefaultCELBudgetFactor = 5`, or `5,000,000`
 units by default). When rendering happens outside a reconcile (tests, tools), the pipeline
 falls back to a budget of its own so the bound is never simply absent.
 
@@ -177,7 +188,7 @@ feeding the same tracker as the limit and the budget.
 Dispatch is by function name, because `DynType` arguments block overload resolution.
 **A new `oc_*` function ships unmetered unless it is added to
 `customFunctionCostEstimator.CallCost` in `internal/template/custom_functions.go` and the
-static estimator in `internal/validation/cost/call_cost.go`.**
+static estimator in `internal/validation/cost/decltype_estimator.go`.**
 
 Interpolation — the non-CEL string work that stitches `${...}` results back into a template
 string — is done in a single pass with a byte builder. That work is invisible to cel-go's
@@ -193,11 +204,11 @@ thousands of sub-renders.
   Bounded both statically at admission and before sub-render fan-out at runtime, so an oversized
   collection costs only the length check. It bounds worst-case materialization work (~56 ms
   resource materialization) across all `forEach` expansions in a template reconcile.
-- **Patch operation cap (`2,500` per component render, `limits.MaxPatchOperations`).**
+- **Patch operation cap (`2,500` per component render, `limits.DefaultCELPatchLimit`).**
   Counts targets × operations, so a trait patching many targets is bounded even when each
   patch is small. The error names the running total the batch would have reached, which is
   what tells an operator whether they are marginally or wildly over.
-- **`lists.range()` size cap (`10,000` elements, `limits.MaxListsRangeSize`).** cel-go's
+- **`lists.range()` size cap (`10,000` elements, `limits.DefaultCELListsRangeLimit`).** cel-go's
   own metering charges `lists.range` only *after* it allocates the whole slice, so the cost
   limit cannot interrupt the allocation. The cap is checked before it, and is therefore
   load-bearing. cel-go raises it as an ordinary evaluation error, not a sentinel.
@@ -257,6 +268,10 @@ Settings are cluster-wide, applied to the admission webhooks and rendering recon
 | Flag | Environment variable | Helm value | Flag default | Chart default |
 |---|---|---|---|---|
 | `--cel-cost-limit` | `CEL_COST_LIMIT` | `controllerManager.manager.celCostLimit` | `0` (built-in `1000000`) | `null` |
+| `--cel-budget-factor` | `CEL_BUDGET_FACTOR` | `controllerManager.manager.celBudgetFactor` | `0` (built-in `5`) | `null` |
+| `--cel-foreach-limit` | `CEL_FOREACH_LIMIT` | `controllerManager.manager.celForEachLimit` | `0` (built-in `2500`) | `null` |
+| `--cel-patch-limit` | `CEL_PATCH_LIMIT` | `controllerManager.manager.celPatchLimit` | `0` (built-in `2500`) | `null` |
+| `--cel-lists-range-limit` | `CEL_LISTS_RANGE_LIMIT` | `controllerManager.manager.celListsRangeLimit` | `0` (built-in `10000`) | `null` |
 | `--render-timeout` | `RENDER_TIMEOUT` | `controllerManager.manager.renderTimeout` | `0` (disabled) | `"0"` |
 | `--cel-cost-mode` | `CEL_COST_MODE` | `controllerManager.manager.celCostMode` | `warn` (`warn`, `enforce`, `off`) | `null` |
 
@@ -287,7 +302,7 @@ To adopt admission cost enforcement on an existing cluster without disrupting te
 
 1. **Upgrade with defaults (`celCostMode: null` -> built-in `warn`):**
    - No `CREATE` or `UPDATE` is rejected. Runtime guards (`1,000,000` per expression, `5,000,000` per render, `2,500` `forEach` / `patches`) protect controllers immediately.
-   - Admission emits Kubernetes warnings and Prometheus metrics (`openchoreo_cel_cost_webhook_decisions_total`) for any template that is `OVER BUDGET` or `UNKNOWN`.
+   - Admission emits Kubernetes warnings and Prometheus metrics (`openchoreo_cel_cost_validation_total`) for any template that is `OVER BUDGET`.
 2. **Audit and add missing bounds (still in `warn` mode):**
    - Inspect admission warnings and webhook logs for flagged templates.
    - Add explicit `maxItems`, `maxProperties`, or `maxLength` at the field paths reported in the warning messages.
