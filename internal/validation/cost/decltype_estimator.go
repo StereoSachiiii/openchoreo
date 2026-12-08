@@ -473,7 +473,7 @@ func (e *declTypeCostEstimator) EstimateCallCost(function, overloadID string, ta
 
 // estimateMerge prices oc_merge(a, b). When either operand has unknown size (e.g. metadata.labels),
 // we keep the merge call cost bounded so shipped templates using oc_merge(metadata.labels, {...})
-// pass, but return ResultSize: nil so iterating the merged map cannot bypass UNKNOWN checks.
+// pass, but return ResultSize: nil so iterating the merged map cannot bypass unbounded checks.
 func estimateMerge(args []checker.AstNode) *checker.CallEstimate {
 	aKnown := len(args) > 0 && args[0].ComputedSize() != nil
 	bKnown := len(args) > 1 && args[1].ComputedSize() != nil

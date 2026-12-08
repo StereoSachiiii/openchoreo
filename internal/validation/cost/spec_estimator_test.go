@@ -118,7 +118,7 @@ func TestSpecEstimator_ForEachRenderCapBreachIsOverBudgetWithDiagnostic(t *testi
 
 	res := est.Result()
 	assert.Equal(t, uint64(9*500), res.TotalForEachExpansions)
-	assert.Equal(t, VerdictOverBudget, res.Verdict, "forEach render cap breach must classify as OVER BUDGET, not UNKNOWN")
+	assert.Equal(t, VerdictOverBudget, res.Verdict, "forEach render cap breach must classify as OVER BUDGET")
 
 	diag := formatCostDiagnostics(res)
 	assert.Contains(t, diag, "worst-case forEach expansions (4,500) exceeded render cap (2,500) across res[0] (500), res[1] (500), res[2] (500), res[3] (500), res[4] (500) (+4 more)")
@@ -252,7 +252,7 @@ func TestSpecEstimator_EdgeCasesAndTimeoutOutcome(t *testing.T) {
 	assert.Equal(t, "parameters.items", filtered[0].FieldPath)
 	assert.Equal(t, "parameters.other", filtered[1].FieldPath)
 
-	// walkMap records UNKNOWN on malformed CEL key (nested ${...}) and combines multi-expression keys into one estimate.
+	// walkMap records OVER BUDGET (unbounded) on malformed CEL key (nested ${...}) and combines multi-expression keys into one estimate.
 	env, err := cel.NewEnv(cel.Variable("a", cel.StringType), cel.Variable("b", cel.StringType))
 	require.NoError(t, err)
 	raw := &runtime.RawExtension{Raw: []byte(`{"${a}-${b}": "val", "${${a}}": "bad"}`)}

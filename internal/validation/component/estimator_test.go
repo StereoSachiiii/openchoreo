@@ -102,7 +102,7 @@ func TestTemplateAggregator_ForEachAndBudget(t *testing.T) {
 		assert.True(t, rEst.TotalCost > 0)
 	})
 
-	t.Run("unbounded forEach evaluates to UNKNOWN", func(t *testing.T) {
+	t.Run("unbounded forEach evaluates to OVER BUDGET", func(t *testing.T) {
 		body := map[string]any{
 			"apiVersion": "v1",
 			"kind":       "ConfigMap",
