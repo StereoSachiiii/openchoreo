@@ -263,17 +263,24 @@ func TestPlatformCollections_BoundsAndDiagnostics(t *testing.T) {
 	configDecl := decltype.FromGoType(reflect.TypeFor[pipecontext.ContainerConfigurations]())
 	depsDecl := decltype.FromGoType(reflect.TypeFor[pipecontext.ConnectionsContextData]())
 
+	dpDecl := decltype.FromGoType(reflect.TypeFor[pipecontext.DataPlaneData]())
+
 	coster := newDeclTypeCostEstimator(map[string]*apiservercel.DeclType{
 		"metadata":       metaDecl,
 		"workload":       workloadDecl,
 		"configurations": configDecl,
 		"dependencies":   depsDecl,
+		"dataplane":      dpDecl,
 	})
 
-	// Metadata labels map has MaxElements = 0 (unbounded in static reflection)
-	// so EstimateSize returns nil (UNKNOWN cost bound in CEL static checking).
+	// Non-workflow metadata.labels contains controller-built standardLabels (bounded to MaxMetadataLabels).
 	labelsEst := coster.EstimateSize(newPathAstNode("metadata", "labels"))
-	assert.Nil(t, labelsEst, "unbounded platform map must return nil size estimate (UNKNOWN)")
+	require.NotNil(t, labelsEst)
+	assert.Equal(t, uint64(limits.MaxMetadataLabels), labelsEst.Max)
+
+	// ObjectMeta-backed annotations maps stay unbounded (MaxElements = 0 -> nil size estimate).
+	assert.Nil(t, coster.EstimateSize(newPathAstNode("metadata", "annotations")))
+	assert.Nil(t, coster.EstimateSize(newPathAstNode("dataplane", "annotations")))
 
 	// Platform collections have static bounds derived from CRD bounds
 	bounds := []struct {

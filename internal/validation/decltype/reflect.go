@@ -202,8 +202,15 @@ func applyMapFieldBounds(t reflect.Type, jsonName string, fieldType *apiserverce
 	switch jsonName {
 	case "endpoints":
 		return apiservercel.NewMapType(fieldType.KeyType, fieldType.ElemType, workloadBounds.Endpoints)
-	case "labels", "annotations":
+	case "labels":
+		if t.Name() == "WorkflowMetadataContext" {
+			return apiservercel.NewMapType(fieldType.KeyType, fieldType.ElemType, 0)
+		}
 		if strings.HasSuffix(t.Name(), "MetadataContext") {
+			return apiservercel.NewMapType(fieldType.KeyType, fieldType.ElemType, limits.MaxMetadataLabels)
+		}
+	case "annotations":
+		if strings.HasSuffix(t.Name(), "MetadataContext") || t.Name() == "DataPlaneData" {
 			return apiservercel.NewMapType(fieldType.KeyType, fieldType.ElemType, 0)
 		}
 	case "podSelectors":
