@@ -52,21 +52,13 @@ import (
 	"github.com/openchoreo/openchoreo/pkg/mcp/tools"
 )
 
-func main() {
-	flags, cli := setupFlags()
-	_ = flags.Parse(os.Args[1:]) // ExitOnError mode handles parse errors
-
-	// Bootstrap logger for pre-configuration errors
-	bootLogger := logging.Bootstrap(version.Get().Name)
-
-	// Load unified configuration
+func loadConfig(cli *cliFlags, flags *pflag.FlagSet, bootLogger *slog.Logger) config.Config {
 	loader, err := config.NewLoader(cli.configPath, flags)
 	if err != nil {
 		bootLogger.Error("Failed to load configuration", "error", err)
 		os.Exit(1)
 	}
 
-	// Print merged config and exit
 	if cli.dumpConfig {
 		if err := loader.DumpYAML(os.Stdout); err != nil {
 			bootLogger.Error("Failed to dump configuration", "error", err)
@@ -75,7 +67,6 @@ func main() {
 		os.Exit(0)
 	}
 
-	// Unmarshal and validate configuration
 	var cfg config.Config
 	if err := loader.Unmarshal("", &cfg); err != nil {
 		bootLogger.Error("Failed to unmarshal configuration", "error", err)
@@ -98,6 +89,18 @@ func main() {
 		bootLogger.Error("Invalid schema defaults configuration", "error", err)
 		os.Exit(1)
 	}
+
+	return cfg
+}
+
+func main() {
+	flags, cli := setupFlags()
+	_ = flags.Parse(os.Args[1:]) // ExitOnError mode handles parse errors
+
+	// Bootstrap logger for pre-configuration errors
+	bootLogger := logging.Bootstrap(version.Get().Name)
+
+	cfg := loadConfig(cli, flags, bootLogger)
 
 	// Set up runtime logger from configuration
 	logger := logging.NewWithComponent(cfg.Logging.ToLoggingConfig(), version.Get().Name)

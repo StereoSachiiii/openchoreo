@@ -13,14 +13,14 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openchoreov1alpha1 "github.com/openchoreo/openchoreo/api/v1alpha1"
-	"github.com/openchoreo/openchoreo/internal/openchoreo-api/services"
 	"github.com/openchoreo/openchoreo/internal/limits"
+	"github.com/openchoreo/openchoreo/internal/openchoreo-api/services"
 	"github.com/openchoreo/openchoreo/internal/schema"
 )
 
 // clusterComponentTypeService handles cluster component type business logic without authorization checks.
 type clusterComponentTypeService struct {
-	k8sClient client.Client
+	k8sClient      client.Client
 	logger         *slog.Logger
 	schemaDefaults limits.SchemaDefaults
 }
