@@ -274,9 +274,10 @@ func TestBuildTraitEnvironmentConfigsSchema(t *testing.T) {
 		},
 	}
 
+	svc := &componentService{}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := buildTraitEnvironmentConfigsSchema(tc.traitSpec, "test-trait")
+			got, err := svc.buildTraitEnvironmentConfigsSchema(tc.traitSpec, "test-trait")
 			if tc.expectErr {
 				require.Error(t, err)
 				return
