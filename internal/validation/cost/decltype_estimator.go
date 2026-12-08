@@ -171,11 +171,13 @@ func estimateUnpathedNodeSize(element checker.AstNode) *checker.SizeEstimate {
 
 // estimateResourceNodeSize bounds `resource.*` references in post-render validations,
 // which inspect rendered Kubernetes objects rather than input schemas.
+// Uses DefaultDeclTypeMaxItems (2,500) so 1D checks (e.g. resource.spec.containers.all(...))
+// pass while O(N^2) nested comprehensions (2,500^2 > 1M) are still rejected.
 func estimateResourceNodeSize(t *types.Type) *checker.SizeEstimate {
 	if size := stringSizeOrNil(t); size != nil {
 		return size
 	}
-	return sizeUpTo(maxItemsInObject(minCELItemSize(t)))
+	return sizeUpTo(uint64(limits.DefaultDeclTypeMaxItems))
 }
 
 // estimateDynamicPlatformNodeSize bounds dynamic fields inside platform-bounded objects
