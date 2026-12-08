@@ -291,7 +291,7 @@ func (acc *compositionBoundsAcc) mergeBranch(b apiextschema.NestedValueValidatio
 		acc.maxProperties, acc.hasUnboundedProps, b.MaxProperties,
 		branchType == schemaTypeObject && len(b.Properties) == 0,
 	)
-	acc.mergeBranchProperties(b.Properties)
+	acc.mergeProperties(b.Properties, maxInt64Ptr)
 }
 
 // mergeAllOf intersects bounds across allOf branches: any explicitly declared bound constrains the
@@ -315,7 +315,7 @@ func (acc *compositionBoundsAcc) mergeAllOf(branches []apiextschema.NestedValueV
 		minItems = minDeclaredBound(minItems, b.MaxItems)
 		minLength = minDeclaredBound(minLength, b.MaxLength)
 		minProps = minDeclaredBound(minProps, b.MaxProperties)
-		acc.mergeAllOfProperties(b.Properties)
+		acc.mergeProperties(b.Properties, minDeclaredBound)
 	}
 
 	acc.maxItems, acc.hasUnboundedItems = intersectBranchBound(acc.maxItems, acc.hasUnboundedItems, minItems, hasArray)
@@ -369,35 +369,24 @@ func accumulateBranchBound(
 	return current, unbounded
 }
 
-func (acc *compositionBoundsAcc) mergeBranchProperties(props map[string]apiextschema.NestedValueValidation) {
+func (acc *compositionBoundsAcc) mergeProperties(
+	props map[string]apiextschema.NestedValueValidation,
+	combine func(a, b *int64) *int64,
+) {
 	for propName, nestedProp := range props {
 		branchProp := nestedToStructural(nestedProp)
 		if acc.mergedProps == nil {
 			acc.mergedProps = make(map[string]apiextschema.Structural)
 		}
 		if existing, exists := acc.mergedProps[propName]; exists {
-			acc.mergedProps[propName] = mergeStructuralSupremum(existing, branchProp)
+			acc.mergedProps[propName] = mergeStructural(existing, branchProp, combine)
 		} else {
 			acc.mergedProps[propName] = branchProp
 		}
 	}
 }
 
-func (acc *compositionBoundsAcc) mergeAllOfProperties(props map[string]apiextschema.NestedValueValidation) {
-	for propName, nestedProp := range props {
-		branchProp := nestedToStructural(nestedProp)
-		if acc.mergedProps == nil {
-			acc.mergedProps = make(map[string]apiextschema.Structural)
-		}
-		if existing, exists := acc.mergedProps[propName]; exists {
-			acc.mergedProps[propName] = mergeStructuralInfimum(existing, branchProp)
-		} else {
-			acc.mergedProps[propName] = branchProp
-		}
-	}
-}
-
-func mergeStructuralInfimum(a, b apiextschema.Structural) apiextschema.Structural {
+func mergeStructural(a, b apiextschema.Structural, combine func(a, b *int64) *int64) apiextschema.Structural {
 	out := a
 	if out.Type == "" {
 		out.Type = b.Type
@@ -408,14 +397,14 @@ func mergeStructuralInfimum(a, b apiextschema.Structural) apiextschema.Structura
 			vv = *a.ValueValidation
 		}
 		if b.ValueValidation != nil {
-			vv.MaxItems = minDeclaredBound(vv.MaxItems, b.ValueValidation.MaxItems)
-			vv.MaxLength = minDeclaredBound(vv.MaxLength, b.ValueValidation.MaxLength)
-			vv.MaxProperties = minDeclaredBound(vv.MaxProperties, b.ValueValidation.MaxProperties)
+			vv.MaxItems = combine(vv.MaxItems, b.ValueValidation.MaxItems)
+			vv.MaxLength = combine(vv.MaxLength, b.ValueValidation.MaxLength)
+			vv.MaxProperties = combine(vv.MaxProperties, b.ValueValidation.MaxProperties)
 		}
 		out.ValueValidation = &vv
 	}
 	if a.Items != nil && b.Items != nil {
-		merged := mergeStructuralInfimum(*a.Items, *b.Items)
+		merged := mergeStructural(*a.Items, *b.Items, combine)
 		out.Items = &merged
 	} else if out.Items == nil && b.Items != nil {
 		cp := *b.Items
@@ -428,7 +417,7 @@ func mergeStructuralInfimum(a, b apiextschema.Structural) apiextschema.Structura
 		}
 		for k, bp := range b.Properties {
 			if ap, exists := cloned[k]; exists {
-				cloned[k] = mergeStructuralInfimum(ap, bp)
+				cloned[k] = mergeStructural(ap, bp, combine)
 			} else {
 				cloned[k] = bp
 			}
@@ -466,41 +455,6 @@ func nestedToStructural(n apiextschema.NestedValueValidation) apiextschema.Struc
 		st.AdditionalProperties = &apiextschema.StructuralOrBool{Structural: &apSt}
 	}
 	return st
-}
-
-func mergeStructuralSupremum(a, b apiextschema.Structural) apiextschema.Structural {
-	out := a
-	if a.ValueValidation != nil || b.ValueValidation != nil {
-		var vv apiextschema.ValueValidation
-		if a.ValueValidation != nil {
-			vv = *a.ValueValidation
-		}
-		if b.ValueValidation != nil {
-			vv.MaxItems = maxInt64Ptr(vv.MaxItems, b.ValueValidation.MaxItems)
-			vv.MaxLength = maxInt64Ptr(vv.MaxLength, b.ValueValidation.MaxLength)
-			vv.MaxProperties = maxInt64Ptr(vv.MaxProperties, b.ValueValidation.MaxProperties)
-		}
-		out.ValueValidation = &vv
-	}
-	if a.Items != nil && b.Items != nil {
-		merged := mergeStructuralSupremum(*a.Items, *b.Items)
-		out.Items = &merged
-	}
-	if len(b.Properties) > 0 {
-		cloned := make(map[string]apiextschema.Structural, len(a.Properties)+len(b.Properties))
-		for k, ap := range a.Properties {
-			cloned[k] = ap
-		}
-		for k, bp := range b.Properties {
-			if ap, exists := cloned[k]; exists {
-				cloned[k] = mergeStructuralSupremum(ap, bp)
-			} else {
-				cloned[k] = bp
-			}
-		}
-		out.Properties = cloned
-	}
-	return out
 }
 
 func maxInt64Ptr(a, b *int64) *int64 {
