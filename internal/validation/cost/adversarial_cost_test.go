@@ -53,7 +53,7 @@ func TestWorstCase_SingleExpressions(t *testing.T) {
 			name:       "Quadratic: 2-level nest N=1500 (O(N^2))",
 			expr:       `items.map(a, items.map(b, a + b)).size()`,
 			itemsCount: 1500,
-			expectTrip: true, // Spent ~33,787,517 >> 2,000,000 limit
+			expectTrip: true, // Spent ~33,787,517 >> 1,000,000 limit
 		},
 		{
 			name:       "Cubic: 3-level nest N=36 (O(N^3) within budget)",
@@ -131,7 +131,7 @@ func TestWorstCase_SingleExpressions(t *testing.T) {
 				t.Logf("PROD ADMITTED: %s successfully evaluated within %d limit", tc.name, limits.DefaultCELExpressionLimit)
 			}
 
-			// 2. Counterfactual: Evaluate without 2M cap to measure true worst-case units and time
+			// 2. Counterfactual: Evaluate without 1M cap to measure true worst-case units and time
 			prgUncapped, err := env.Program(ast, cel.CostLimit(1<<40))
 			if err != nil {
 				t.Fatalf("Program uncapped: %v", err)
@@ -152,7 +152,7 @@ func TestWorstCase_SingleExpressions(t *testing.T) {
 }
 
 // TestWorstCase_OverallTemplateCost tests the worst possible overall template render
-// where individual expressions are tuned to stay under the 2,000,000 limit, but
+// where individual expressions are tuned to stay under the 1,000,000 limit, but
 // cumulatively exhaust the pipeline render budget.
 func TestWorstCase_OverallTemplateCost(t *testing.T) {
 	if testing.Short() {
@@ -193,7 +193,7 @@ func TestWorstCase_OverallTemplateCost(t *testing.T) {
 		},
 	})
 
-	// 10 ConfigMap resources, each computing a 3-level nest over 30 items (~27,000 ops each, well under 2M per-expression limit)
+	// 10 ConfigMap resources, each computing a 3-level nest over 30 items (~27,000 ops each, well under 1M per-expression limit)
 	// Total render cost is ~270,000 units.
 	// We set the cumulative render budget to 100,000 units so individual expressions pass,
 	// but the cumulative budget trips.

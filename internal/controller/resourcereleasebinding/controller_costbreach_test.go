@@ -63,7 +63,7 @@ var _ = Describe("ResourceReleaseBinding controller — CEL cost breach", func()
 	// budgetBurningTemplate breaches the reconcile's cumulative cost BUDGET
 	// rather than the per-expression limit: distinct expressions, each a
 	// few thousand cost units — comfortably legal on its own — that together
-	// outspend the budget (MaxCumulativeRenderBudget). The expressions differ from
+	// outspend the budget (DefaultCELRenderBudget). The expressions differ from
 	// one another on purpose, so which one happens to tip the total over is a real
 	// question and the message-determinism assertion below is not vacuous.
 	budgetBurningTemplate := func(name string) *runtime.RawExtension {
