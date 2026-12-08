@@ -165,28 +165,25 @@ func TestResolveForEachLoop_CollectionSizePropagation(t *testing.T) {
 	}
 	est := cost.NewSpecEstimator(roots)
 
-	// Statically known empty collection must yield Bound = 0, Unknown = false.
+	// Statically known empty collection must yield Bound = 0.
 	_, loop, err := resolveForEachLoop(est, env, nil, "empty-loop", "${[]}", "item", "resources[empty-loop].forEach")
 	require.NoError(t, err)
 	assert.Equal(t, uint64(0), loop.Bound)
-	assert.False(t, loop.Unknown)
 
 	// Bound > DefaultCELForEachLimit returns unclamped bound so admission rejects in ModeEnforce.
 	_, loop, err = resolveForEachLoop(est, env, nil, "large-loop", "${large}", "item", "resources[large-loop].forEach")
 	require.NoError(t, err)
 	assert.Equal(t, uint64(3000), loop.Bound)
-	assert.False(t, loop.Unknown)
 
-	// List literals resolve to their exact element count instead of UNKNOWN.
+	// List literals resolve to their exact element count instead of unbounded.
 	_, loop, err = resolveForEachLoop(est, env, nil, "lit-loop", "${['a', 'b']}", "item", "resources[lit-loop].forEach")
 	require.NoError(t, err)
 	assert.Equal(t, uint64(2), loop.Bound)
-	assert.False(t, loop.Unknown)
 
 	// SetLoop must preserve Bound == 0 (and not leave the default loopBound = 1).
 	emptyEst := cost.NewSpecEstimator(nil)
 	r := emptyEst.Resource("empty-loop")
-	r.SetLoop(cost.LoopInfo{Bound: 0, Unknown: false})
+	r.SetLoop(cost.LoopInfo{Bound: 0})
 	r.AddExpr(env, "resources[empty-loop].template.name", "'hello'")
 
 	res := emptyEst.Result()

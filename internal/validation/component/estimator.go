@@ -312,19 +312,12 @@ func resolveForEachLoop(
 	inner := cost.UnwrapCEL(rawForEach)
 
 	forEst := est.EstimateExpr(baseEnv, fieldPath, inner)
-	if forEst.Verdict == cost.VerdictUnknown {
-		loop.Unknown = true
-	}
-
-	bound, boundUnknown, sizeMissing := est.EstimateCollectionSize(baseEnv, inner)
+	bound, sizeMissing := est.EstimateCollectionSize(baseEnv, inner)
 	if len(sizeMissing) > 0 {
 		forEst.MissingBounds = append(forEst.MissingBounds, sizeMissing...)
 	}
 	loop.Expr = &forEst
 	loop.Bound = bound
-	if boundUnknown {
-		loop.Unknown = true
-	}
 
 	extEnv, loopVarDeclType, err := extendForEachEnv(baseEnv, typeProvider, inner, loopVar)
 	if err != nil {

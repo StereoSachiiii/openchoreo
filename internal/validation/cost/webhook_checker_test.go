@@ -5,6 +5,7 @@ package cost_test
 
 import (
 	"encoding/json"
+	"math"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -261,23 +262,25 @@ func TestWebhookCostChecker(t *testing.T) {
 		assert.Contains(t, err.Error(), "worst-case patch operations 4,000 exceeded patch limit 2,500 (old baseline: 3,000)")
 		assert.Contains(t, err.Error(), "Total render budget: 8,002 / 5,000,000 (succeeded)")
 
-		unknownEst := func(...cost.Option) (cost.TemplateEstimate, error) {
+		unboundedEst := func(...cost.Option) (cost.TemplateEstimate, error) {
 			return cost.TemplateEstimate{
-				Verdict:   cost.VerdictUnknown,
-				TotalCost: 20002,
+				Verdict:   cost.VerdictOverBudget,
+				TotalCost: math.MaxUint64,
 				Violations: []cost.Violation{{
-					Kind:       cost.ViolationKindExprUnknown,
-					Key:        "label-cm:forEach",
+					Kind:       cost.ViolationKindExprOverBudget,
+					Key:        "expr:label-cm:resources[label-cm].forEach",
 					ResourceID: "label-cm",
 					FieldPath:  "resources[label-cm].forEach",
 					Expression: "metadata.labels",
+					Actual:     math.MaxUint64,
+					Limit:      cost.DefaultCELExpressionLimit,
 				}},
 			}, nil
 		}
-		_, err = checker.CheckCreate(ctx, "ComponentType", "unknown-ct", unknownEst)
+		_, err = checker.CheckCreate(ctx, "ComponentType", "unbounded-ct", unboundedEst)
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), `ComponentType "unknown-ct" CEL cost verdict: UNKNOWN`)
-		assert.NotContains(t, err.Error(), "estimated cost 20002")
+		assert.Contains(t, err.Error(), `ComponentType "unbounded-ct" CEL cost verdict: OVER BUDGET (estimated cost unbounded / budget 5,000,000)`)
+		assert.Contains(t, err.Error(), "platform field has no static size bound")
 		assert.NotContains(t, err.Error(), "Total render budget:")
 	})
 }

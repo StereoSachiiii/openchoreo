@@ -5,6 +5,7 @@ package component_test
 
 import (
 	"encoding/json"
+	"math"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -122,8 +123,8 @@ func TestTemplateAggregator_ForEachAndBudget(t *testing.T) {
 
 		rEst, err := component.EstimateResource(val, res)
 		require.NoError(t, err)
-		assert.Equal(t, cost.VerdictUnknown, rEst.Verdict)
-		assert.Equal(t, cost.DefaultCELForEachLimit, rEst.LoopBound)
+		assert.Equal(t, cost.VerdictOverBudget, rEst.Verdict)
+		assert.Equal(t, uint64(math.MaxUint64), rEst.LoopBound)
 	})
 
 	t.Run("EstimateComponentType includes PostRenderValidations and embedded Traits", func(t *testing.T) {

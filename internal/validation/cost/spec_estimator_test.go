@@ -67,9 +67,8 @@ func TestSpecEstimator_Looped(t *testing.T) {
 
 	forExpr := est.EstimateExpr(env, "spec.resources[worker].forEach", "'a,b,c'.split(',')")
 	r.SetLoop(LoopInfo{
-		Bound:   10,
-		Unknown: false,
-		Expr:    &forExpr,
+		Bound: 10,
+		Expr:  &forExpr,
 	})
 
 	r.AddExpr(env, "spec.resources[worker].name", "1 + 2")
@@ -85,8 +84,8 @@ func TestSpecEstimator_Uint64SaturationIsOverBudgetNotUnknown(t *testing.T) {
 	assert.Equal(t, uint64(math.MaxUint64), satAdd(math.MaxUint64-1, 10))
 	assert.Equal(t, uint64(math.MaxUint64), satMul(math.MaxUint64/2+1, 3))
 
-	// A known cost saturating to math.MaxUint64 must classify as VerdictOverBudget, never VerdictUnknown.
-	assert.Equal(t, VerdictOverBudget, budgetVerdict(math.MaxUint64, false, DefaultCELRenderBudget, false))
+	// A cost saturating to math.MaxUint64 classifies as VerdictOverBudget.
+	assert.Equal(t, VerdictOverBudget, budgetVerdict(math.MaxUint64, DefaultCELRenderBudget, false))
 
 	// End-to-end via SpecEstimator: saturating loop multiplication produces VerdictOverBudget.
 	est := NewSpecEstimator(nil, WithBudget(1000))
@@ -125,36 +124,37 @@ func TestSpecEstimator_ForEachRenderCapBreachIsOverBudgetWithDiagnostic(t *testi
 	assert.Contains(t, diag, "worst-case forEach expansions (4,500) exceeded render cap (2,500) across res[0] (500), res[1] (500), res[2] (500), res[3] (500), res[4] (500) (+4 more)")
 }
 
-func TestSpecEstimator_UnknownForEachMarksLoopExprUnknownForRatchet(t *testing.T) {
+func TestSpecEstimator_UnboundedForEachMarksLoopExprOverBudgetForRatchet(t *testing.T) {
 	env, err := cel.NewEnv(template.BaseCELExtensions(limits.CELExecutionLimits{})...)
 	require.NoError(t, err)
 
-	// Old template has one UNKNOWN resource (res-a).
+	// Old template has one unbounded resource (res-a).
 	oldEst := NewSpecEstimator(nil)
 	ra := oldEst.Resource("res-a")
 	ra.AddExpr(env, "resources[res-a].template.x", "undefinedVar")
 	oldRes := oldEst.Result()
-	require.Equal(t, VerdictUnknown, oldRes.Verdict)
+	require.Equal(t, VerdictOverBudget, oldRes.Verdict)
 
-	// New template keeps res-a UNKNOWN and adds res-b with a compilable but unresolvable forEach (LoopInfo.Unknown == true).
+	// New template keeps res-a unbounded and adds res-b with an unresolvable forEach (LoopInfo.Bound == math.MaxUint64).
 	newEst := NewSpecEstimator(nil)
 	raNew := newEst.Resource("res-a")
 	raNew.AddExpr(env, "resources[res-a].template.x", "undefinedVar")
 	rb := newEst.Resource("res-b")
 	forExpr := newEst.EstimateExpr(env, "resources[res-b].forEach", "'a,b'.split(',')")
 	require.Equal(t, VerdictWithinBudget, forExpr.Verdict)
-	rb.SetLoop(LoopInfo{Bound: DefaultCELForEachLimit, Unknown: true, Expr: &forExpr})
+	rb.SetLoop(LoopInfo{Bound: math.MaxUint64, Expr: &forExpr})
 	newRes := newEst.Result()
 
-	// Loop expression itself must be marked VerdictUnknown so Ratchet Rule #1 rejects the new unknown forEach.
+	// Loop expression itself must be marked VerdictOverBudget (unbounded) so the ratchet rejects the new unbounded forEach.
 	require.Len(t, newRes.Resources[1].Expressions, 1)
-	assert.Equal(t, VerdictUnknown, newRes.Resources[1].Expressions[0].Verdict)
+	assert.Equal(t, VerdictOverBudget, newRes.Resources[1].Expressions[0].Verdict)
+	assert.Equal(t, uint64(math.MaxUint64), newRes.Resources[1].Expressions[0].Cost)
 
 	regs := newRes.Regressions(oldRes)
 	require.NotEmpty(t, regs)
 	viol := formatRegressionReason(regs[0])
 	assert.Contains(t, viol, "resources[res-b].forEach")
-	assert.Contains(t, viol, "introduced UNKNOWN cost bounds")
+	assert.Contains(t, viol, "cost unbounded")
 }
 
 func TestSpecEstimator_EstimateCollectionSizeAndMissingBounds(t *testing.T) {
@@ -181,7 +181,6 @@ func TestSpecEstimator_EstimateCollectionSizeAndMissingBounds(t *testing.T) {
 		name        string
 		expr        string
 		wantBound   uint64
-		wantUnknown bool
 		wantMissing bool
 	}{
 		{name: "bounded list", expr: "${items}", wantBound: 10},
@@ -193,14 +192,13 @@ func TestSpecEstimator_EstimateCollectionSizeAndMissingBounds(t *testing.T) {
 		{name: "ternary union", expr: "flag ? items : other", wantBound: 10},
 		{name: "split call", expr: "'a,b,c'.split(',')", wantBound: 5},
 		{name: "unbounded parameter records missing bound", expr: "${parameters.unbounded}", wantBound: maxItemsInObject(2), wantMissing: true},
-		{name: "non-collection string is unknown", expr: "'hello'", wantBound: DefaultCELForEachLimit, wantUnknown: true},
+		{name: "non-collection string is unbounded", expr: "'hello'", wantBound: math.MaxUint64},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			bound, unknown, missing := est.EstimateCollectionSize(env, tc.expr)
+			bound, missing := est.EstimateCollectionSize(env, tc.expr)
 			assert.Equal(t, tc.wantBound, bound)
-			assert.Equal(t, tc.wantUnknown, unknown)
 			if tc.wantMissing {
 				require.NotEmpty(t, missing)
 				assert.Equal(t, "parameters.unbounded", missing[0].FieldPath)
@@ -263,7 +261,8 @@ func TestSpecEstimator_EdgeCasesAndTimeoutOutcome(t *testing.T) {
 	mapEst := rMap.build(10_000_000)
 	require.Len(t, mapEst.Expressions, 2)
 	// Sorted key order: "${${a}}" before "${a}-${b}"
-	assert.Equal(t, VerdictUnknown, mapEst.Expressions[0].Verdict)
+	assert.Equal(t, VerdictOverBudget, mapEst.Expressions[0].Verdict)
+	assert.Equal(t, uint64(math.MaxUint64), mapEst.Expressions[0].Cost)
 	assert.Equal(t, VerdictWithinBudget, mapEst.Expressions[1].Verdict)
 
 	// runWithTimeout deadline must classify as "timeout", not "error".

@@ -128,14 +128,12 @@ type Verdict string
 const (
 	VerdictWithinBudget Verdict = "WITHIN BUDGET"
 	VerdictOverBudget   Verdict = "OVER BUDGET"
-	VerdictUnknown      Verdict = "UNKNOWN"
 )
 
 // ViolationKind specifies the class of budget or bounds violation.
 type ViolationKind string
 
 const (
-	ViolationKindExprUnknown    ViolationKind = "EXPR_UNKNOWN"
 	ViolationKindExprOverBudget ViolationKind = "EXPR_OVER_BUDGET"
 	ViolationKindRenderCap      ViolationKind = "RENDER_CAP"
 	ViolationKindPatchCap       ViolationKind = "PATCH_CAP"
@@ -156,9 +154,9 @@ type MissingBound struct {
 type Violation struct {
 	// Key uniquely identifies this violation across UPDATE ratchet comparisons
 	// (e.g. "expr:<resourceID>:<fieldPath>", "template:budget", "template:renderCap",
-	// "template:patchCap", or "template:unknown").
+	// or "template:patchCap").
 	Key string
-	// Kind classifies the violation (EXPR_UNKNOWN, EXPR_OVER_BUDGET, RENDER_CAP, PATCH_CAP, TOTAL_BUDGET).
+	// Kind classifies the violation (EXPR_OVER_BUDGET, RENDER_CAP, PATCH_CAP, TOTAL_BUDGET).
 	Kind ViolationKind
 	// ResourceID is the template resource or patch identifier (empty for template-wide caps).
 	ResourceID string
@@ -166,23 +164,16 @@ type Violation struct {
 	FieldPath string
 	// Expression is the raw CEL expression string that caused the violation (if expression-scoped).
 	Expression string
-	// Actual is the estimated cost, expansion count, or patch count observed.
+	// Actual is the estimated cost, expansion count, or patch count observed (math.MaxUint64 if unbounded).
 	Actual uint64
-	// Limit is the configured ceiling that Actual exceeded (0 for EXPR_UNKNOWN).
+	// Limit is the configured ceiling that Actual exceeded.
 	Limit uint64
 	// MissingBounds lists any unbounded schema fields encountered while estimating this expression.
 	MissingBounds []MissingBound
 }
 
 // budgetVerdict classifies a cost against a ceiling.
-//
-// Precedence: UNKNOWN (genuinely unestimatable) wins over OVER BUDGET, which wins over
-// WITHIN BUDGET. Saturated uint64 costs (math.MaxUint64) are known costs exceeding ceiling
-// and therefore classify as OVER BUDGET, not UNKNOWN.
-func budgetVerdict(costVal uint64, unknown bool, ceiling uint64, anyOverBudget bool) Verdict {
-	if unknown {
-		return VerdictUnknown
-	}
+func budgetVerdict(costVal, ceiling uint64, anyOverBudget bool) Verdict {
 	if anyOverBudget || costVal > ceiling {
 		return VerdictOverBudget
 	}
@@ -227,8 +218,8 @@ type Regression struct {
 // and returns only violations that are newly introduced or worsened:
 //   - If the new estimate is already WITHIN BUDGET, returns nil (never blocks valid updates).
 //   - Matches each new violation against prev.Violations by Violation.Key.
-//   - Allows moving from UNKNOWN to finite OVER_BUDGET (bounding a previously unbounded expression is progress).
-//   - Emits a template-level "template:unknown" regression if the overall verdict degrades to UNKNOWN.
+//   - Flags any violation that is newly introduced or has Actual > prev.Actual
+//     (moving from math.MaxUint64 unbounded to any finite cost is progress and allowed).
 //
 // An empty slice means the update did not worsen cost and is admitted with a ratchet warning.
 func (e TemplateEstimate) Regressions(prev TemplateEstimate) []Regression {
@@ -243,59 +234,13 @@ func (e TemplateEstimate) Regressions(prev TemplateEstimate) []Regression {
 
 	var regs []Regression
 	for _, v := range e.Violations {
-		if reg := checkViolationRegression(v, prevByKey, prev.Verdict); reg != nil {
-			regs = append(regs, *reg)
+		prevV, ok := prevByKey[v.Key]
+		if !ok || v.Actual > prevV.Actual {
+			regs = append(regs, *makeRegression(v, prevV, ok))
 		}
-	}
-
-	if len(regs) == 0 && e.Verdict == VerdictUnknown && prev.Verdict != VerdictUnknown {
-		regs = append(regs, Regression{
-			Current: Violation{
-				Key:  "template:unknown",
-				Kind: ViolationKindExprUnknown,
-			},
-		})
 	}
 
 	return regs
-}
-
-// checkViolationRegression decides whether a single violation v in the new estimate is a
-// regression compared to the previous estimate's violations indexed by Key:
-//   - EXPR_UNKNOWN: regression if newly introduced or previously bounded.
-//   - EXPR_OVER_BUDGET: allowed if previously EXPR_UNKNOWN (progress); regression if new or Actual increased.
-//   - RENDER_CAP / PATCH_CAP: regression if new or Actual increased.
-//   - TOTAL_BUDGET: allowed if previous template was UNKNOWN (progress); regression if new or Actual increased.
-func checkViolationRegression(v Violation, prevByKey map[string]Violation, prevVerdict Verdict) *Regression {
-	prevV, ok := prevByKey[v.Key]
-	switch v.Kind {
-	case ViolationKindExprUnknown:
-		if !ok || prevV.Kind != ViolationKindExprUnknown {
-			return makeRegression(v, prevV, ok)
-		}
-	case ViolationKindExprOverBudget:
-		if ok && prevV.Kind == ViolationKindExprUnknown {
-			return nil
-		}
-		if !ok || (prevV.Kind == ViolationKindExprOverBudget && v.Actual > prevV.Actual) {
-			return makeRegression(v, prevV, ok)
-		}
-	case ViolationKindRenderCap, ViolationKindPatchCap:
-		if !ok || v.Actual > prevV.Actual {
-			return makeRegression(v, prevV, ok)
-		}
-	case ViolationKindTotalBudget:
-		if !ok {
-			if prevVerdict == VerdictUnknown {
-				return nil
-			}
-			return makeRegression(v, prevV, false)
-		}
-		if v.Actual > prevV.Actual {
-			return makeRegression(v, prevV, true)
-		}
-	}
-	return nil
 }
 
 func makeRegression(current, prev Violation, existed bool) *Regression {

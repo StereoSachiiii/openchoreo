@@ -5,13 +5,18 @@ package cost
 
 import (
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
 )
 
-// formatUint formats a uint64 with comma thousands separators (e.g. 5000000 -> "5,000,000").
+// formatUint formats a uint64 with comma thousands separators (e.g. 5000000 -> "5,000,000"),
+// or "unbounded" for math.MaxUint64.
 func formatUint(n uint64) string {
+	if n == math.MaxUint64 {
+		return "unbounded"
+	}
 	s := strconv.FormatUint(n, 10)
 	if len(s) <= 3 {
 		return s
@@ -77,20 +82,21 @@ func collectExpressionViolations(
 			if contributors := formatTopLoopedResources(estimate.Resources, 5); contributors != "" {
 				msg += fmt.Sprintf(" across %s", contributors)
 			}
-			details = append(details, msg+"; reduce maxItems/maxProperties in openAPIV3Schema across template resources")
+			hint := "reduce maxItems/maxProperties in openAPIV3Schema across template resources"
+			if v.Actual == math.MaxUint64 && !hasSchemaRootRef(v.Expression) {
+				hint = "platform field has no static size bound; avoid iterating it in forEach or comprehensions"
+			}
+			details = append(details, msg+"; "+hint)
 		case ViolationKindPatchCap:
 			details = append(details, fmt.Sprintf(
 				"  * Template worst-case patch operations (%s) exceeded patch limit (%s); reduce patch operations or forEach bounds across spec.patches",
 				formatUint(v.Actual), formatUint(v.Limit),
 			))
-		case ViolationKindExprUnknown:
-			hint := formatUnknownHint(v.Expression)
-			details = append(details, fmt.Sprintf("  * Resource %q: expression %q at %s evaluated as UNKNOWN (%s)",
-				v.ResourceID, v.Expression, v.FieldPath, hint))
 		case ViolationKindExprOverBudget:
 			details = append(details, fmt.Sprintf(
-				"  * Resource %q (%s): expression %q cost %s / limit %s: exceeds single-expression limit; reduce collection bounds (maxItems/maxProperties) in openAPIV3Schema or simplify the expression",
-				v.ResourceID, v.FieldPath, v.Expression, formatUint(v.Actual), formatUint(v.Limit)))
+				"  * Resource %q (%s): expression %q cost %s / limit %s: %s",
+				v.ResourceID, v.FieldPath, v.Expression, formatUint(v.Actual), formatUint(v.Limit),
+				formatOverBudgetHint(v.Expression, v.Actual == math.MaxUint64)))
 		}
 		for _, mb := range v.MissingBounds {
 			key := mb.FieldPath + ":" + mb.MissingLimit
@@ -129,11 +135,15 @@ func suppressRedundantChildBounds(bounds []MissingBound) []MissingBound {
 	return filtered
 }
 
-func formatUnknownHint(expr string) string {
-	if strings.Contains(expr, "parameters.") || strings.Contains(expr, "environmentConfigs.") {
-		return "ensure referenced input fields have explicit schema bounds defined in openAPIV3Schema"
+func hasSchemaRootRef(expr string) bool {
+	return strings.Contains(expr, "parameters.") || strings.Contains(expr, "environmentConfigs.")
+}
+
+func formatOverBudgetHint(expr string, unbounded bool) string {
+	if unbounded && !hasSchemaRootRef(expr) {
+		return "platform field has no static size bound; avoid iterating it in forEach or comprehensions"
 	}
-	return "platform field has no static size bound; avoid iterating it in forEach or comprehensions"
+	return "exceeds single-expression limit; reduce collection bounds (maxItems/maxProperties) in openAPIV3Schema or simplify the expression"
 }
 
 func collectLoopedResources(resources []ResourceEstimate) []ResourceEstimate {

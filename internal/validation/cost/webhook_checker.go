@@ -88,14 +88,10 @@ func recordValidation(kind string, mode Mode, outcome string, duration time.Dura
 }
 
 func outcomeForVerdict(v Verdict) string {
-	switch v {
-	case VerdictWithinBudget:
+	if v == VerdictWithinBudget {
 		return "within_budget"
-	case VerdictOverBudget:
-		return "over_budget"
-	default:
-		return "unknown_bounds"
 	}
+	return "over_budget"
 }
 
 func outcomeForError(err error) string {
@@ -257,13 +253,10 @@ func (c *WebhookCostChecker) CheckCreate(
 func (c *WebhookCostChecker) formatCreateMessage(kind, name string, est TemplateEstimate) string {
 	var header string
 	showSucceededBudget := false
-	switch {
-	case est.Verdict == VerdictUnknown:
-		header = fmt.Sprintf("%s %q CEL cost verdict: %s", kind, name, est.Verdict)
-	case est.TotalCost > c.budget:
+	if est.TotalCost > c.budget {
 		header = fmt.Sprintf("%s %q CEL cost verdict: %s (estimated cost %s / budget %s)",
 			kind, name, est.Verdict, formatUint(est.TotalCost), formatUint(c.budget))
-	default:
+	} else {
 		header = fmt.Sprintf("%s %q CEL limit exceeded", kind, name)
 		showSucceededBudget = true
 	}
@@ -350,11 +343,6 @@ func formatRegressionReason(reg Regression) string {
 	v := reg.Current
 	prev := reg.Previous
 	switch v.Kind {
-	case ViolationKindExprUnknown:
-		if v.Key == "template:unknown" {
-			return "template cost bounds degraded to UNKNOWN"
-		}
-		return fmt.Sprintf("expression at %s introduced UNKNOWN cost bounds", v.FieldPath)
 	case ViolationKindExprOverBudget:
 		if prev == nil {
 			return fmt.Sprintf("expression at %s newly exceeded per-expression cost limit (cost %s)", v.FieldPath, formatUint(v.Actual))
@@ -375,18 +363,10 @@ func formatRegressionReason(reg Regression) string {
 }
 
 func formatRatchetWarning(kind, name string, oldEst, newEst TemplateEstimate) string {
-	if oldEst.Verdict == VerdictUnknown && newEst.Verdict == VerdictOverBudget {
-		return fmt.Sprintf("%s %q improved cost verdict from %s to %s (allowed by ratchet)",
-			kind, name, oldEst.Verdict, newEst.Verdict)
+	if newEst.TotalCost <= oldEst.TotalCost {
+		return fmt.Sprintf("%s %q retained cost verdict %s (cost %s <= old %s; allowed by ratchet)",
+			kind, name, newEst.Verdict, formatUint(newEst.TotalCost), formatUint(oldEst.TotalCost))
 	}
-	if newEst.Verdict == VerdictOverBudget {
-		if newEst.TotalCost <= oldEst.TotalCost {
-			return fmt.Sprintf("%s %q retained cost verdict %s (cost %s <= old %s; allowed by ratchet)",
-				kind, name, newEst.Verdict, formatUint(newEst.TotalCost), formatUint(oldEst.TotalCost))
-		}
-		return fmt.Sprintf("%s %q retained cost verdict %s (cost %s; allowed by ratchet)",
-			kind, name, newEst.Verdict, formatUint(newEst.TotalCost))
-	}
-	return fmt.Sprintf("%s %q retained cost verdict %s (allowed by ratchet)",
-		kind, name, newEst.Verdict)
+	return fmt.Sprintf("%s %q retained cost verdict %s (cost %s; allowed by ratchet)",
+		kind, name, newEst.Verdict, formatUint(newEst.TotalCost))
 }

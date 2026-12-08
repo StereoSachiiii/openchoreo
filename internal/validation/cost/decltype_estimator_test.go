@@ -251,11 +251,11 @@ func TestSchemaVsPlatformStringFallback(t *testing.T) {
 }
 
 func TestPlatformCollections_BoundsAndDiagnostics(t *testing.T) {
-	// Verify that formatUnknownHint distinguishes platform vs schema roots
-	assert.Contains(t, formatUnknownHint("parameters.items"), "openAPIV3Schema")
-	assert.Contains(t, formatUnknownHint("environmentConfigs.items"), "openAPIV3Schema")
-	assert.Contains(t, formatUnknownHint("metadata.labels"), "platform field has no static size bound")
-	assert.Contains(t, formatUnknownHint("workload.containers"), "platform field has no static size bound")
+	// Verify that formatOverBudgetHint distinguishes platform vs schema roots for unbounded expressions
+	assert.Contains(t, formatOverBudgetHint("parameters.items", true), "openAPIV3Schema")
+	assert.Contains(t, formatOverBudgetHint("environmentConfigs.items", true), "openAPIV3Schema")
+	assert.Contains(t, formatOverBudgetHint("metadata.labels", true), "platform field has no static size bound")
+	assert.Contains(t, formatOverBudgetHint("workload.containers", true), "platform field has no static size bound")
 
 	metaDecl := decltype.FromGoType(reflect.TypeFor[pipecontext.MetadataContext]())
 	workloadDecl := decltype.FromGoType(reflect.TypeFor[pipecontext.WorkloadData]())
