@@ -93,7 +93,7 @@ func TestCustomFunctions_CostEstimates(t *testing.T) {
 }
 
 // TestCustomFunctions_StaticAndRuntimeParity fails CI if any new oc_* function is registered
-// in template.BaseCELExtensions without both static (call_cost.go) and runtime (custom_functions.go)
+// in template.BaseCELExtensions without both static (decltype_estimator.go) and runtime (custom_functions.go)
 // cost pricing.
 func TestCustomFunctions_StaticAndRuntimeParity(t *testing.T) {
 	env, err := cel.NewEnv(template.BaseCELExtensions(limits.CELExecutionLimits{})...)
@@ -133,7 +133,7 @@ func TestCustomFunctions_StaticAndRuntimeParity(t *testing.T) {
 		t.Run(fn, func(t *testing.T) {
 			staticEst := staticEstimator.EstimateCallCost(fn, "", nil, staticArgs)
 			assert.NotNilf(t, staticEst,
-				"unpriced custom CEL function %q in static estimator: add a case in internal/validation/cost/call_cost.go", fn)
+				"unpriced custom CEL function %q in static estimator: add a case in internal/validation/cost/decltype_estimator.go", fn)
 
 			if zeroArgO1RuntimeFunctions[fn] {
 				return
