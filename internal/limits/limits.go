@@ -22,6 +22,11 @@ const (
 
 	// DefaultCELForEachLimit is the cumulative expansion cap across an entire render pass.
 	// Calibrated to 2,500 (~56 ms materialization) to keep worst-case reconcile time under 500 ms.
+	// There is intentionally no separate per-loop cap: unlike a single CEL expression (which holds
+	// intermediate state in memory until completion and needs DefaultCELExpressionLimit), forEach
+	// materializes items sequentially, so 1 loop of 600 items has the same CPU/memory profile as
+	// 6 loops of 100 items. Any expensive CEL inside the loop body is bounded by the per-expression
+	// limit and loopBound * bodyCost against DefaultCELRenderBudget.
 	DefaultCELForEachLimit uint64 = 2_500
 
 	// DefaultCELPatchLimit bounds the total number of rendered JSON Patch operations applied across all traits (~27.5 ms).

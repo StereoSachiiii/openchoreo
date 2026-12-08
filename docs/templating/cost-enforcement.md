@@ -203,7 +203,12 @@ thousands of sub-renders.
 - **Cumulative `forEach` render cap (`2,500` per render, `limits.DefaultCELForEachLimit`).**
   Bounded both statically at admission and before sub-render fan-out at runtime, so an oversized
   collection costs only the length check. It bounds worst-case materialization work (~56 ms
-  resource materialization) across all `forEach` expansions in a template reconcile.
+  resource materialization) across all `forEach` expansions in a template reconcile. There is
+  intentionally no separate per-loop cap: unlike a single CEL expression (which holds
+  intermediate state in memory until it finishes and needs the `1,000,000` per-expression limit),
+  `forEach` renders items sequentially, so 1 loop of 600 items has the same CPU and memory
+  profile as 6 loops of 100 items, while any expensive CEL inside the body is already bounded by
+  the per-expression limit and `loopBound × bodyCost <= 5,000,000`.
 - **Patch operation cap (`2,500` per component render, `limits.DefaultCELPatchLimit`).**
   Counts targets × operations, so a trait patching many targets is bounded even when each
   patch is small. The error names the running total the batch would have reached, which is
