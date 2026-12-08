@@ -349,8 +349,7 @@ func main() {
 	var clusterGatewayInsecure bool
 	var deploymentPlane string
 	var maxConcurrentReconciles int
-	var celLimits limits.CELExecutionLimits
-	var celCostMode string
+	var celFlags celCostFlags
 	var renderTimeout time.Duration
 	var secretRemoteKeyPrefix string
 	var secretRemoteKeySeparator string
@@ -361,12 +360,6 @@ func main() {
 	// is reported after flag.Parse rather than silently replaced by the built-in default.
 	// A bad environment value fails startup even when the matching flag is also passed: the
 	// operator's intent is ambiguous, and guessing is what this rejects.
-	celCostLimitDefault, celCostLimitEnvErr := getEnvUint("CEL_COST_LIMIT", 0)
-	celBudgetFactorDefault, celBudgetFactorEnvErr := getEnvUint("CEL_BUDGET_FACTOR", 0)
-	celForEachLimitDefault, celForEachLimitEnvErr := getEnvUint("CEL_FOREACH_LIMIT", 0)
-	celPatchLimitDefault, celPatchLimitEnvErr := getEnvUint("CEL_PATCH_LIMIT", 0)
-	celListsRangeLimitDefault, celListsRangeLimitEnvErr := getEnvInt64("CEL_LISTS_RANGE_LIMIT", 0)
-	celCostModeDefault, celCostModeEnvErr := getEnvCostMode("CEL_COST_MODE", cost.ModeWarn)
 	renderTimeoutDefault, renderTimeoutEnvErr := getEnvDuration("RENDER_TIMEOUT", 0)
 	referencedConfigRolloutDefault, referencedConfigRolloutEnvErr := getEnvBoolStrict("REFERENCED_CONFIG_ROLLOUT", false)
 	rrStableIntervalDefault, rrStableIntervalEnvErr := getEnvDuration(
@@ -404,24 +397,7 @@ func main() {
 		"The deployment plane this manager should serve. Supported values: controlplane, observabilityplane")
 	flag.IntVar(&maxConcurrentReconciles, "max-concurrent-reconciles", 1,
 		"Max concurrent reconciles per controller (manager-wide).")
-	flag.Uint64Var(&celLimits.ExpressionLimit, "cel-cost-limit", celCostLimitDefault,
-		"Maximum accumulated cost for a single CEL template expression. 0 uses the built-in safe default. "+
-			"Defaults to the CEL_COST_LIMIT environment variable when set.")
-	flag.Uint64Var(&celLimits.BudgetFactor, "cel-budget-factor", celBudgetFactorDefault,
-		"Multiplier scaling cel-cost-limit into the cumulative reconcile render budget. 0 uses the built-in default. "+
-			"Defaults to the CEL_BUDGET_FACTOR environment variable when set.")
-	flag.Uint64Var(&celLimits.ForEachLimit, "cel-foreach-limit", celForEachLimitDefault,
-		"Maximum cumulative forEach expansions across a single render pass. 0 uses the built-in safe default. "+
-			"Defaults to the CEL_FOREACH_LIMIT environment variable when set.")
-	flag.Uint64Var(&celLimits.PatchLimit, "cel-patch-limit", celPatchLimitDefault,
-		"Maximum cumulative trait JSON Patch operations applied across a single render pass. "+
-			"0 uses the built-in safe default. Defaults to the CEL_PATCH_LIMIT environment variable when set.")
-	flag.Int64Var(&celLimits.ListsRangeLimit, "cel-lists-range-limit", celListsRangeLimitDefault,
-		"Maximum slice size allowed in CEL lists.range(). 0 uses the built-in safe default. "+
-			"Defaults to the CEL_LISTS_RANGE_LIMIT environment variable when set.")
-	flag.StringVar(&celCostMode, "cel-cost-mode", celCostModeDefault,
-		"Admission enforcement mode for static CEL template cost validation (warn, enforce, off). "+
-			"Defaults to the CEL_COST_MODE environment variable when set.")
+	celFlags.bind(flag.CommandLine)
 	flag.DurationVar(&renderTimeout, "render-timeout", renderTimeoutDefault,
 		"Deadline for each rendering step of a reconcile, applied to every step separately. "+
 			"A reconcile that renders more than once (manifests, outputs, each readyWhen) may spend it at each. "+
@@ -447,25 +423,6 @@ func main() {
 			"release sets spec.progressingInterval. 20% jitter is added. Must be greater than 0. Defaults to "+
 			"the RENDEREDRELEASE_PROGRESSING_INTERVAL environment variable when set.")
 
-	sdDefaults := limits.DefaultSchemaDefaults()
-	sdEnabledDefault, sdEnabledEnvErr := getEnvBoolStrict("SCHEMA_DEFAULTS_ENABLED", sdDefaults.Enabled)
-	sdMaxItemsDefault, sdMaxItemsEnvErr := getEnvInt64("SCHEMA_DEFAULTS_MAX_ITEMS", sdDefaults.MaxItems)
-	sdMaxPropertiesDefault, sdMaxPropertiesEnvErr := getEnvInt64(
-		"SCHEMA_DEFAULTS_MAX_PROPERTIES", sdDefaults.MaxProperties)
-	sdMaxLengthDefault, sdMaxLengthEnvErr := getEnvInt64("SCHEMA_DEFAULTS_MAX_LENGTH", sdDefaults.MaxLength)
-	flag.BoolVar(&sdDefaults.Enabled, coreconfig.FlagSchemaDefaultsEnabled, sdEnabledDefault,
-		"Enable platform default bounds injection for openAPI schemas when omitted by author. "+
-			"Defaults to the SCHEMA_DEFAULTS_ENABLED environment variable when set.")
-	flag.Int64Var(&sdDefaults.MaxItems, coreconfig.FlagSchemaDefaultsMaxItems, sdMaxItemsDefault,
-		"Platform default maxItems applied to OpenAPI array schemas when omitted by author. "+
-			"Defaults to the SCHEMA_DEFAULTS_MAX_ITEMS environment variable when set.")
-	flag.Int64Var(&sdDefaults.MaxProperties, coreconfig.FlagSchemaDefaultsMaxProperties, sdMaxPropertiesDefault,
-		"Platform default maxProperties applied to OpenAPI property schemas when omitted by author. "+
-			"Defaults to the SCHEMA_DEFAULTS_MAX_PROPERTIES environment variable when set.")
-	flag.Int64Var(&sdDefaults.MaxLength, coreconfig.FlagSchemaDefaultsMaxLength, sdMaxLengthDefault,
-		"Platform default maxLength applied to strings in the OpenAPI schemas, when omitted by an author. "+
-			"Defaults to the SCHEMA_DEFAULTS_MAX_LENGTH environment variable when set.")
-
 	opts := zap.Options{
 		Development: true,
 	}
@@ -479,34 +436,9 @@ func main() {
 		os.Exit(1)
 	}
 
-	for _, envCheck := range []struct {
-		name string
-		err  error
-	}{
-		{"CEL_COST_LIMIT", celCostLimitEnvErr},
-		{"CEL_BUDGET_FACTOR", celBudgetFactorEnvErr},
-		{"CEL_FOREACH_LIMIT", celForEachLimitEnvErr},
-		{"CEL_PATCH_LIMIT", celPatchLimitEnvErr},
-		{"CEL_LISTS_RANGE_LIMIT", celListsRangeLimitEnvErr},
-		{"CEL_COST_MODE", celCostModeEnvErr},
-		{"SCHEMA_DEFAULTS_ENABLED", sdEnabledEnvErr},
-		{"SCHEMA_DEFAULTS_MAX_ITEMS", sdMaxItemsEnvErr},
-		{"SCHEMA_DEFAULTS_MAX_PROPERTIES", sdMaxPropertiesEnvErr},
-		{"SCHEMA_DEFAULTS_MAX_LENGTH", sdMaxLengthEnvErr},
-	} {
-		if envCheck.err != nil {
-			setupLog.Error(envCheck.err, "invalid "+envCheck.name)
-			os.Exit(1)
-		}
-	}
-	if celLimits.ListsRangeLimit < 0 {
-		setupLog.Error(nil, "CEL lists range limit cannot be negative", "limit", celLimits.ListsRangeLimit)
-		os.Exit(1)
-	}
-	celLimits = celLimits.Resolve()
-	parsedCostMode, err := cost.ParseMode(celCostMode)
+	celLimits, parsedCostMode, sdDefaults, err := celFlags.resolve()
 	if err != nil {
-		setupLog.Error(err, "invalid cel cost mode")
+		setupLog.Error(err, "invalid CEL/schema configuration")
 		os.Exit(1)
 	}
 	if renderTimeoutEnvErr != nil {
@@ -539,10 +471,6 @@ func main() {
 	}
 	if err := validateRequeueInterval(rrIntervals.progressing); err != nil {
 		setupLog.Error(err, "invalid --renderedrelease-progressing-interval")
-		os.Exit(1)
-	}
-	if err := sdDefaults.Validate(); err != nil {
-		setupLog.Error(err, "invalid schema defaults configuration")
 		os.Exit(1)
 	}
 
@@ -680,51 +608,33 @@ func main() {
 			cost.WithMode(parsedCostMode),
 			cost.WithSchemaDefaults(sdDefaults),
 		}
+		withCost := func(fn func(ctrl.Manager, ...cost.Option) error) func(ctrl.Manager) error {
+			return func(m ctrl.Manager) error { return fn(m, costOpts...) }
+		}
+		withSchema := func(fn func(ctrl.Manager, ...limits.SchemaDefaults) error) func(ctrl.Manager) error {
+			return func(m ctrl.Manager) error { return fn(m, sdDefaults) }
+		}
 		webhookSetups := []struct {
 			name  string
 			setup func(ctrl.Manager) error
 		}{
 			{"Project", projectwebhook.SetupProjectWebhookWithManager},
-			{"ComponentType", func(m ctrl.Manager) error {
-				return componenttypewebhook.SetupComponentTypeWebhookWithManager(m, costOpts...)
-			}},
-			{"ClusterComponentType", func(m ctrl.Manager) error {
-				return clustercomponenttypewebhook.SetupClusterComponentTypeWebhookWithManager(m, costOpts...)
-			}},
+			{"ComponentType", withCost(componenttypewebhook.SetupComponentTypeWebhookWithManager)},
+			{"ClusterComponentType", withCost(clustercomponenttypewebhook.SetupClusterComponentTypeWebhookWithManager)},
 			{"Component", componentwebhook.SetupComponentWebhookWithManager},
 			{"Workload", workloadwebhook.SetupWorkloadWebhookWithManager},
-			{"Trait", func(m ctrl.Manager) error {
-				return traitwebhook.SetupTraitWebhookWithManager(m, costOpts...)
-			}},
-			{"ClusterTrait", func(m ctrl.Manager) error {
-				return clustertraitwebhook.SetupClusterTraitWebhookWithManager(m, costOpts...)
-			}},
-			{"ComponentRelease", func(m ctrl.Manager) error {
-				return componentreleasewebhook.SetupComponentReleaseWebhookWithManager(m, sdDefaults)
-			}},
+			{"Trait", withCost(traitwebhook.SetupTraitWebhookWithManager)},
+			{"ClusterTrait", withCost(clustertraitwebhook.SetupClusterTraitWebhookWithManager)},
+			{"ComponentRelease", withSchema(componentreleasewebhook.SetupComponentReleaseWebhookWithManager)},
 			{"ReleaseBinding", releasebindingwebhook.SetupReleaseBindingWebhookWithManager},
-			{"ResourceType", func(m ctrl.Manager) error {
-				return resourcetypewebhook.SetupResourceTypeWebhookWithManager(m, costOpts...)
-			}},
-			{"ClusterResourceType", func(m ctrl.Manager) error {
-				return clusterresourcetypewebhook.SetupClusterResourceTypeWebhookWithManager(m, costOpts...)
-			}},
-			{"ResourceRelease", func(m ctrl.Manager) error {
-				return resourcereleasewebhook.SetupResourceReleaseWebhookWithManager(m, sdDefaults)
-			}},
-			{"EndpointType", func(m ctrl.Manager) error {
-				return endpointtypewebhook.SetupEndpointTypeWebhookWithManager(m, costOpts...)
-			}},
-			{"ClusterEndpointType", func(m ctrl.Manager) error {
-				return clusterendpointtypewebhook.SetupClusterEndpointTypeWebhookWithManager(m, costOpts...)
-			}},
+			{"ResourceType", withCost(resourcetypewebhook.SetupResourceTypeWebhookWithManager)},
+			{"ClusterResourceType", withCost(clusterresourcetypewebhook.SetupClusterResourceTypeWebhookWithManager)},
+			{"ResourceRelease", withSchema(resourcereleasewebhook.SetupResourceReleaseWebhookWithManager)},
+			{"EndpointType", withCost(endpointtypewebhook.SetupEndpointTypeWebhookWithManager)},
+			{"ClusterEndpointType", withCost(clusterendpointtypewebhook.SetupClusterEndpointTypeWebhookWithManager)},
 			{"EndpointRelease", endpointreleasewebhook.SetupEndpointReleaseWebhookWithManager},
-			{"Workflow", func(m ctrl.Manager) error {
-				return workflowwebhook.SetupWorkflowWebhookWithManager(m, costOpts...)
-			}},
-			{"ClusterWorkflow", func(m ctrl.Manager) error {
-				return clusterworkflowwebhook.SetupClusterWorkflowWebhookWithManager(m, costOpts...)
-			}},
+			{"Workflow", withCost(workflowwebhook.SetupWorkflowWebhookWithManager)},
+			{"ClusterWorkflow", withCost(clusterworkflowwebhook.SetupClusterWorkflowWebhookWithManager)},
 			{"AuthzRoleBinding", authzrolebindingwebhook.SetupAuthzRoleBindingWebhookWithManager},
 			{"ClusterAuthzRoleBinding", clusterauthzrolebindingwebhook.SetupClusterAuthzRoleBindingWebhookWithManager},
 		}
@@ -788,20 +698,98 @@ func getEnvBoolStrict(key string, defaultValue bool) (bool, error) {
 	return parsed, nil
 }
 
-// getEnvCostMode retrieves a CEL admission cost enforcement mode environment variable,
-// returning defaultValue if unset and an error if malformed.
-//
-//nolint:unparam // defaultValue kept explicit for call-site clarity and testability.
-func getEnvCostMode(key string, defaultValue cost.Mode) (string, error) {
-	value := os.Getenv(key)
-	if value == "" {
-		return string(defaultValue), nil
+// celCostFlags binds and validates CEL execution limits, admission cost mode, and schema defaults.
+type celCostFlags struct {
+	limits         limits.CELExecutionLimits
+	costMode       string
+	schemaDefaults limits.SchemaDefaults
+	envErr         error
+}
+
+func (f *celCostFlags) recordErr(envKey string, err error) {
+	if f.envErr == nil && err != nil {
+		f.envErr = fmt.Errorf("invalid %s: %w", envKey, err)
 	}
-	mode, err := cost.ParseMode(value)
+}
+
+func (f *celCostFlags) uintFlag(fs *flag.FlagSet, p *uint64, flagName, envKey, usage string) {
+	val, err := getEnvUint(envKey, 0)
+	f.recordErr(envKey, err)
+	fs.Uint64Var(p, flagName, val, usage)
+}
+
+func (f *celCostFlags) int64Flag(fs *flag.FlagSet, p *int64, flagName, envKey string, def int64, usage string) {
+	val, err := getEnvInt64(envKey, def)
+	f.recordErr(envKey, err)
+	fs.Int64Var(p, flagName, val, usage)
+}
+
+func (f *celCostFlags) bind(fs *flag.FlagSet) {
+	f.schemaDefaults = limits.DefaultSchemaDefaults()
+
+	f.uintFlag(fs, &f.limits.ExpressionLimit, "cel-cost-limit", "CEL_COST_LIMIT",
+		"Maximum accumulated cost for a single CEL template expression. 0 uses the built-in safe default. "+
+			"Defaults to the CEL_COST_LIMIT environment variable when set.")
+	f.uintFlag(fs, &f.limits.BudgetFactor, "cel-budget-factor", "CEL_BUDGET_FACTOR",
+		"Multiplier scaling cel-cost-limit into the cumulative reconcile render budget. 0 uses the built-in default. "+
+			"Defaults to the CEL_BUDGET_FACTOR environment variable when set.")
+	f.uintFlag(fs, &f.limits.ForEachLimit, "cel-foreach-limit", "CEL_FOREACH_LIMIT",
+		"Maximum cumulative forEach expansions across a single render pass. 0 uses the built-in safe default. "+
+			"Defaults to the CEL_FOREACH_LIMIT environment variable when set.")
+	f.uintFlag(fs, &f.limits.PatchLimit, "cel-patch-limit", "CEL_PATCH_LIMIT",
+		"Maximum cumulative trait JSON Patch operations applied across a single render pass. "+
+			"0 uses the built-in safe default. Defaults to the CEL_PATCH_LIMIT environment variable when set.")
+	f.int64Flag(fs, &f.limits.ListsRangeLimit, "cel-lists-range-limit", "CEL_LISTS_RANGE_LIMIT", 0,
+		"Maximum slice size allowed in CEL lists.range(). 0 uses the built-in safe default. "+
+			"Defaults to the CEL_LISTS_RANGE_LIMIT environment variable when set.")
+
+	costModeDefault := string(cost.ModeWarn)
+	if envMode := os.Getenv("CEL_COST_MODE"); envMode != "" {
+		if _, err := cost.ParseMode(envMode); err != nil {
+			f.recordErr("CEL_COST_MODE", fmt.Errorf("parse CEL_COST_MODE=%q: %w", envMode, err))
+		} else {
+			costModeDefault = envMode
+		}
+	}
+	fs.StringVar(&f.costMode, "cel-cost-mode", costModeDefault,
+		"Admission enforcement mode for static CEL template cost validation (warn, enforce, off). "+
+			"Defaults to the CEL_COST_MODE environment variable when set.")
+
+	sdEnabledDefault, err := getEnvBoolStrict("SCHEMA_DEFAULTS_ENABLED", f.schemaDefaults.Enabled)
+	f.recordErr("SCHEMA_DEFAULTS_ENABLED", err)
+	fs.BoolVar(&f.schemaDefaults.Enabled, coreconfig.FlagSchemaDefaultsEnabled, sdEnabledDefault,
+		"Enable platform default bounds injection for openAPI schemas when omitted by author. "+
+			"Defaults to the SCHEMA_DEFAULTS_ENABLED environment variable when set.")
+	f.int64Flag(fs, &f.schemaDefaults.MaxItems, coreconfig.FlagSchemaDefaultsMaxItems,
+		"SCHEMA_DEFAULTS_MAX_ITEMS", f.schemaDefaults.MaxItems,
+		"Platform default maxItems applied to OpenAPI array schemas when omitted by author. "+
+			"Defaults to the SCHEMA_DEFAULTS_MAX_ITEMS environment variable when set.")
+	f.int64Flag(fs, &f.schemaDefaults.MaxProperties, coreconfig.FlagSchemaDefaultsMaxProperties,
+		"SCHEMA_DEFAULTS_MAX_PROPERTIES", f.schemaDefaults.MaxProperties,
+		"Platform default maxProperties applied to OpenAPI property schemas when omitted by author. "+
+			"Defaults to the SCHEMA_DEFAULTS_MAX_PROPERTIES environment variable when set.")
+	f.int64Flag(fs, &f.schemaDefaults.MaxLength, coreconfig.FlagSchemaDefaultsMaxLength,
+		"SCHEMA_DEFAULTS_MAX_LENGTH", f.schemaDefaults.MaxLength,
+		"Platform default maxLength applied to strings in the OpenAPI schemas, when omitted by an author. "+
+			"Defaults to the SCHEMA_DEFAULTS_MAX_LENGTH environment variable when set.")
+}
+
+func (f *celCostFlags) resolve() (limits.CELExecutionLimits, cost.Mode, limits.SchemaDefaults, error) {
+	if f.envErr != nil {
+		return limits.CELExecutionLimits{}, "", limits.SchemaDefaults{}, f.envErr
+	}
+	if err := f.limits.Validate(); err != nil {
+		return limits.CELExecutionLimits{}, "", limits.SchemaDefaults{}, err
+	}
+	mode, err := cost.ParseMode(f.costMode)
 	if err != nil {
-		return "", fmt.Errorf("parse %s=%q: %w", key, value, err)
+		return limits.CELExecutionLimits{}, "", limits.SchemaDefaults{}, fmt.Errorf("invalid cel cost mode: %w", err)
 	}
-	return string(mode), nil
+	if err := f.schemaDefaults.Validate(); err != nil {
+		return limits.CELExecutionLimits{}, "", limits.SchemaDefaults{},
+			fmt.Errorf("invalid schema defaults configuration: %w", err)
+	}
+	return f.limits.Resolve(), mode, f.schemaDefaults, nil
 }
 
 // getEnvInt64 retrieves an int64 environment variable, returning a default if

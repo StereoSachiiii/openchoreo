@@ -4,6 +4,7 @@
 package main
 
 import (
+	"flag"
 	"testing"
 	"time"
 
@@ -113,28 +114,58 @@ func TestValidateRequeueInterval(t *testing.T) {
 	}
 }
 
-func TestGetEnvCostMode(t *testing.T) {
-	t.Run("unset uses default", func(t *testing.T) {
-		t.Setenv("TEST_CEL_COST_MODE", "")
-		got, err := getEnvCostMode("TEST_CEL_COST_MODE", cost.ModeWarn)
-		if err != nil || got != "warn" {
-			t.Fatalf("getEnvCostMode() = %q, %v; want %q, nil", got, err, "warn")
+func TestCELCostFlags(t *testing.T) {
+	t.Run("unset uses defaults", func(t *testing.T) {
+		t.Setenv("CEL_COST_MODE", "")
+		fs := flag.NewFlagSet("test", flag.ContinueOnError)
+		var f celCostFlags
+		f.bind(fs)
+		if err := fs.Parse(nil); err != nil {
+			t.Fatalf("Parse() error: %v", err)
+		}
+		_, mode, _, err := f.resolve()
+		if err != nil || mode != cost.ModeWarn {
+			t.Fatalf("resolve() mode = %q, %v; want %q, nil", mode, err, cost.ModeWarn)
 		}
 	})
 
-	t.Run("valid mode", func(t *testing.T) {
-		for _, mode := range []string{"warn", "enforce", "off", "ENFORCE"} {
-			t.Setenv("TEST_CEL_COST_MODE", mode)
-			if _, err := getEnvCostMode("TEST_CEL_COST_MODE", cost.ModeWarn); err != nil {
-				t.Fatalf("getEnvCostMode(%q) returned unexpected error: %v", mode, err)
+	t.Run("valid CEL_COST_MODE env", func(t *testing.T) {
+		for _, envMode := range []string{"warn", "enforce", "off", "ENFORCE"} {
+			t.Setenv("CEL_COST_MODE", envMode)
+			fs := flag.NewFlagSet("test", flag.ContinueOnError)
+			var f celCostFlags
+			f.bind(fs)
+			if err := fs.Parse(nil); err != nil {
+				t.Fatalf("Parse() error: %v", err)
+			}
+			if _, _, _, err := f.resolve(); err != nil {
+				t.Fatalf("resolve(%q) returned unexpected error: %v", envMode, err)
 			}
 		}
 	})
 
-	t.Run("malformed mode is rejected", func(t *testing.T) {
-		t.Setenv("TEST_CEL_COST_MODE", "enforec")
-		if _, err := getEnvCostMode("TEST_CEL_COST_MODE", cost.ModeWarn); err == nil {
-			t.Fatal("getEnvCostMode() accepted a malformed mode")
+	t.Run("malformed CEL_COST_MODE env is rejected even when flag is set", func(t *testing.T) {
+		t.Setenv("CEL_COST_MODE", "enforec")
+		fs := flag.NewFlagSet("test", flag.ContinueOnError)
+		var f celCostFlags
+		f.bind(fs)
+		if err := fs.Parse([]string{"-cel-cost-mode=warn"}); err != nil {
+			t.Fatalf("Parse() error: %v", err)
+		}
+		if _, _, _, err := f.resolve(); err == nil {
+			t.Fatal("resolve() accepted a malformed CEL_COST_MODE env")
+		}
+	})
+
+	t.Run("negative lists range limit is rejected", func(t *testing.T) {
+		fs := flag.NewFlagSet("test", flag.ContinueOnError)
+		var f celCostFlags
+		f.bind(fs)
+		if err := fs.Parse([]string{"-cel-lists-range-limit=-1"}); err != nil {
+			t.Fatalf("Parse() error: %v", err)
+		}
+		if _, _, _, err := f.resolve(); err == nil {
+			t.Fatal("resolve() accepted a negative lists range limit")
 		}
 	})
 }
