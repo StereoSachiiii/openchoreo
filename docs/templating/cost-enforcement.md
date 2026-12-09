@@ -388,7 +388,7 @@ To adopt admission cost enforcement and optional `schemaDefaults` on an existing
      ```bash
      helm upgrade --reuse-values --set schemaDefaults.enabled=true ...
      ```
-     This injects `500` / `500` / `32,768` wherever authors omitted bounds and emits one aggregated warning per CR. Verify no existing workloads exceed those limits (or tune `schemaDefaults.maxItems` / `maxProperties` / `maxLength` first).
+     This injects `500` / `500` / `32,768` wherever authors omitted bounds and emits one aggregated warning per CR. **Note:** Enabling `schemaDefaults.enabled=true` immediately enforces those bounds (`422 Invalid`) on new `ComponentRelease`, `ResourceRelease`, and `EndpointRelease` writes even while `celCostMode=warn` (already-admitted releases continue reconciling). Verify no existing workloads exceed those limits (or tune `schemaDefaults.maxItems` / `maxProperties` / `maxLength` first).
 3. **Enable enforcement (`enforce`):**
    - Flip via Helm (`helm upgrade --reuse-values --set controllerManager.manager.celCostMode=enforce ...`). Avoid mixing `kubectl set env` with Helm-managed deployments, because an explicit `--cel-cost-mode` flag overrides `CEL_COST_MODE`.
    - **Legacy templates keep working:** On `UPDATE`, the ratchet only blocks edits that worsen cost or add new violations. Metadata edits and cost-neutral/cost-reducing edits still succeed. New `CREATE`s must fit within budget.
