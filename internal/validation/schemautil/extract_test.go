@@ -4,12 +4,14 @@
 package schemautil
 
 import (
+	"strings"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 
 	"github.com/openchoreo/openchoreo/api/v1alpha1"
+	"github.com/openchoreo/openchoreo/internal/limits"
 )
 
 func TestExtractStructuralSchemas_ValidSchemas(t *testing.T) {
@@ -131,5 +133,50 @@ func TestExtractStructuralSchemas_InvalidYAML(t *testing.T) {
 				t.Errorf("expected error path %q, got %q", tc.wantPath, errs[0].Field)
 			}
 		})
+	}
+}
+
+func TestExtractSchemasStrict(t *testing.T) {
+	valid := &v1alpha1.SchemaSection{
+		OpenAPIV3Schema: &runtime.RawExtension{
+			Raw: []byte(`{"type":"object","properties":{"tags":{"type":"array","items":{"type":"string"}}}}`),
+		},
+	}
+	invalid := &v1alpha1.SchemaSection{
+		OpenAPIV3Schema: &runtime.RawExtension{Raw: []byte(`{invalid json`)},
+	}
+
+	sd := limits.SchemaDefaults{Enabled: true, MaxItems: 50, MaxProperties: 50, MaxLength: 256}
+	paramSt, envSt, err := ExtractSchemasStrict(valid, valid, sd)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if paramSt == nil || envSt == nil {
+		t.Fatal("expected both structural schemas")
+	}
+	if got := paramSt.Properties["tags"].ValueValidation.MaxItems; got == nil || *got != 50 {
+		t.Fatalf("expected injected maxItems=50, got %v", got)
+	}
+
+	if _, _, err := ExtractSchemasStrict(invalid, valid, sd); err == nil {
+		t.Fatal("expected error for invalid parameters schema")
+	}
+	if _, _, err := ExtractSchemasStrict(valid, invalid, sd); err == nil {
+		t.Fatal("expected error for invalid environmentConfigs schema")
+	}
+}
+
+func TestAggregateBoundWarnings(t *testing.T) {
+	if got := aggregateBoundWarnings(nil); got != nil {
+		t.Fatalf("expected nil for empty input, got %v", got)
+	}
+	if got := aggregateBoundWarnings([]string{"a"}); len(got) != 1 || got[0] != "schema field using platform default: a" {
+		t.Fatalf("unexpected single warning: %v", got)
+	}
+	if got := aggregateBoundWarnings([]string{"a", "b", "c"}); len(got) != 1 || got[0] != "3 schema fields using platform defaults: a, b, c" {
+		t.Fatalf("unexpected 3-item warning: %v", got)
+	}
+	if got := aggregateBoundWarnings([]string{"a", "b", "c", "d", "e"}); len(got) != 1 || !strings.Contains(got[0], "(+2 more)") {
+		t.Fatalf("unexpected truncated warning: %v", got)
 	}
 }

@@ -77,67 +77,47 @@ func ExtractAndValidateSchemas(
 	basePath *field.Path,
 	cfg limits.SchemaDefaults,
 ) (*apiextschema.Structural, *apiextschema.Structural, admission.Warnings, field.ErrorList) {
-	var appliedMsgs []string
-	allErrs := field.ErrorList{}
+	paramStructural, appliedMsgs, allErrs := extractEffectiveSection(parameters, basePath.Child("parameters"), "parameters", cfg)
+	envStructural, envMsgs, envErrs := extractEffectiveSection(environmentConfigs, basePath.Child("environmentConfigs"), "environmentConfigs", cfg)
 
-	var paramStructural, envStructural *apiextschema.Structural
-
-	if parameters != nil && parameters.OpenAPIV3Schema != nil && len(parameters.OpenAPIV3Schema.Raw) > 0 {
-		eff, err := schema.NewEffectiveSection(parameters, cfg)
-		if err != nil {
-			allErrs = append(allErrs, field.Invalid(
-				basePath.Child("parameters"),
-				omitValue,
-				fmt.Sprintf("failed to parse parameters schema: %v", err)))
-		} else if eff != nil {
-			st, err := eff.Structural()
-			if err != nil {
-				allErrs = append(allErrs, field.Invalid(
-					basePath.Child("parameters"),
-					omitValue,
-					fmt.Sprintf("failed to parse parameters schema: %v", err)))
-			} else {
-				paramStructural = st
-			}
-			secPath := basePath.Child("parameters").String()
-			for _, b := range eff.Applied() {
-				appliedMsgs = append(appliedMsgs, b.WarningMessage(secPath))
-			}
-		}
-	}
-
-	if environmentConfigs != nil && environmentConfigs.OpenAPIV3Schema != nil && len(environmentConfigs.OpenAPIV3Schema.Raw) > 0 {
-		eff, err := schema.NewEffectiveSection(environmentConfigs, cfg)
-		if err != nil {
-			allErrs = append(allErrs, field.Invalid(
-				basePath.Child("environmentConfigs"),
-				omitValue,
-				fmt.Sprintf("failed to parse environmentConfigs schema: %v", err)))
-		} else if eff != nil {
-			st, err := eff.Structural()
-			if err != nil {
-				allErrs = append(allErrs, field.Invalid(
-					basePath.Child("environmentConfigs"),
-					omitValue,
-					fmt.Sprintf("failed to parse environmentConfigs schema: %v", err)))
-			} else {
-				envStructural = st
-			}
-			secPath := basePath.Child("environmentConfigs").String()
-			for _, b := range eff.Applied() {
-				appliedMsgs = append(appliedMsgs, b.WarningMessage(secPath))
-			}
-		}
-	}
-
-	allErrs = append(allErrs, ValidateOpenAPIV3SchemaFields(
-		parameters, basePath.Child("parameters"),
-	)...)
-	allErrs = append(allErrs, ValidateOpenAPIV3SchemaFields(
-		environmentConfigs, basePath.Child("environmentConfigs"),
-	)...)
+	appliedMsgs = append(appliedMsgs, envMsgs...)
+	allErrs = append(allErrs, envErrs...)
+	allErrs = append(allErrs, ValidateOpenAPIV3SchemaFields(parameters, basePath.Child("parameters"))...)
+	allErrs = append(allErrs, ValidateOpenAPIV3SchemaFields(environmentConfigs, basePath.Child("environmentConfigs"))...)
 
 	return paramStructural, envStructural, aggregateBoundWarnings(appliedMsgs), allErrs
+}
+
+func extractEffectiveSection(
+	section *v1alpha1.SchemaSection,
+	sectionPath *field.Path,
+	label string,
+	cfg limits.SchemaDefaults,
+) (*apiextschema.Structural, []string, field.ErrorList) {
+	if section == nil || section.OpenAPIV3Schema == nil || len(section.OpenAPIV3Schema.Raw) == 0 {
+		return nil, nil, nil
+	}
+	eff, err := schema.NewEffectiveSection(section, cfg)
+	if err != nil {
+		return nil, nil, field.ErrorList{field.Invalid(
+			sectionPath, omitValue, fmt.Sprintf("failed to parse %s schema: %v", label, err))}
+	}
+	if eff == nil {
+		return nil, nil, nil
+	}
+	st, err := eff.Structural()
+	var errs field.ErrorList
+	if err != nil {
+		errs = field.ErrorList{field.Invalid(
+			sectionPath, omitValue, fmt.Sprintf("failed to parse %s schema: %v", label, err))}
+	}
+	secStr := sectionPath.String()
+	applied := eff.Applied()
+	msgs := make([]string, 0, len(applied))
+	for _, b := range applied {
+		msgs = append(msgs, b.WarningMessage(secStr))
+	}
+	return st, msgs, errs
 }
 
 func aggregateBoundWarnings(msgs []string) admission.Warnings {
