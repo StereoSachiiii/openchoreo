@@ -29,7 +29,16 @@ func cleanCauseMessage(msg string) string {
 }
 
 // FormatAutoDeployError formats an admission rejection or autoDeploy failure into an actionable,
-// developer-centric condition message following the required 4-class convention:
+// developer-centric condition message following the required 4-class convention.
+//
+// Why this formatter exists only for Component (and not Resource or Endpoint):
+// Component's autoDeploy controller creates a ComponentRelease whose webhook errors point at
+// internal snapshot paths (spec.componentProfile.parameters, spec.componentProfile.traits[i],
+// spec.componentType.spec.*) rather than the developer's Component spec. This formatter translates
+// those paths back to Component fields and separates developer mistakes from broken ComponentTypes
+// and platform limits. Resource and Endpoint releases have flat 1:1 spec.parameters paths with no
+// embedded trait arrays, so their controllers surface validation errors directly.
+//
 //  1. Developer parameters break ComponentType rules:
 //     Failed to handle autoDeploy: Component parameters don't match the ComponentType's rules:
 //     • spec.parameters.<field>: <actual> violates schema ...
