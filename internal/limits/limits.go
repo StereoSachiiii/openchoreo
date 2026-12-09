@@ -4,7 +4,10 @@
 // Package limits defines platform-wide compute, loop, and schema bounds.
 package limits
 
-import "math"
+import (
+	"fmt"
+	"math"
+)
 
 // CEL Execution & Computational Budget Limits
 const (
@@ -41,6 +44,14 @@ type CELExecutionLimits struct {
 	ForEachLimit    uint64
 	PatchLimit      uint64
 	ListsRangeLimit int64
+}
+
+// Validate rejects invalid negative bounds before Resolve applies defaults.
+func (c CELExecutionLimits) Validate() error {
+	if c.ListsRangeLimit < 0 {
+		return fmt.Errorf("CEL lists range limit cannot be negative: %d", c.ListsRangeLimit)
+	}
+	return nil
 }
 
 // Resolve returns a copy with any zero field filled from the DefaultCEL* constants.

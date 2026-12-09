@@ -77,6 +77,11 @@ traverses:
    - `metadata.annotations`, `dataplane.annotations`, and Workflow `metadata.labels`: unbounded (`MaxElements = 0`; `O(1)` key lookup
      and `oc_merge` permitted; comprehension or `forEach` iteration rejected as `OVER BUDGET`
      with `"unbounded"` cost)
+   - Non-schema fallback bounds (`internal/validation/cost/decltype_estimator.go`):
+     - Post-render `resource.*` collections: `2,500` (`DefaultDeclTypeMaxItems`, so 1D checks pass while nested $O(N^2)$ comprehensions exceed `1,000,000`)
+     - `externalRefs` and `applied` dynamic fields: `100` (`MaxAppliedResources`)
+     - Unpathed intermediate lists/maps (e.g. `.filter()` or `.distinct()` outputs): `2,500` (`DefaultDeclTypeMaxItems`)
+     - Platform strings without an explicit `maxLength`: `253` characters (`MaxKubernetesNameLength`)
 4. **Multiplicative `forEach` scaling.**
    When a resource template or trait rule declares `forEach: ${...}`, the static cost of
    every inner expression is multiplied by the upper bound of the `forEach` collection
@@ -112,6 +117,17 @@ Static cost estimation runs inside a `2s` watchdog (`DefaultCostTimeout` in
 pathological schema cannot stall the webhook server. On timeout or internal error, `warn`
 mode fails open with a `"CEL cost analysis skipped: ..."` warning, while `enforce` mode
 fails closed and rejects the request.
+
+### Admission observability metrics
+
+`WebhookCostChecker` registers two Prometheus metrics on the controller-runtime registry:
+
+| Metric | Type | Labels / Buckets |
+|---|---|---|
+| `openchoreo_cel_cost_validation_total` | Counter | `kind`, `mode` (`warn`, `enforce`), `outcome` (`within_budget`, `over_budget`, `ratcheted`, `timeout`, `error`) |
+| `openchoreo_cel_cost_validation_duration_seconds` | Histogram | `kind`; buckets `0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0` s |
+
+Alert on `outcome=~"over_budget|timeout|error"` while running in `warn` mode before switching to `enforce`.
 
 ### Fixing common admission rejections
 
