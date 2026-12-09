@@ -407,6 +407,7 @@ To make a new `*Type` CRD (for example, `ProjectType` / `ClusterProjectType`) co
 4. **Register in `cmd/main.go`:** Wrap `Setup*WebhookWithManager` with `withCost(...)`.
 5. **Wire runtime guards:** Pass `template.WithLimits(p.celLimits)` when constructing the pipeline's `template.Engine`, attach `template.WithForEachBudget` in `Render` if the kind supports `forEach`, and attach `template.WithReconcileBudget` in the reconciler.
 6. **Add guardrail test coverage:** Register the new kind in `TestAllDomainCostEstimators_Contract` (`internal/validation/cost/domain_contract_test.go`) and `TestAllTemplateWebhooks_CostWiringGuardrail` (`internal/webhook/cost_wiring_test.go`).
+7. **Wire `schemaDefaults` across all three surfaces:** Pass `v.costChecker.SchemaDefaults()` into `ExtractAndValidateSchemas` and `ExtractSchemasStrict` (and return `append(boundWarnings, costWarnings...)`), wrap any paired `*Release` webhook with `withSchema(...)` in `cmd/main.go`, and pass `cfg.SchemaDefaults` into any `openchoreo-api` schema service serving the new kind.
 
 ## Known limitations
 
