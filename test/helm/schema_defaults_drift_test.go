@@ -26,8 +26,9 @@ func TestSchemaDefaults_HelmDrift(t *testing.T) {
 	outDefault, err := cmdDefault.CombinedOutput()
 	require.NoError(t, err, "helm template failed: %s", string(outDefault))
 	renderedDefault := string(outDefault)
-	assert.Equal(t, 0, strings.Count(renderedDefault, "--cel-"),
-		"expected 0 --cel- flags by default")
+	assert.Equal(t, 1, strings.Count(renderedDefault, "--cel-"),
+		"expected only upstream default --cel-cost-limit=2000000 flag by default")
+	assert.Contains(t, renderedDefault, "--cel-cost-limit=2000000")
 	assert.Equal(t, 0, strings.Count(renderedDefault, "--schema-defaults-"),
 		"expected 0 --schema-defaults- flags by default")
 

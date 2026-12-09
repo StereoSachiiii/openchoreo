@@ -72,7 +72,8 @@ func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (adm
 	}
 	clusterworkflowlog.Info("Validation for ClusterWorkflow upon creation", "name", cwf.GetName())
 
-	paramSchema, boundWarnings, allErrs := validateClusterWorkflowWithSchema(cwf, v.costChecker.SchemaDefaults())
+	// WorkflowRun parameters are not validated against platform schemaDefaults, so keep defaults disabled here.
+	paramSchema, boundWarnings, allErrs := validateClusterWorkflowWithSchema(cwf, limits.DefaultSchemaDefaults())
 
 	if len(allErrs) > 0 {
 		return nil, apierrors.NewInvalid(cwf.GroupVersionKind().GroupKind(), cwf.GetName(), allErrs)
@@ -97,7 +98,8 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 	}
 	clusterworkflowlog.Info("Validation for ClusterWorkflow upon update", "name", newCwf.GetName())
 
-	paramSchema, boundWarnings, allErrs := validateClusterWorkflowWithSchema(newCwf, v.costChecker.SchemaDefaults())
+	// WorkflowRun parameters are not validated against platform schemaDefaults, so keep defaults disabled here.
+	paramSchema, boundWarnings, allErrs := validateClusterWorkflowWithSchema(newCwf, limits.DefaultSchemaDefaults())
 
 	if len(allErrs) > 0 {
 		return nil, apierrors.NewInvalid(newCwf.GroupVersionKind().GroupKind(), newCwf.GetName(), allErrs)
@@ -109,7 +111,7 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 
 	costWarnings, err := v.costChecker.CheckUpdate(ctx, "ClusterWorkflow", newCwf.GetName(),
 		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
-			oldParamSchema, _, err := schemautil.ExtractSchemasStrict(oldCwf.Spec.Parameters, nil, v.costChecker.SchemaDefaults())
+			oldParamSchema, _, err := schemautil.ExtractSchemasStrict(oldCwf.Spec.Parameters, nil, limits.DefaultSchemaDefaults())
 			if err != nil {
 				return cost.TemplateEstimate{}, err
 			}
