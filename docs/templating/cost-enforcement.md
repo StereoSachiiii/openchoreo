@@ -359,12 +359,21 @@ across all three surfaces so static cost assumptions always match runtime valida
   background reconciliation so enabling `schemaDefaults.enabled=true` never retroactively breaks
   already-admitted resources; runtime CEL `CostBudget` and `forEach`/`patch` caps remain active.
 
-**Operational trade-offs:** Because injected defaults live in cluster configuration rather than in
-the template YAML, a template that relies on `schemaDefaults.enabled=true` will fail admission on a
-cluster where `schemaDefaults.enabled=false` (under `celCostMode=enforce`). Likewise, lowering
-`schemaDefaults.maxItems`, `maxProperties`, or `maxLength` on a live cluster can reject new
-`ComponentRelease` / `ResourceRelease` submissions for existing templates that omitted explicit
-bounds. Prefer declaring explicit bounds in `openAPIV3Schema` for portable templates.
+**Operational trade-offs:**
+- **Applies to all unbounded fields, including `O(1)` copy-through:** Because `schema.Effective`
+  operates on the schema without inspecting CEL expressions, enabling `schemaDefaults.enabled=true`
+  caps every unbounded string/array/map — including large pass-through blobs (for example, an
+  inline Nginx config copied straight into a `ConfigMap`). By contrast, leaving
+  `schemaDefaults.enabled=false` lets copy-through fields pass without bounds and only requires
+  bounds on fields whose CEL expressions breach budget. Declare explicit bounds in
+  `openAPIV3Schema` on fields that legitimately need larger payloads (author bounds always win).
+- **Cluster portability and downgrade risk:** Because injected defaults live in cluster
+  configuration rather than in the template YAML, a template that relies on
+  `schemaDefaults.enabled=true` will fail admission on a cluster where `schemaDefaults.enabled=false`
+  (under `celCostMode=enforce`). Likewise, lowering `schemaDefaults.maxItems`, `maxProperties`, or
+  `maxLength` on a live cluster can reject new `ComponentRelease`, `ResourceRelease`, or
+  `EndpointRelease` submissions for existing templates that omitted explicit bounds. Prefer
+  declaring explicit bounds in `openAPIV3Schema` for portable templates.
 
 ## Non-breaking rollout guide
 
