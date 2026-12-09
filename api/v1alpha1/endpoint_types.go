@@ -39,7 +39,6 @@ type EndpointSpec struct {
 	// whether or not project is listed, so a type that does not gate it on
 	// project can report a URL for a Service only the ComponentType provides.
 	// +kubebuilder:validation:MinItems=1
-	// +kubebuilder:validation:MaxItems=4
 	// +listType=set
 	Visibility []EndpointVisibility `json:"visibility"`
 

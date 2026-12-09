@@ -91,19 +91,19 @@ func CheckForEachLimit(ctx context.Context, n int) error {
 // Results exceeding the configured forEach limit (default: limits.DefaultCELForEachLimit) are rejected,
 // and contexts created by WithForEachBudget enforce the cumulative per-render cap across all loops.
 func ToIterableItems(ctx context.Context, result any) ([]any, error) {
-	// Step 1: count the items. Unsupported shapes are rejected here.
+	// Count the items. Unsupported shapes are rejected here.
 	n, err := forEachLen(result)
 	if err != nil {
 		return nil, err
 	}
 
-	// Step 2: enforce the cumulative render cap BEFORE allocating anything,
+	// Enforce the cumulative render cap BEFORE allocating anything,
 	// so an oversized collection costs no more than the length check.
 	if err := CheckForEachLimit(ctx, n); err != nil {
 		return nil, err
 	}
 
-	// Step 3: normalize to []any.
+	// Normalize to []any.
 	switch v := result.(type) {
 	case []any:
 		return v, nil

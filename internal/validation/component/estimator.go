@@ -32,7 +32,7 @@ func EstimateComponentType(
 
 	est := cost.NewSpecEstimator(roots, opts...)
 
-	// 1. Validations and PreRenderValidations
+	// Validations and PreRenderValidations
 	//nolint:staticcheck // SA1019: spec.Validations retained for backward compatibility
 	for i, v := range spec.Validations {
 		est.AddValidation(baseEnv, cost.ItemPath("validations", i, "")+".rule", v.Rule)
@@ -41,21 +41,21 @@ func EstimateComponentType(
 		est.AddValidation(baseEnv, cost.ItemPath("preRenderValidations", i, "")+".rule", v.Rule)
 	}
 
-	// 2. Resources
+	// Resources
 	for _, res := range spec.Resources {
 		if err := AddResourceTemplate(est, baseEnv, typeProvider, res); err != nil {
 			return est.Result(), err
 		}
 	}
 
-	// 3. PostRenderValidations
+	// PostRenderValidations
 	for i, prv := range spec.PostRenderValidations {
 		if err := addPostRenderValidation(est, baseEnv, typeProvider, prv, i); err != nil {
 			return est.Result(), err
 		}
 	}
 
-	// 4. Embedded Traits
+	// Embedded Traits
 	for i, tr := range spec.Traits {
 		addEmbeddedTrait(est, baseEnv, tr, i)
 	}
@@ -79,7 +79,7 @@ func EstimateTrait(
 
 	est := cost.NewSpecEstimator(roots, opts...)
 
-	// 1. Validations and PreRenderValidations
+	// Validations and PreRenderValidations
 	//nolint:staticcheck // SA1019: spec.Validations retained for backward compatibility
 	for i, v := range spec.Validations {
 		est.AddValidation(baseEnv, cost.ItemPath("validations", i, "")+".rule", v.Rule)
@@ -88,7 +88,7 @@ func EstimateTrait(
 		est.AddValidation(baseEnv, cost.ItemPath("preRenderValidations", i, "")+".rule", v.Rule)
 	}
 
-	// 2. Creates
+	// Creates
 	for i, create := range spec.Creates {
 		createPath := cost.ItemPath("creates", i, "")
 		res := v1alpha1.ResourceTemplate{
@@ -103,21 +103,21 @@ func EstimateTrait(
 		}
 	}
 
-	// 3. Patches
+	// Patches
 	for i, patch := range spec.Patches {
 		if err := addTraitPatch(est, baseEnv, typeProvider, patch, cost.ItemPath("patches", i, "")); err != nil {
 			return est.Result(), err
 		}
 	}
 
-	// 4. Removes
+	// Removes
 	for i, remove := range spec.Removes {
 		if err := addTraitRemove(est, baseEnv, typeProvider, remove, cost.ItemPath("removes", i, "")); err != nil {
 			return est.Result(), err
 		}
 	}
 
-	// 5. PostRenderValidations
+	// PostRenderValidations
 	for i, prv := range spec.PostRenderValidations {
 		if err := addPostRenderValidation(est, baseEnv, typeProvider, prv, i); err != nil {
 			return est.Result(), err

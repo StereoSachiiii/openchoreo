@@ -120,13 +120,13 @@ func TestWebhookCostChecker(t *testing.T) {
 
 	t.Run("forEach loop exceeding render cap is rejected in ModeEnforce and warned in ModeWarn", func(t *testing.T) {
 		checkerEnforce := cost.NewWebhookCostChecker(cost.WithMode(cost.ModeEnforce))
-		maxItems3000 := int64(3000)
+		maxItems12000 := int64(12000)
 		paramSchema := &apiextschema.Structural{
 			Generic: apiextschema.Generic{Type: "object"},
 			Properties: map[string]apiextschema.Structural{
 				"tags": {
 					Generic:         apiextschema.Generic{Type: "array"},
-					ValueValidation: &apiextschema.ValueValidation{MaxItems: &maxItems3000},
+					ValueValidation: &apiextschema.ValueValidation{MaxItems: &maxItems12000},
 					Items:           &apiextschema.Structural{Generic: apiextschema.Generic{Type: "string"}},
 				},
 			},
@@ -145,7 +145,7 @@ func TestWebhookCostChecker(t *testing.T) {
 		// In ModeEnforce, exceeding render cap is rejected at admission
 		_, err := checkerEnforce.CheckCreate(ctx, "ComponentType", ct.Name, estCT(ct, paramSchema))
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), `worst-case forEach expansions (3,000) exceeded render cap (2,500)`)
+		assert.Contains(t, err.Error(), `worst-case forEach expansions (12,000) exceeded render cap (10,000)`)
 		assert.Contains(t, err.Error(), `reduce maxItems/maxProperties in openAPIV3Schema across template resources`)
 
 		// In ModeWarn, exceeding render cap is admitted with warning
@@ -153,7 +153,7 @@ func TestWebhookCostChecker(t *testing.T) {
 		warnings, err := checkerWarn.CheckCreate(ctx, "ComponentType", ct.Name, estCT(ct, paramSchema))
 		require.NoError(t, err)
 		require.NotEmpty(t, warnings)
-		assert.Contains(t, warnings[0], `worst-case forEach expansions (3,000) exceeded render cap (2,500)`)
+		assert.Contains(t, warnings[0], `worst-case forEach expansions (12,000) exceeded render cap (10,000)`)
 
 		// Unbounded forEach arrays exceed the 2500 render cap via physical object-size fallback and surface missing maxItems.
 		unboundedSchema := &apiextschema.Structural{
@@ -183,7 +183,7 @@ func TestWebhookCostChecker(t *testing.T) {
 		}
 		_, err = checkerEnforce.CheckCreate(ctx, "ComponentType", ctUnbounded.Name, estCT(ctUnbounded, unboundedSchema))
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "exceeded render cap (2,500)")
+		assert.Contains(t, err.Error(), "exceeded render cap (10,000)")
 		assert.Contains(t, err.Error(), "Missing OpenAPI Schema Constraints Detected:")
 		assert.Contains(t, err.Error(), `Field "parameters.tags": missing maxItems`)
 	})
@@ -258,12 +258,12 @@ func TestWebhookCostChecker(t *testing.T) {
 		assert.Contains(t, err.Error(), `Trait "patch-cap-trait" CEL limit exceeded`)
 		assert.NotContains(t, err.Error(), "OVER BUDGET")
 		assert.Contains(t, err.Error(), "exceeded patch limit (2,500)")
-		assert.Contains(t, err.Error(), "Total render budget: 8,002 / 5,000,000 (succeeded)")
+		assert.Contains(t, err.Error(), "Total render budget: 8,002 / 2,000,000 (succeeded)")
 
 		_, err = checker.CheckUpdate(ctx, "Trait", "patch-cap-trait", patchEst(3000), patchEst(4000))
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "worst-case patch operations 4,000 exceeded patch limit 2,500 (old baseline: 3,000)")
-		assert.Contains(t, err.Error(), "Total render budget: 8,002 / 5,000,000 (succeeded)")
+		assert.Contains(t, err.Error(), "Total render budget: 8,002 / 2,000,000 (succeeded)")
 
 		unboundedEst := func(...cost.Option) (cost.TemplateEstimate, error) {
 			return cost.TemplateEstimate{
@@ -282,7 +282,7 @@ func TestWebhookCostChecker(t *testing.T) {
 		}
 		_, err = checker.CheckCreate(ctx, "ComponentType", "unbounded-ct", unboundedEst)
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), `ComponentType "unbounded-ct" CEL cost verdict: OVER BUDGET (estimated cost unbounded / budget 5,000,000)`)
+		assert.Contains(t, err.Error(), `ComponentType "unbounded-ct" CEL cost verdict: OVER BUDGET (estimated cost unbounded / budget 2,000,000)`)
 		assert.Contains(t, err.Error(), "platform field has no static size bound")
 		assert.NotContains(t, err.Error(), "Total render budget:")
 	})

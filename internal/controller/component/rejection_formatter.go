@@ -135,7 +135,8 @@ func classifyAutoDeployCauses(causes []metav1.StatusCause, comp *openchoreov1alp
 }
 
 func isPlatformLimitCause(msg string) bool {
-	return strings.Contains(msg, "maximum allowable nesting depth") ||
+	return strings.Contains(msg, "includes platform default bounds") ||
+		strings.Contains(msg, "maximum allowable nesting depth") ||
 		strings.Contains(msg, "platform-wide limit") ||
 		strings.Contains(msg, "exceeds maximum allowed payload size")
 }

@@ -5,6 +5,7 @@
 package cost
 
 import (
+	"math"
 	"time"
 
 	"github.com/openchoreo/openchoreo/internal/limits"
@@ -36,20 +37,13 @@ func WithPatchLimit(limit uint64) Option {
 	return func(c *budgetConfig) { c.patchLimit = limit }
 }
 
-// WithListsRangeLimit sets the maximum slice size allowed in CEL lists.range().
-// Zero or negative means DefaultCELListsRangeLimit.
-func WithListsRangeLimit(limit int64) Option {
-	return func(c *budgetConfig) { c.listsRangeLimit = limit }
-}
-
-// WithLimits applies the static CEL execution limits (expression limit, budget factor, forEach limit, patch limit, listsRange limit) from cfg.
+// WithLimits applies the static CEL execution limits (expression limit, budget factor, forEach limit, patch limit) from cfg.
 func WithLimits(cfg limits.CELExecutionLimits) Option {
 	return func(c *budgetConfig) {
 		c.expressionLimit = cfg.ExpressionLimit
 		c.budgetFactor = cfg.BudgetFactor
 		c.forEachLimit = cfg.ForEachLimit
 		c.patchLimit = cfg.PatchLimit
-		c.listsRangeLimit = cfg.ListsRangeLimit
 	}
 }
 
@@ -72,7 +66,6 @@ type budgetConfig struct {
 	budget          uint64
 	forEachLimit    uint64
 	patchLimit      uint64
-	listsRangeLimit int64
 	mode            Mode
 	timeout         time.Duration
 }
@@ -92,13 +85,11 @@ func resolveBudgetConfig(opts []Option) budgetConfig {
 		BudgetFactor:    c.budgetFactor,
 		ForEachLimit:    c.forEachLimit,
 		PatchLimit:      c.patchLimit,
-		ListsRangeLimit: c.listsRangeLimit,
 	}).Resolve()
 	c.expressionLimit = resolved.ExpressionLimit
 	c.budgetFactor = resolved.BudgetFactor
 	c.forEachLimit = resolved.ForEachLimit
 	c.patchLimit = resolved.PatchLimit
-	c.listsRangeLimit = resolved.ListsRangeLimit
 	if c.budget == 0 {
 		c.budget = resolved.RenderBudget()
 	}
@@ -202,6 +193,8 @@ type ResourceEstimate struct {
 // TemplateEstimate contains the aggregate cost analysis for an entire template CR.
 type TemplateEstimate struct {
 	TotalCost              uint64
+	BoundedTotalCost       uint64
+	UnboundedCount         uint64
 	TotalForEachExpansions uint64
 	Verdict                Verdict
 	Resources              []ResourceEstimate
@@ -240,7 +233,32 @@ func (e TemplateEstimate) Regressions(prev TemplateEstimate) []Regression {
 		}
 	}
 
+	// When both old and new totals are saturated at math.MaxUint64, per-key Actual comparisons
+	// cannot detect additional unbounded items or newly added finite work. Compare UnboundedCount
+	// and BoundedTotalCost directly so saturated legacy templates cannot grow unchecked.
+	if len(regs) == 0 && e.TotalCost == math.MaxUint64 && prev.TotalCost == math.MaxUint64 {
+		if e.UnboundedCount > prev.UnboundedCount || e.BoundedTotalCost > prev.BoundedTotalCost {
+			if curBudget, ok := findViolation(e.Violations, "template:budget"); ok {
+				prevBudget, hadPrev := prevByKey["template:budget"]
+				if e.BoundedTotalCost > prev.BoundedTotalCost {
+					curBudget.Actual = e.BoundedTotalCost
+					prevBudget.Actual = prev.BoundedTotalCost
+				}
+				regs = append(regs, *makeRegression(curBudget, prevBudget, hadPrev))
+			}
+		}
+	}
+
 	return regs
+}
+
+func findViolation(violations []Violation, key string) (Violation, bool) {
+	for _, v := range violations {
+		if v.Key == key {
+			return v, true
+		}
+	}
+	return Violation{}, false
 }
 
 func makeRegression(current, prev Violation, existed bool) *Regression {

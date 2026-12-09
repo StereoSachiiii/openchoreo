@@ -12,10 +12,14 @@ import (
 // CEL Execution & Computational Budget Limits
 const (
 	// DefaultCELExpressionLimit is the computational ceiling for a single CEL expression.
-	DefaultCELExpressionLimit uint64 = 1_000_000
+	// Preserved from upstream main: sits under the ~2.68M cost-unit memory cliff per evaluation
+	// while leaving >28x headroom above the heaviest measured corpus render (Rmax_global = 69,437).
+	DefaultCELExpressionLimit uint64 = 2_000_000
 
-	// DefaultCELBudgetFactor scales the resolved per-expression cost limit into the cumulative render budget.
-	DefaultCELBudgetFactor uint64 = 5
+	// DefaultCELBudgetFactor scales the resolved per-expression cost limit into the cumulative
+	// per-reconcile render budget. Preserved from upstream main: ceil((69,437 x 10) / 2,000,000) = 1
+	// (2,000,000 budget leaves 28.8x headroom over the heaviest measured reconcile).
+	DefaultCELBudgetFactor uint64 = 1
 
 	// DefaultCELRenderBudget is the total allowable compute across all expressions in a render pass.
 	DefaultCELRenderBudget uint64 = DefaultCELExpressionLimit * DefaultCELBudgetFactor
@@ -24,16 +28,14 @@ const (
 	DefaultCELListsRangeLimit int64 = 10_000
 
 	// DefaultCELForEachLimit is the cumulative expansion cap across an entire render pass.
-	// Calibrated to 2,500 (~56 ms materialization) to keep worst-case reconcile time under 500 ms.
-	// There is intentionally no separate per-loop cap: unlike a single CEL expression (which holds
-	// intermediate state in memory until completion and needs DefaultCELExpressionLimit), forEach
-	// materializes items sequentially, so 1 loop of 600 items has the same CPU/memory profile as
-	// 6 loops of 100 items. Any expensive CEL inside the loop body is bounded by the per-expression
-	// limit and loopBound * bodyCost against DefaultCELRenderBudget.
-	DefaultCELForEachLimit uint64 = 2_500
+	// Preserved from upstream main's maxForEachItemsPerRender = 10,000 so existing clusters
+	// see no tightening on upgrade.
+	DefaultCELForEachLimit uint64 = 10_000
 
-	// DefaultCELPatchLimit bounds the total number of rendered JSON Patch operations applied across all traits (~27.5 ms).
-	DefaultCELPatchLimit uint64 = 2_500
+	// DefaultCELPatchLimit bounds the total number of rendered JSON Patch operations applied
+	// across all traits in one component render. Preserved from upstream main's
+	// maxPatchOperations = 10,000 (two orders of magnitude above typical tens-of-ops samples).
+	DefaultCELPatchLimit uint64 = 10_000
 )
 
 // CELExecutionLimits configures runtime and static CEL execution ceilings.

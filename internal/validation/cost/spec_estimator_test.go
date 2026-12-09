@@ -109,19 +109,19 @@ func TestSpecEstimator_ForEachRenderCapBreachIsOverBudgetWithDiagnostic(t *testi
 	require.NoError(t, err)
 
 	est := NewSpecEstimator(nil, WithBudget(10_000_000))
-	// 9 resources * 500 expansions = 4500 > DefaultCELForEachLimit (2500), all cheap expressions.
+	// 9 resources * 1500 expansions = 13500 > DefaultCELForEachLimit (10000), all cheap expressions.
 	for i := range 9 {
 		r := est.Resource(ItemPath("res", i, ""))
-		r.SetLoop(LoopInfo{Bound: 500})
+		r.SetLoop(LoopInfo{Bound: 1500})
 		r.AddExpr(env, ItemPath("resources", i, "")+".template.name", "'x'")
 	}
 
 	res := est.Result()
-	assert.Equal(t, uint64(9*500), res.TotalForEachExpansions)
+	assert.Equal(t, uint64(9*1500), res.TotalForEachExpansions)
 	assert.Equal(t, VerdictOverBudget, res.Verdict, "forEach render cap breach must classify as OVER BUDGET")
 
 	diag := formatCostDiagnostics(res)
-	assert.Contains(t, diag, "worst-case forEach expansions (4,500) exceeded render cap (2,500) across res[0] (500), res[1] (500), res[2] (500), res[3] (500), res[4] (500) (+4 more)")
+	assert.Contains(t, diag, "worst-case forEach expansions (13,500) exceeded render cap (10,000) across res[0] (1,500), res[1] (1,500), res[2] (1,500), res[3] (1,500), res[4] (1,500) (+4 more)")
 }
 
 func TestSpecEstimator_UnboundedForEachMarksLoopExprOverBudgetForRatchet(t *testing.T) {
@@ -325,4 +325,38 @@ func TestResolveElemDeclType_PreservingChains(t *testing.T) {
 
 	// Element-transforming .map() must NOT pretend to keep the source element type.
 	assert.Nil(t, est.ResolveElemDeclType(`${parameters.hosts.map(h, size(h))}`))
+}
+
+func TestRegressions_SaturatedTemplateBlocksNewWork(t *testing.T) {
+	baseBudgetViol := Violation{
+		Key:    "template:budget",
+		Kind:   ViolationKindTotalBudget,
+		Actual: math.MaxUint64,
+		Limit:  DefaultCELRenderBudget,
+	}
+	prev := TemplateEstimate{
+		TotalCost:        math.MaxUint64,
+		BoundedTotalCost: 100,
+		UnboundedCount:   1,
+		Verdict:          VerdictOverBudget,
+		Violations:       []Violation{baseBudgetViol},
+	}
+
+	// Same saturated baseline with no new work -> allowed by ratchet.
+	same := prev
+	assert.Empty(t, same.Regressions(prev))
+
+	// Adding new finite work (BoundedTotalCost 100 -> 900,100) while saturated must be flagged.
+	addedFinite := prev
+	addedFinite.BoundedTotalCost = 900_100
+	regs := addedFinite.Regressions(prev)
+	require.Len(t, regs, 1)
+	assert.Equal(t, ViolationKindTotalBudget, regs[0].Current.Kind)
+
+	// Adding a second unbounded expression/loop (UnboundedCount 1 -> 2) while saturated must be flagged.
+	addedUnbounded := prev
+	addedUnbounded.UnboundedCount = 2
+	regs = addedUnbounded.Regressions(prev)
+	require.Len(t, regs, 1)
+	assert.Equal(t, ViolationKindTotalBudget, regs[0].Current.Kind)
 }

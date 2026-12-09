@@ -292,8 +292,7 @@ func (p *Pipeline) BuildCELContext(input *RenderInput) (map[string]any, error) {
 
 // buildParameters builds the developer parameters with defaults applied from the Workflow schema.
 func (p *Pipeline) buildParameters(input *RenderInput) (map[string]any, error) {
-	// Build structural and bounded JSON schema from Workflow in one pass
-	structural, jsonSchema, err := schema.ResolveSectionToBundle(input.Workflow.Spec.Parameters)
+	structural, err := schema.ResolveSectionToStructural(input.Workflow.Spec.Parameters)
 	if err != nil {
 		return nil, fmt.Errorf("failed to build structural schema: %w", err)
 	}
@@ -304,15 +303,8 @@ func (p *Pipeline) buildParameters(input *RenderInput) (map[string]any, error) {
 		return nil, fmt.Errorf("failed to extract workflow run parameters: %w", err)
 	}
 
-	// Apply defaults from schema and validate against bounded JSON schema
 	if structural != nil {
-		defaulted := schema.ApplyDefaults(developerParams, structural)
-		if jsonSchema != nil {
-			if err := schema.ValidateWithJSONSchema(defaulted, jsonSchema); err != nil {
-				return nil, fmt.Errorf("workflow run parameters validation failed: %w", err)
-			}
-		}
-		return defaulted, nil
+		return schema.ApplyDefaults(developerParams, structural), nil
 	}
 
 	return developerParams, nil

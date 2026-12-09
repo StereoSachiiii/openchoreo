@@ -187,7 +187,6 @@ spec:
                               must be set
                             rule: (has(self.value)?1:0) + (has(self.secretKeyRef)?1:0)
                               + (has(self.configMapKeyRef)?1:0) == 1
-                        maxItems: 100
                         type: array
                         x-kubernetes-list-map-keys:
                         - name
@@ -254,7 +253,6 @@ spec:
                           - id
                           - template
                           type: object
-                        maxItems: 100
                         minItems: 1
                         type: array
                         x-kubernetes-list-map-keys:

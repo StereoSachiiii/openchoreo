@@ -194,25 +194,3 @@ func ValidateWithJSONSchema(values map[string]any, jsonSchema *extv1.JSONSchemaP
 
 	return nil
 }
-
-// ApplySectionDefaultsAndValidate resolves section, overlays its schema defaults onto target,
-// and validates the resulting map against the section's JSON schema.
-func ApplySectionDefaultsAndValidate(target map[string]any, section *v1alpha1.SchemaSection) (map[string]any, error) {
-	if target == nil {
-		target = map[string]any{}
-	}
-	structural, jsonSchema, err := ResolveSectionToBundle(section)
-	if err != nil {
-		return nil, err
-	}
-	if structural == nil {
-		return target, nil
-	}
-	defaulted := ApplyDefaults(target, structural)
-	if jsonSchema != nil {
-		if err := ValidateWithJSONSchema(defaulted, jsonSchema); err != nil {
-			return nil, fmt.Errorf("parameters validation failed: %w", err)
-		}
-	}
-	return defaulted, nil
-}

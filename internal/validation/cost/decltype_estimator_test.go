@@ -4,6 +4,7 @@
 package cost
 
 import (
+	"math"
 	"reflect"
 	"strings"
 	"testing"
@@ -426,7 +427,7 @@ func TestNameCallEstimate_UsesElementByteBounds(t *testing.T) {
 	require.NoError(t, issues.Err())
 	unboundedEst, err := env.EstimateCost(ast, coster)
 	require.NoError(t, err)
-	assert.Greater(t, unboundedEst.Max, DefaultCELExpressionLimit, "unbounded string in variadic oc_generate_name must exceed 1M")
+	assert.Greater(t, unboundedEst.Max, uint64(1_500_000), "unbounded string in variadic oc_generate_name must reflect 1.5 MiB input, not 1024 fallback")
 	assert.NotEmpty(t, rec.bounds, "unbounded string in variadic oc_generate_name must record MissingBounds")
 
 	// Multi-arg oc_generate_name(parameters.bounded, "svc") must reflect the small 32 + 3 byte inputs.
@@ -442,6 +443,52 @@ func TestNameCallEstimate_UsesElementByteBounds(t *testing.T) {
 	listEst, err := env.EstimateCost(ast, newDeclTypeCostEstimator(roots))
 	require.NoError(t, err)
 	assert.Less(t, listEst.Max, uint64(300), "4 * 32 byte list must stay well below 4 * 1024 fallback")
+}
+
+func TestOptionalAndMergeDoNotBypassUnboundedChecks(t *testing.T) {
+	params := apiservercel.NewObjectType("Parameters", map[string]*apiservercel.DeclField{
+		"items":        {Type: apiservercel.NewListType(apiservercel.StringType, 0)},
+		"boundedItems": {Type: apiservercel.NewListType(decltype.StringTypeWithLimit(16), 10)},
+	})
+	meta := apiservercel.NewObjectType("Metadata", map[string]*apiservercel.DeclField{
+		"annotations": {Type: apiservercel.NewMapType(apiservercel.StringType, apiservercel.StringType, 0)},
+	})
+	roots := map[string]*apiservercel.DeclType{
+		"parameters": params,
+		"metadata":   meta,
+	}
+	provider := apiservercel.NewDeclTypeProvider(params, meta)
+	baseEnv := mustBaseEnv(t)
+	providerOpts, err := provider.EnvOptions(baseEnv.CELTypeProvider())
+	require.NoError(t, err)
+	env, err := baseEnv.Extend(append(providerOpts,
+		cel.Variable("parameters", params.CelType()),
+		cel.Variable("metadata", meta.CelType()),
+	)...)
+	require.NoError(t, err)
+
+	// Unbounded list via optional selection + orValue must NOT shrink to 2,500.
+	coster, rec := newDeclTypeCostEstimator(roots).withRecorder()
+	ast, issues := env.Compile(`parameters.?items.orValue([]).map(x, x)`)
+	require.NoError(t, issues.Err())
+	optUnbounded, err := env.EstimateCost(ast, coster)
+	require.NoError(t, err)
+	assert.Greater(t, optUnbounded.Max, DefaultCELExpressionLimit, "parameters.?items.orValue([]).map(...) must exceed expression limit")
+	assert.NotEmpty(t, rec.bounds, "parameters.?items must record MissingBounds")
+
+	// Bounded list via optional selection + orValue must stay within budget.
+	ast, issues = env.Compile(`parameters.?boundedItems.orValue([]).map(x, x)`)
+	require.NoError(t, issues.Err())
+	optBounded, err := env.EstimateCost(ast, newDeclTypeCostEstimator(roots))
+	require.NoError(t, err)
+	assert.Less(t, optBounded.Max, uint64(500), "bounded optional list must stay cheap")
+
+	// oc_merge over unbounded metadata.annotations must NOT shrink to 2,500 when iterated.
+	ast, issues = env.Compile(`oc_merge(metadata.annotations, {}).map(k, k)`)
+	require.NoError(t, issues.Err())
+	mergedUnbounded, err := env.EstimateCost(ast, newDeclTypeCostEstimator(roots))
+	require.NoError(t, err)
+	assert.Equal(t, uint64(math.MaxUint64), mergedUnbounded.Max, "oc_merge(metadata.annotations, {}).map(...) must remain unbounded")
 }
 
 func mustBaseEnv(t *testing.T) *cel.Env {

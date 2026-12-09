@@ -67,10 +67,10 @@ type Container struct {
 
 	// Container entrypoint & args.
 	// +optional
-	// +kubebuilder:validation:MaxItems=32
+	// +kubebuilder:validation:MaxItems=128
 	Command []string `json:"command,omitempty"`
 	// +optional
-	// +kubebuilder:validation:MaxItems=128
+	// +kubebuilder:validation:MaxItems=512
 	Args []string `json:"args,omitempty"`
 
 	// Explicit environment variables.

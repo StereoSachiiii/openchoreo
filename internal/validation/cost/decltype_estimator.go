@@ -151,6 +151,9 @@ func (e *declTypeCostEstimator) EstimateSize(element checker.AstNode) *checker.S
 
 // estimateUnpathedNodeSize bounds intermediate AST expressions that have no variable path
 // (for example, the output of a .filter() comprehension before .map() or .distinct()).
+// Only comprehension outputs fall back to DefaultDeclTypeMaxItems; call results with unknown
+// size (e.g. oc_merge over an unbounded map or optional access without a resolved bound)
+// return nil so cel-go treats them as unbounded rather than shrinking them to 2,500.
 func estimateUnpathedNodeSize(element checker.AstNode) *checker.SizeEstimate {
 	if cs := element.ComputedSize(); cs != nil {
 		return cs
@@ -162,6 +165,9 @@ func estimateUnpathedNodeSize(element checker.AstNode) *checker.SizeEstimate {
 		return nil
 	}
 
+	if expr := element.Expr(); expr != nil && expr.Kind() != celast.ComprehensionKind {
+		return nil
+	}
 	switch element.Type().Kind() {
 	case types.ListKind, types.MapKind:
 		return sizeUpTo(uint64(limits.DefaultDeclTypeMaxItems))
@@ -466,9 +472,57 @@ func (e *declTypeCostEstimator) EstimateCallCost(function, overloadID string, ta
 
 	case "_+_":
 		return estimateStringConcat(overloadID, args)
+
+	case "_?._":
+		return e.estimateOptionalSelect(args)
+
+	case "orValue":
+		return estimateOrValue(target, args)
 	}
 
 	return nil
+}
+
+// estimateOptionalSelect propagates the target field's schema/platform size through optional
+// selection (e.g. parameters.?items) so parameters.?items.orValue([]).map(...) cannot bypass bounds.
+func (e *declTypeCostEstimator) estimateOptionalSelect(args []checker.AstNode) *checker.CallEstimate {
+	if len(args) != 2 || args[1].Expr() == nil || args[1].Expr().Kind() != celast.LiteralKind {
+		return nil
+	}
+	fieldName, ok := args[1].Expr().AsLiteral().Value().(string)
+	if !ok || fieldName == "" {
+		return nil
+	}
+	basePath := args[0].Path()
+	if len(basePath) == 0 {
+		basePath = extractExprPath(args[0].Expr())
+	}
+	if len(basePath) == 0 {
+		return nil
+	}
+	fullPath := append(append([]string(nil), basePath...), fieldName)
+	sz := e.EstimateSize(pathAstNode{pathParts: fullPath})
+	return &checker.CallEstimate{
+		CostEstimate: checker.FixedCostEstimate(1),
+		ResultSize:   sz,
+	}
+}
+
+// estimateOrValue propagates the worst-case size across optional.orValue(fallback).
+// If the optional target has unknown size (nil), ResultSize stays nil (unbounded).
+func estimateOrValue(target *checker.AstNode, args []checker.AstNode) *checker.CallEstimate {
+	if target == nil || len(args) != 1 {
+		return nil
+	}
+	tSize := (*target).ComputedSize()
+	if tSize == nil {
+		return &checker.CallEstimate{CostEstimate: checker.FixedCostEstimate(1)}
+	}
+	maxVal := tSize.Max
+	if fb := args[0].ComputedSize(); fb != nil && fb.Max > maxVal {
+		maxVal = fb.Max
+	}
+	return callEstimate(1, 0, maxVal)
 }
 
 // estimateMerge prices oc_merge(a, b). When either operand has unknown size (e.g. metadata.annotations),

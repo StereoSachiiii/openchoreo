@@ -348,8 +348,8 @@ func TestIsOmitempty(t *testing.T) {
 func TestPlatformBounds_CRDMarkersMatchLimits(t *testing.T) {
 	b := workloadBounds
 	assert.Equal(t, int64(1024), b.ImageLength, "workload.container.image drift")
-	assert.Equal(t, int64(32), b.Commands, "workload.container.command drift")
-	assert.Equal(t, int64(128), b.Args, "workload.container.args drift")
+	assert.Equal(t, int64(128), b.Commands, "workload.container.command drift")
+	assert.Equal(t, int64(512), b.Args, "workload.container.args drift")
 	assert.Equal(t, int64(1024), b.EnvVars, "workload.container.env drift")
 	assert.Equal(t, int64(256), b.FileVars, "workload.container.files drift")
 	assert.Equal(t, int64(128), b.Endpoints, "workload.endpoints drift")

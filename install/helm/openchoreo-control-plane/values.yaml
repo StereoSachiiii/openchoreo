@@ -819,10 +819,10 @@ controllerManager:
     # @schema
     # type: ["integer", "null"]
     # minimum: 0
-    # description: Maximum accumulated cost for a single CEL template expression. When null, the controller uses its built-in default (1000000) or CEL_COST_LIMIT env var; 0 also selects it. Raising it weakens the guard proportionally - the per-reconcile cost budget is derived from it - so treat it as an escape hatch for a legitimate template, not a tuning knob.
-    # default: null
+    # description: Maximum accumulated cost for a single CEL template expression. Preserved from upstream (2000000); 0 or null uses the built-in default (2000000) or CEL_COST_LIMIT env var. Raising it weakens the guard proportionally - the per-reconcile cost budget is derived from it - so treat it as an escape hatch for a legitimate template, not a tuning knob.
+    # default: 2000000
     # @schema
-    celCostLimit: null
+    celCostLimit: 2000000
     # @schema
     # type: ["string", "null"]
     # description: Admission enforcement mode for static CEL template cost validation. When null, the controller uses its built-in default ("warn") or CEL_COST_MODE env var.
@@ -833,21 +833,21 @@ controllerManager:
     # @schema
     # type: ["integer", "null"]
     # minimum: 0
-    # description: Multiplier scaling celCostLimit into the cumulative reconcile render budget; when null, the controller uses its built-in default (5) or CEL_BUDGET_FACTOR env var; 0 also selects it.
+    # description: Multiplier scaling celCostLimit into the cumulative reconcile render budget; when null, the controller uses its built-in default (1) or CEL_BUDGET_FACTOR env var; 0 also selects it.
     # default: null
     # @schema
     celBudgetFactor: null
     # @schema
     # type: ["integer", "null"]
     # minimum: 0
-    # description: Maximum cumulative forEach expansions across a single render pass; when null, the controller uses its built-in default (2500) or CEL_FOREACH_LIMIT env var; 0 also selects it.
+    # description: Maximum cumulative forEach expansions across a single render pass; when null, the controller uses its built-in default (10000) or CEL_FOREACH_LIMIT env var; 0 also selects it.
     # default: null
     # @schema
     celForEachLimit: null
     # @schema
     # type: ["integer", "null"]
     # minimum: 0
-    # description: Maximum cumulative trait JSON Patch operations applied across a single render pass; when null, the controller uses its built-in default (2500) or CEL_PATCH_LIMIT env var; 0 also selects it.
+    # description: Maximum cumulative trait JSON Patch operations applied across a single render pass; when null, the controller uses its built-in default (10000) or CEL_PATCH_LIMIT env var; 0 also selects it.
     # default: null
     # @schema
     celPatchLimit: null

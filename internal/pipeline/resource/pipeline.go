@@ -438,7 +438,14 @@ func extractAndDefault(raw *runtime.RawExtension, section *v1alpha1.SchemaSectio
 	if err != nil {
 		return nil, err
 	}
-	return schema.ApplySectionDefaultsAndValidate(target, section)
+	structural, err := schema.ResolveSectionToStructural(section)
+	if err != nil {
+		return nil, err
+	}
+	if structural == nil {
+		return target, nil
+	}
+	return schema.ApplyDefaults(target, structural), nil
 }
 
 // unmarshalRaw decodes a RawExtension into a map. Empty input yields an

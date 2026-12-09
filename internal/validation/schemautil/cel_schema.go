@@ -50,7 +50,7 @@ func hasOpenAdditionalProperties(ap *apiextschema.StructuralOrBool) bool {
 func applyNodeStructuralBounds(s *apiextschema.Structural, dt *apiservercel.DeclType) {
 	vv := s.ValueValidation
 
-	// 1. List / Array bounds
+	// List / Array bounds
 	if dt.IsList() || s.Type == schemaTypeArray || s.Items != nil {
 		if vv != nil && vv.MaxItems != nil {
 			dt.MaxElements = *vv.MaxItems
@@ -59,7 +59,7 @@ func applyNodeStructuralBounds(s *apiextschema.Structural, dt *apiservercel.Decl
 		}
 	}
 
-	// 2. Map / Freeform Object bounds
+	// Map / Freeform Object bounds
 	if dt.IsMap() || (s.Type == schemaTypeObject && (hasOpenAdditionalProperties(s.AdditionalProperties) || len(s.Properties) == 0)) {
 		if vv != nil && vv.MaxProperties != nil {
 			dt.MaxElements = *vv.MaxProperties
@@ -71,7 +71,7 @@ func applyNodeStructuralBounds(s *apiextschema.Structural, dt *apiservercel.Decl
 		}
 	}
 
-	// 3. String / format: byte / x-kubernetes-int-or-string bounds
+	// String / format: byte / x-kubernetes-int-or-string bounds
 	if s.Type == schemaTypeString || (s.Extensions.XIntOrString && !hasCompositionValidation(vv)) {
 		if vv != nil && vv.MaxLength != nil {
 			dt.MaxElements = *vv.MaxLength
@@ -80,7 +80,7 @@ func applyNodeStructuralBounds(s *apiextschema.Structural, dt *apiservercel.Decl
 		}
 	}
 
-	// 4. Composition (oneOf / anyOf / allOf) dyn nodes
+	// Composition (oneOf / anyOf / allOf) dyn nodes
 	if hasCompositionValidation(vv) {
 		applyCompositionNodeBounds(s, dt)
 	}
@@ -158,14 +158,14 @@ func NormalizeForCEL(s *apiextschema.Structural) *apiextschema.Structural {
 		out.ValueValidation = &vvCopy
 	}
 
-	// 1. Implicit array or object/map (items/properties/additionalProperties set without type)
+	// Implicit array or object/map (items/properties/additionalProperties set without type)
 	if out.Type == "" && out.Items != nil {
 		out.Type = schemaTypeArray
 	} else if out.Type == "" && (hasOpenAdditionalProperties(out.AdditionalProperties) || len(out.Properties) > 0) {
 		out.Type = schemaTypeObject
 	}
 
-	// 2. OpenAPI composition (oneOf / anyOf / allOf) at any level (root or typed object/array)
+	// OpenAPI composition (oneOf / anyOf / allOf) at any level (root or typed object/array)
 	if hasCompositionValidation(out.ValueValidation) {
 		if out.Type == "" {
 			out.Extensions.XIntOrString = true
@@ -173,13 +173,13 @@ func NormalizeForCEL(s *apiextschema.Structural) *apiextschema.Structural {
 		synthesizeCompositionBounds(&out)
 	}
 
-	// 3. Untyped {} schema (Type == "" with no composition, properties, items, or additionalProperties)
+	// Untyped {} schema (Type == "" with no composition, properties, items, or additionalProperties)
 	if out.Type == "" && !out.Extensions.XIntOrString {
 		out.Extensions.XIntOrString = true
 		out.Extensions.XPreserveUnknownFields = true
 	}
 
-	// 4. Boolean additionalProperties: true -> convert to Structural with XIntOrString: true so SchemaDeclType builds a MapType
+	// Boolean additionalProperties: true -> convert to Structural with XIntOrString: true so SchemaDeclType builds a MapType
 	if out.AdditionalProperties != nil && out.AdditionalProperties.Bool && out.AdditionalProperties.Structural == nil {
 		out.AdditionalProperties = &apiextschema.StructuralOrBool{
 			Bool: true,
@@ -191,7 +191,7 @@ func NormalizeForCEL(s *apiextschema.Structural) *apiextschema.Structural {
 		}
 	}
 
-	// 5. Freeform object (type: "object" with no static properties and no additionalProperties)
+	// Freeform object (type: "object" with no static properties and no additionalProperties)
 	hasExplicitMaxProps := out.ValueValidation != nil && out.ValueValidation.MaxProperties != nil
 	if out.Type == schemaTypeObject && len(out.Properties) == 0 && out.AdditionalProperties == nil &&
 		(hasExplicitMaxProps || out.Extensions.XPreserveUnknownFields) {

@@ -274,13 +274,44 @@ func (e *SpecEstimator) Result() TemplateEstimate {
 		})
 	}
 
+	boundedCost, unboundedCount := summarizeBoundedAndUnbounded(resEstimates)
+
 	return TemplateEstimate{
 		TotalCost:              totalCost,
+		BoundedTotalCost:       boundedCost,
+		UnboundedCount:         unboundedCount,
 		TotalForEachExpansions: totalExpansions,
 		Verdict:                budgetVerdict(totalCost, e.budget, anyOverBudget),
 		Resources:              resEstimates,
 		Violations:             violations,
 	}
+}
+
+func summarizeBoundedAndUnbounded(resources []ResourceEstimate) (boundedCost, unboundedCount uint64) {
+	for _, res := range resources {
+		loopMul := uint64(1)
+		if res.HasLoop {
+			if res.LoopBound == math.MaxUint64 {
+				unboundedCount++
+			} else {
+				loopMul = res.LoopBound
+			}
+		}
+		for _, expr := range res.Expressions {
+			if expr.Cost == math.MaxUint64 {
+				unboundedCount++
+				continue
+			}
+			mul := loopMul
+			if strings.HasSuffix(expr.FieldPath, ".forEach") ||
+				strings.HasSuffix(expr.FieldPath, ".includeWhen") ||
+				strings.HasSuffix(expr.FieldPath, ".when") {
+				mul = 1
+			}
+			boundedCost = satAdd(boundedCost, satMul(expr.Cost, mul))
+		}
+	}
+	return boundedCost, unboundedCount
 }
 
 func buildRenderCapViolation(resources []*ResourceScope, totalExpansions, forEachCap uint64) Violation {

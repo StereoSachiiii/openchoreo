@@ -149,14 +149,14 @@ func runDomainEstimatorContract(t *testing.T, spec domainContractSpec) {
 	})
 
 	t.Run("CustomCostLimit_ScalesExpressionLimitAndBudget", func(t *testing.T) {
-		defaultChecker := newChecker(cost.ModeEnforce, cost.WithExpressionLimit(0))
-		_, err := defaultChecker.CheckCreate(ctx, spec.kind, objectName(spec.between1MAnd2M.object), estFor(spec.between1MAnd2M))
-		require.Error(t, err, "fixture between1MAnd2M must exceed the default 1,000,000 expression ceiling")
+		tightChecker := newChecker(cost.ModeEnforce, cost.WithExpressionLimit(1_000_000))
+		_, err := tightChecker.CheckCreate(ctx, spec.kind, objectName(spec.between1MAnd2M.object), estFor(spec.between1MAnd2M))
+		require.Error(t, err, "fixture between1MAnd2M must exceed a 1,000,000 expression ceiling")
 
-		raisedChecker := newChecker(cost.ModeEnforce, cost.WithExpressionLimit(2_000_000))
-		warnings, err := raisedChecker.CheckCreate(ctx, spec.kind, objectName(spec.between1MAnd2M.object), estFor(spec.between1MAnd2M))
+		defaultChecker := newChecker(cost.ModeEnforce, cost.WithExpressionLimit(0))
+		warnings, err := defaultChecker.CheckCreate(ctx, spec.kind, objectName(spec.between1MAnd2M.object), estFor(spec.between1MAnd2M))
 		assert.NoError(t, err,
-			"dual-budget drift: estimator must honor cost.WithExpressionLimit instead of hardcoding DefaultCELExpressionLimit")
+			"dual-budget drift: estimator must honor cost.WithExpressionLimit and default 2,000,000 ceiling")
 		assert.Empty(t, warnings)
 	})
 

@@ -229,7 +229,6 @@ spec:
                           required:
                           - name
                           type: object
-                        maxItems: 100
                         type: array
                       allowedWorkflows:
                         description: |-
@@ -256,7 +255,6 @@ spec:
                           required:
                           - name
                           type: object
-                        maxItems: 100
                         type: array
                       environmentConfigs:
                         description: EnvironmentConfigs defines per-environment configs
@@ -373,7 +371,6 @@ spec:
                           x-kubernetes-validations:
                           - message: var is required when forEach is specified
                             rule: '!has(self.forEach) || has(self.var)'
-                        maxItems: 100
                         type: array
                       preRenderValidations:
                         description: |-
@@ -399,7 +396,6 @@ spec:
                           - message
                           - rule
                           type: object
-                        maxItems: 100
                         type: array
                       resources:
                         description: |-
@@ -458,7 +454,6 @@ spec:
                           x-kubernetes-validations:
                           - message: var is required when forEach is specified
                             rule: '!has(self.forEach) || has(self.var)'
-                        maxItems: 100
                         minItems: 1
                         type: array
                       traits:
@@ -514,7 +509,6 @@ spec:
                           - instanceName
                           - name
                           type: object
-                        maxItems: 100
                         type: array
                       validations:
                         description: |-
@@ -541,7 +535,6 @@ spec:
                           - message
                           - rule
                           type: object
-                        maxItems: 100
                         type: array
                       workloadType:
                         description: |-
@@ -687,7 +680,6 @@ spec:
                             x-kubernetes-validations:
                             - message: var is required when forEach is specified
                               rule: '!has(self.forEach) || has(self.var)'
-                          maxItems: 100
                           type: array
                         environmentConfigs:
                           description: EnvironmentConfigs defines per-environment
@@ -756,7 +748,6 @@ spec:
                                   - op
                                   - path
                                   type: object
-                                maxItems: 100
                                 minItems: 1
                                 type: array
                               target:
@@ -811,7 +802,6 @@ spec:
                             x-kubernetes-validations:
                             - message: var is required when forEach is specified
                               rule: '!has(self.forEach) || has(self.var)'
-                          maxItems: 100
                           type: array
                         postRenderValidations:
                           description: |-
@@ -908,7 +898,6 @@ spec:
                             x-kubernetes-validations:
                             - message: var is required when forEach is specified
                               rule: '!has(self.forEach) || has(self.var)'
-                          maxItems: 100
                           type: array
                         preRenderValidations:
                           description: |-
@@ -934,7 +923,6 @@ spec:
                             - message
                             - rule
                             type: object
-                          maxItems: 100
                           type: array
                         removes:
                           description: |-
@@ -1004,7 +992,6 @@ spec:
                             x-kubernetes-validations:
                             - message: var is required when forEach is specified
                               rule: '!has(self.forEach) || has(self.var)'
-                          maxItems: 100
                           type: array
                         validations:
                           description: |-
@@ -1031,7 +1018,6 @@ spec:
                             - message
                             - rule
                             type: object
-                          maxItems: 100
                           type: array
                       type: object
                       x-kubernetes-validations:
@@ -1062,13 +1048,13 @@ spec:
                       args:
                         items:
                           type: string
-                        maxItems: 128
+                        maxItems: 512
                         type: array
                       command:
                         description: Container entrypoint & args.
                         items:
                           type: string
-                        maxItems: 32
+                        maxItems: 128
                         type: array
                       env:
                         description: Explicit environment variables.
