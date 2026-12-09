@@ -352,6 +352,20 @@ To adopt admission cost enforcement on an existing cluster without disrupting te
    - **Legacy templates keep working:** On `UPDATE`, the ratchet only blocks edits that worsen cost or add new violations. Metadata edits and cost-neutral/cost-reducing edits still succeed. New `CREATE`s must fit within budget.
    - **Rollback / escape hatch:** Switch back to `celCostMode=warn` (or `off`), or raise `celCostLimit` / `celForEachLimit`, without redeploying code.
 
+## Onboarding a new template kind
+
+To make a new `*Type` CRD (for example, `ProjectType` / `ClusterProjectType`) compliant with static admission cost enforcement and runtime guards:
+
+1. **Build a schema-aware CEL environment:** Extract platform context fields from the pipeline's context struct with `decltype.ExtractFields` (`internal/validation/decltype/extract.go`) and build the env via `schemautil.BuildCELEnv` (`internal/validation/schemautil/cel_env.go`) using `template.BaseCELExtensions(...)` plus `cost.EnvOptions()`.
+2. **Implement a domain estimator (`Estimate(spec, paramSchema, envSchema, opts ...cost.Option)`):** Construct `cost.NewSpecEstimator(roots, opts...)`, register every validation rule (`AddValidation`), resource template (`component.AddResourceTemplate` or `Resource().AddWhen`/`SetLoop`/`AddTemplate`), and templated string (`AddTemplatedString`), and return `est.Result()`.
+3. **Wire the validating admission webhook (`internal/webhook/<kind>/webhook.go`):**
+   - Accept `opts ...cost.Option` in `Setup*WebhookWithManager` and `NewValidator`, storing `cost.NewWebhookCostChecker(opts...)`.
+   - In `ValidateCreate`, run structural and CEL syntax validation first, then call `v.costChecker.CheckCreate(...)`.
+   - In `ValidateUpdate`, validate `newObj`, bypass cost checks on metadata-only updates (`equality.Semantic.DeepEqual(old.Spec, new.Spec) && cost.MetadataChanged(old, new)`), and call `v.costChecker.CheckUpdate(...)` with lazy `schemautil.ExtractSchemasStrict` on `oldObj`.
+4. **Register in `cmd/main.go`:** Wrap `Setup*WebhookWithManager` with `withCost(...)`.
+5. **Wire runtime guards:** Pass `template.WithLimits(p.celLimits)` when constructing the pipeline's `template.Engine`, attach `template.WithForEachBudget` in `Render` if the kind supports `forEach`, and attach `template.WithReconcileBudget` in the reconciler.
+6. **Add guardrail test coverage:** Register the new kind in `TestAllDomainCostEstimators_Contract` (`internal/validation/cost/domain_contract_test.go`) and `TestAllTemplateWebhooks_CostWiringGuardrail` (`internal/webhook/cost_wiring_test.go`).
+
 ## Known limitations
 
 - **Project-scoped templates (`ProjectType` / `ClusterProjectType`):** Handled at runtime
