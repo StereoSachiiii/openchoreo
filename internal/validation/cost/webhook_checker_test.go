@@ -336,6 +336,32 @@ func TestWebhookCostChecker(t *testing.T) {
 		require.Len(t, warnings, 1)
 		assert.Contains(t, warnings[0], `Trait "heavy-patch" retained cost verdict OVER BUDGET (cost 200; allowed by ratchet)`)
 	})
+
+	t.Run("CheckUpdate gives new and old estimates separate timeout windows", func(t *testing.T) {
+		checker := cost.NewWebhookCostChecker(
+			cost.WithMode(cost.ModeEnforce),
+			cost.WithTimeout(60*time.Millisecond),
+		)
+		slowOverBudget := func(...cost.Option) (cost.TemplateEstimate, error) {
+			time.Sleep(40 * time.Millisecond)
+			return cost.TemplateEstimate{
+				TotalCost: 6_000_000,
+				Verdict:   cost.VerdictOverBudget,
+				Violations: []cost.Violation{{
+					Key:    "template:budget",
+					Kind:   cost.ViolationKindTotalBudget,
+					Actual: 6_000_000,
+					Limit:  5_000_000,
+				}},
+			}, nil
+		}
+
+		// 40ms + 40ms = 80ms > 60ms single window, but each side is < 60ms so ratchet must succeed.
+		warnings, err := checker.CheckUpdate(ctx, "ComponentType", "slow-ct", slowOverBudget, slowOverBudget)
+		require.NoError(t, err)
+		require.Len(t, warnings, 1)
+		assert.Contains(t, warnings[0], "allowed by ratchet")
+	})
 }
 
 func TestMetadataChanged(t *testing.T) {

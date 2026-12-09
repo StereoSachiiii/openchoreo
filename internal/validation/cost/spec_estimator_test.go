@@ -266,12 +266,24 @@ func TestSpecEstimator_EdgeCasesAndTimeoutOutcome(t *testing.T) {
 	assert.Equal(t, VerdictWithinBudget, mapEst.Expressions[1].Verdict)
 
 	// runWithTimeout deadline must classify as "timeout", not "error".
-	err = runWithTimeout(context.Background(), 5*time.Millisecond, func() error {
+	err = runWithTimeout(context.Background(), 5*time.Millisecond, nil, func() error {
 		time.Sleep(50 * time.Millisecond)
 		return nil
 	})
 	require.Error(t, err)
 	assert.Equal(t, "timeout", outcomeForError(err))
+
+	// Saturated concurrency semaphore must fail fast with timeout without spawning another goroutine.
+	fullSem := make(chan struct{}, 1)
+	fullSem <- struct{}{}
+	ran := false
+	err = runWithTimeout(context.Background(), 5*time.Millisecond, fullSem, func() error {
+		ran = true
+		return nil
+	})
+	require.Error(t, err)
+	assert.Equal(t, "timeout", outcomeForError(err))
+	assert.False(t, ran)
 }
 
 func TestSpecEstimatorRecordPatchOps(t *testing.T) {
@@ -289,4 +301,28 @@ func TestSpecEstimatorRecordPatchOps(t *testing.T) {
 	assert.Equal(t, ViolationKindPatchCap, over.Violations[0].Kind)
 	assert.Equal(t, uint64(5), over.Violations[0].Limit)
 	assert.Equal(t, uint64(6), over.Violations[0].Actual)
+}
+
+func TestResolveElemDeclType_PreservingChains(t *testing.T) {
+	boundedStr := apiservercel.NewSimpleTypeWithMinSize("string", cel.StringType, nil, apiservercel.MinStringSize)
+	boundedStr.MaxElements = 50
+	hostsList := apiservercel.NewListType(boundedStr, 10)
+	params := apiservercel.NewObjectType("Parameters", map[string]*apiservercel.DeclField{
+		"hosts": {Type: hostsList},
+	})
+	est := NewSpecEstimator(map[string]*apiservercel.DeclType{"parameters": params})
+
+	// Simple path and element-preserving method chains must all preserve items.maxLength = 50.
+	for _, expr := range []string{
+		"${parameters.hosts}",
+		`${parameters.hosts.filter(h, h != "")}`,
+		`${parameters.hosts.filter(h, h.startsWith("https://")).distinct().sort()}`,
+	} {
+		elem := est.ResolveElemDeclType(expr)
+		require.NotNil(t, elem, "expected ElemType for %s", expr)
+		assert.Equal(t, int64(50), elem.MaxElements, "expected preserved maxLength for %s", expr)
+	}
+
+	// Element-transforming .map() must NOT pretend to keep the source element type.
+	assert.Nil(t, est.ResolveElemDeclType(`${parameters.hosts.map(h, size(h))}`))
 }

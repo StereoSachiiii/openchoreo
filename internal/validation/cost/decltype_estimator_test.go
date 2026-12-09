@@ -403,3 +403,50 @@ func TestResourceAndDynamicPlatformNodeSize(t *testing.T) {
 	// Platform/post-render roots must never emit MissingBounds (those belong strictly to author OpenAPI schemas).
 	assert.Empty(t, rec.bounds)
 }
+
+func TestNameCallEstimate_UsesElementByteBounds(t *testing.T) {
+	boundedStr := decltype.StringTypeWithLimit(32)
+	params := apiservercel.NewObjectType("Parameters", map[string]*apiservercel.DeclField{
+		"unbounded": {Type: apiservercel.StringType},
+		"bounded":   {Type: boundedStr},
+		"parts":     {Type: apiservercel.NewListType(boundedStr, 4)},
+	})
+	roots := map[string]*apiservercel.DeclType{"parameters": params}
+	provider := apiservercel.NewDeclTypeProvider(params)
+	baseEnv := mustBaseEnv(t)
+	providerOpts, err := provider.EnvOptions(baseEnv.CELTypeProvider())
+	require.NoError(t, err)
+	env, err := baseEnv.Extend(append(providerOpts, cel.Variable("parameters", params.CelType()))...)
+	require.NoError(t, err)
+
+	// Multi-arg oc_generate_name(parameters.unbounded, "svc") must see the 1.5 MiB unbounded string
+	// inside the macro-generated list literal rather than pricing it as 1024 bytes.
+	coster, rec := newDeclTypeCostEstimator(roots).withRecorder()
+	ast, issues := env.Compile(`oc_generate_name(parameters.unbounded, "svc")`)
+	require.NoError(t, issues.Err())
+	unboundedEst, err := env.EstimateCost(ast, coster)
+	require.NoError(t, err)
+	assert.Greater(t, unboundedEst.Max, DefaultCELExpressionLimit, "unbounded string in variadic oc_generate_name must exceed 1M")
+	assert.NotEmpty(t, rec.bounds, "unbounded string in variadic oc_generate_name must record MissingBounds")
+
+	// Multi-arg oc_generate_name(parameters.bounded, "svc") must reflect the small 32 + 3 byte inputs.
+	ast, issues = env.Compile(`oc_generate_name(parameters.bounded, "svc")`)
+	require.NoError(t, issues.Err())
+	boundedEst, err := env.EstimateCost(ast, newDeclTypeCostEstimator(roots))
+	require.NoError(t, err)
+	assert.Less(t, boundedEst.Max, uint64(200), "bounded 32+3 byte inputs must stay tiny")
+
+	// List variable oc_generate_name(parameters.parts) (4 * 32 = 128 bytes) must use @items maxLength.
+	ast, issues = env.Compile(`oc_generate_name(parameters.parts)`)
+	require.NoError(t, issues.Err())
+	listEst, err := env.EstimateCost(ast, newDeclTypeCostEstimator(roots))
+	require.NoError(t, err)
+	assert.Less(t, listEst.Max, uint64(300), "4 * 32 byte list must stay well below 4 * 1024 fallback")
+}
+
+func mustBaseEnv(t *testing.T) *cel.Env {
+	t.Helper()
+	env, err := cel.NewEnv(append(template.BaseCELExtensions(limits.CELExecutionLimits{}), EnvOptions())...)
+	require.NoError(t, err)
+	return env
+}

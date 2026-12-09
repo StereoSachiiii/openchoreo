@@ -446,17 +446,17 @@ func (e *declTypeCostEstimator) EstimateCallCost(function, overloadID string, ta
 		return callEstimate(1+traversalCost(bytes), 8, 8)
 
 	case "oc_generate_name":
-		return nameCallEstimate(args, assumedStringLength)
+		return e.nameCallEstimate(args, assumedStringLength)
 
 	case "oc_dns_label":
-		return nameCallEstimate(args, dnsLabelMaxLength)
+		return e.nameCallEstimate(args, dnsLabelMaxLength)
 
 	case "oc_generate_name_limit":
 		limit := uint64(limits.MaxKubernetesNameLength)
 		if len(args) > 1 {
-			return nameCallEstimate(args[1:], limit)
+			return e.nameCallEstimate(args[1:], limit)
 		}
-		return nameCallEstimate(args, limit)
+		return e.nameCallEstimate(args, limit)
 
 	case "oc_merge":
 		return estimateMerge(args)
@@ -502,35 +502,88 @@ func estimateStringConcat(overloadID string, args []checker.AstNode) *checker.Ca
 }
 
 // nameCallEstimate prices oc_generate_name / oc_dns_label: the input is traversed once, and the
-// result is truncated to maxResult. When the argument is a list (variadic macro expansion or
-// list parameter), we price element count * defaultStringArgBytes (or list literal element count)
-// so multi-argument calls do not treat list length as byte length.
-func nameCallEstimate(args []checker.AstNode, maxResult uint64) *checker.CallEstimate {
-	bytes := nameInputBytes(args)
+// result is truncated to maxResult. List arguments (variadic macro expansions or list parameters)
+// resolve each element's schema/platform byte bound instead of using a flat 1024-byte assumption.
+func (e *declTypeCostEstimator) nameCallEstimate(args []checker.AstNode, maxResult uint64) *checker.CallEstimate {
+	bytes := e.nameInputBytes(args)
 	return callEstimate(satAdd(satAdd(1, bytes), traversalCost(bytes)), 0, min(bytes, maxResult))
 }
 
-func nameInputBytes(args []checker.AstNode) uint64 {
+func (e *declTypeCostEstimator) nameInputBytes(args []checker.AstNode) uint64 {
 	var total uint64
 	for _, arg := range args {
 		if arg.Type() != nil && arg.Type().Kind() == types.ListKind {
-			elemCount := uint64(1)
-			if sz := arg.ComputedSize(); sz != nil {
-				elemCount = sz.Max
-			}
-			if expr := arg.Expr(); expr != nil && expr.Kind() == celast.ListKind {
-				elemCount = uint64(len(expr.AsList().Elements()))
-			}
-			total = satAdd(total, satMul(elemCount, defaultStringArgBytes))
-		} else {
-			argBytes := defaultStringArgBytes
-			if sz := arg.ComputedSize(); sz != nil {
-				argBytes = sz.Max
-			}
-			total = satAdd(total, argBytes)
+			total = satAdd(total, e.listArgStringBytes(arg))
+			continue
 		}
+		argBytes := defaultStringArgBytes
+		if sz := arg.ComputedSize(); sz != nil {
+			argBytes = sz.Max
+		}
+		total = satAdd(total, argBytes)
 	}
 	return total
+}
+
+func (e *declTypeCostEstimator) listArgStringBytes(arg checker.AstNode) uint64 {
+	if expr := arg.Expr(); expr != nil && expr.Kind() == celast.ListKind {
+		var sum uint64
+		for _, el := range expr.AsList().Elements() {
+			sum = satAdd(sum, e.exprStringBytes(el))
+		}
+		return sum
+	}
+
+	elemCount := uint64(1)
+	if sz := arg.ComputedSize(); sz != nil {
+		elemCount = sz.Max
+	}
+	elemBytes := defaultStringArgBytes
+	if path := arg.Path(); len(path) > 0 {
+		itemPath := append(append([]string(nil), path...), "@items")
+		if sz := e.EstimateSize(pathAstNode{pathParts: itemPath, nodeType: types.StringType}); sz != nil {
+			elemBytes = sz.Max
+		}
+	}
+	return satMul(elemCount, elemBytes)
+}
+
+func (e *declTypeCostEstimator) exprStringBytes(expr celast.Expr) uint64 {
+	if expr == nil {
+		return defaultStringArgBytes
+	}
+	if expr.Kind() == celast.LiteralKind {
+		if s, ok := expr.AsLiteral().Value().(string); ok {
+			return uint64(len(s))
+		}
+	}
+	if path := extractExprPath(expr); len(path) > 0 {
+		if sz := e.EstimateSize(pathAstNode{pathParts: path, nodeType: types.StringType}); sz != nil {
+			return sz.Max
+		}
+	}
+	return defaultStringArgBytes
+}
+
+func extractExprPath(expr celast.Expr) []string {
+	var rev []string
+	for expr != nil {
+		switch expr.Kind() {
+		case celast.IdentKind:
+			rev = append(rev, expr.AsIdent())
+			for i, j := 0, len(rev)-1; i < j; i, j = i+1, j-1 {
+				rev[i], rev[j] = rev[j], rev[i]
+			}
+			return rev
+		case celast.SelectKind:
+			sel := expr.AsSelect()
+			rev = append(rev, sel.FieldName())
+			expr = sel.Operand()
+		default:
+			return nil
+		}
+	}
+	return nil
 }
 
 // callEstimate builds an estimate costing between 1 and maxCost whose result is

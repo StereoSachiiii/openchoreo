@@ -47,6 +47,10 @@ func ParseMode(raw string) (Mode, error) {
 // DefaultCostTimeout is the internal execution deadline for admission cost evaluation.
 const DefaultCostTimeout = 2 * time.Second
 
+// defaultMaxConcurrentEstimations caps simultaneous static cost goroutines per checker
+// so repeated watchdog timeouts cannot accumulate unbounded background work.
+const defaultMaxConcurrentEstimations = 32
+
 // MetadataChanged reports whether labels, annotations, finalizers, or deletionTimestamp changed.
 func MetadataChanged(oldMeta, newMeta metav1.Object) bool {
 	return !equality.Semantic.DeepEqual(oldMeta.GetLabels(), newMeta.GetLabels()) ||
@@ -110,6 +114,7 @@ type WebhookCostChecker struct {
 	forEachLimit    uint64
 	patchLimit      uint64
 	listsRangeLimit int64
+	sem             chan struct{}
 }
 
 // NewWebhookCostChecker creates a cost checker configured via opts.
@@ -133,6 +138,7 @@ func NewWebhookCostChecker(opts ...Option) *WebhookCostChecker {
 		forEachLimit:    cfg.forEachLimit,
 		patchLimit:      cfg.patchLimit,
 		listsRangeLimit: cfg.listsRangeLimit,
+		sem:             make(chan struct{}, defaultMaxConcurrentEstimations),
 	}
 }
 
@@ -153,9 +159,9 @@ func (c *WebhookCostChecker) resolve() *WebhookCostChecker {
 	return c
 }
 
-// runWithTimeout executes fn in a goroutine guarded by context cancellation,
-// watchdog timeout, and panic recovery.
-func runWithTimeout(ctx context.Context, timeout time.Duration, fn func() error) error {
+// runWithTimeout executes fn in a goroutine guarded by a concurrency semaphore,
+// context cancellation, watchdog timeout, and panic recovery.
+func runWithTimeout(ctx context.Context, timeout time.Duration, sem chan struct{}, fn func() error) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("CEL cost analysis cancelled: %w", err)
 	}
@@ -163,8 +169,21 @@ func runWithTimeout(ctx context.Context, timeout time.Duration, fn func() error)
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 
+	if sem != nil {
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+			return fmt.Errorf("CEL cost analysis cancelled: %w", ctx.Err())
+		case <-timer.C:
+			return fmt.Errorf("CEL cost analysis failed: evaluation deadline of %v exceeded: %w", timeout, context.DeadlineExceeded)
+		}
+	}
+
 	done := make(chan error, 1)
 	go func() {
+		if sem != nil {
+			defer func() { <-sem }()
+		}
 		defer func() {
 			if r := recover(); r != nil {
 				done <- fmt.Errorf("panic during cost analysis: %v", r)
@@ -225,7 +244,7 @@ func (c *WebhookCostChecker) CheckCreate(
 	estOpts := c.estOptions()
 
 	var est TemplateEstimate
-	if err := runWithTimeout(ctx, c.timeout, func() error {
+	if err := runWithTimeout(ctx, c.timeout, c.sem, func() error {
 		var err error
 		est, err = estimate(estOpts...)
 		return err
@@ -289,13 +308,9 @@ func (c *WebhookCostChecker) CheckUpdate(
 	estOpts := c.estOptions()
 
 	var oldEst, newEst TemplateEstimate
-	if err := runWithTimeout(ctx, c.timeout, func() error {
+	if err := runWithTimeout(ctx, c.timeout, c.sem, func() error {
 		var err error
 		newEst, err = estimateNew(estOpts...)
-		if err != nil || newEst.Verdict == VerdictWithinBudget {
-			return err
-		}
-		oldEst, err = estimateOld(estOpts...)
 		return err
 	}); err != nil {
 		return c.handleRunFailure(kind, start, err)
@@ -304,6 +319,14 @@ func (c *WebhookCostChecker) CheckUpdate(
 	if newEst.Verdict == VerdictWithinBudget {
 		recordValidation(kind, c.mode, "within_budget", time.Since(start))
 		return nil, nil
+	}
+
+	if err := runWithTimeout(ctx, c.timeout, c.sem, func() error {
+		var err error
+		oldEst, err = estimateOld(estOpts...)
+		return err
+	}); err != nil {
+		return c.handleRunFailure(kind, start, err)
 	}
 
 	regs := newEst.Regressions(oldEst)

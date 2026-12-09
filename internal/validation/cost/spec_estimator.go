@@ -360,13 +360,15 @@ type ResourceScope struct {
 	bodyExprs   []ExpressionEstimate
 }
 
-// ResolveElemDeclType walks a simple select path (e.g. "parameters.strings") against rootTypes
-// and returns the collection's ElemType (preserving items.maxLength / inner maxItems / additionalProperties).
+// ResolveElemDeclType walks a select path (including chains of element-preserving calls such as
+// .filter(), .distinct(), .sort(), .sortBy(), and .reverse()) against rootTypes and returns the
+// collection's ElemType (preserving items.maxLength / inner maxItems / additionalProperties).
 func (e *SpecEstimator) ResolveElemDeclType(rawExpr string) *apiservercel.DeclType {
 	if e == nil || e.coster == nil {
 		return nil
 	}
-	parts := strings.Split(strings.TrimSpace(UnwrapCEL(rawExpr)), ".")
+	baseExpr := stripElementPreservingCalls(strings.TrimSpace(UnwrapCEL(rawExpr)))
+	parts := strings.Split(baseExpr, ".")
 	if len(parts) == 0 {
 		return nil
 	}
@@ -379,6 +381,46 @@ func (e *SpecEstimator) ResolveElemDeclType(rawExpr string) *apiservercel.DeclTy
 		return nil
 	}
 	return node.ElemType
+}
+
+var elementPreservingMethods = map[string]bool{
+	"filter":   true,
+	"distinct": true,
+	"sort":     true,
+	"sortBy":   true,
+	"reverse":  true,
+}
+
+func stripElementPreservingCalls(expr string) string {
+	for strings.HasSuffix(expr, ")") {
+		openIdx := matchingOpenParen(expr)
+		if openIdx <= 0 {
+			return expr
+		}
+		prefix := strings.TrimSpace(expr[:openIdx])
+		dotIdx := strings.LastIndexByte(prefix, '.')
+		if dotIdx <= 0 || !elementPreservingMethods[prefix[dotIdx+1:]] {
+			return expr
+		}
+		expr = strings.TrimSpace(prefix[:dotIdx])
+	}
+	return expr
+}
+
+func matchingOpenParen(s string) int {
+	depth := 0
+	for i := len(s) - 1; i >= 0; i-- {
+		switch s[i] {
+		case ')':
+			depth++
+		case '(':
+			depth--
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
 }
 
 // SetLoop configures forEach loop expansion and optional loop variable typing for this resource.
