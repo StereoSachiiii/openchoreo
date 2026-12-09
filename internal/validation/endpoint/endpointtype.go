@@ -91,10 +91,14 @@ func validateEndpointTypeSpecCommon(
 
 // ValidateValuesField reports ValidateValues as a field error at path, for
 // admission callers that collect a field.ErrorList.
-func ValidateValuesField(section *v1alpha1.SchemaSection, raw *runtime.RawExtension, path *field.Path, schemaOwner string) field.ErrorList {
-	if err := ValidateValues(section, raw); err != nil {
-		return field.ErrorList{field.Invalid(path, field.OmitValueType{},
-			fmt.Sprintf("does not match %s schema: %v", schemaOwner, err))}
+func ValidateValuesField(section *v1alpha1.SchemaSection, raw *runtime.RawExtension, path *field.Path, schemaOwner string, schemaDefaults limits.SchemaDefaults) field.ErrorList {
+	applied, err := validateValues(section, raw, schemaDefaults)
+	if err != nil {
+		detail := fmt.Sprintf("does not match %s schema: %v", schemaOwner, err)
+		if applied {
+			detail += " (includes platform default bounds where omitted in the template schema)"
+		}
+		return field.ErrorList{field.Invalid(path, field.OmitValueType{}, detail)}
 	}
 	return nil
 }

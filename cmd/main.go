@@ -632,7 +632,7 @@ func main() {
 			{"ResourceRelease", withSchema(resourcereleasewebhook.SetupResourceReleaseWebhookWithManager)},
 			{"EndpointType", withCost(endpointtypewebhook.SetupEndpointTypeWebhookWithManager)},
 			{"ClusterEndpointType", withCost(clusterendpointtypewebhook.SetupClusterEndpointTypeWebhookWithManager)},
-			{"EndpointRelease", endpointreleasewebhook.SetupEndpointReleaseWebhookWithManager},
+			{"EndpointRelease", withSchema(endpointreleasewebhook.SetupEndpointReleaseWebhookWithManager)},
 			{"Workflow", withCost(workflowwebhook.SetupWorkflowWebhookWithManager)},
 			{"ClusterWorkflow", withCost(clusterworkflowwebhook.SetupClusterWorkflowWebhookWithManager)},
 			{"AuthzRoleBinding", authzrolebindingwebhook.SetupAuthzRoleBindingWebhookWithManager},

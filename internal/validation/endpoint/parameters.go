@@ -25,26 +25,39 @@ import (
 // A nil or empty section accepts any values: the type declares no schema, and
 // the values are then unused by its templates.
 func ValidateValues(section *v1alpha1.SchemaSection, raw *runtime.RawExtension) error {
+	_, err := validateValues(section, raw, limits.DefaultSchemaDefaults())
+	return err
+}
+
+func validateValues(section *v1alpha1.SchemaSection, raw *runtime.RawExtension, cfg limits.SchemaDefaults) (bool, error) {
 	rawSchema := section.GetRaw()
 	if rawSchema == nil || len(rawSchema.Raw) == 0 {
-		return nil
+		return false, nil
 	}
 
-	structural, jsonSchema, err := schema.ResolveSectionToBundle(section, limits.DefaultSchemaDefaults())
+	eff, err := schema.NewEffectiveSection(section, cfg)
 	if err != nil {
-		return fmt.Errorf("invalid schema: %w", err)
+		return false, fmt.Errorf("invalid schema: %w", err)
+	}
+	structural, err := eff.Structural()
+	if err != nil {
+		return false, fmt.Errorf("invalid schema: %w", err)
+	}
+	jsonSchema, err := eff.JSONSchema()
+	if err != nil {
+		return false, fmt.Errorf("invalid schema: %w", err)
 	}
 	if jsonSchema == nil {
-		return nil
+		return false, nil
 	}
 
 	values := map[string]any{}
 	if raw != nil && len(raw.Raw) > 0 {
 		if err := json.Unmarshal(raw.Raw, &values); err != nil {
-			return fmt.Errorf("failed to parse values: %w", err)
+			return false, fmt.Errorf("failed to parse values: %w", err)
 		}
 	}
 
 	values = schema.ApplyDefaults(values, structural)
-	return schema.ValidateWithJSONSchema(values, jsonSchema)
+	return len(eff.Applied()) > 0, schema.ValidateWithJSONSchema(values, jsonSchema)
 }

@@ -349,8 +349,8 @@ across all three surfaces so static cost assumptions always match runtime valida
 - **Template admission webhooks (10 CRDs):** Static CEL cost estimation uses the injected bounds
   instead of assuming the 1.5 MiB Kubernetes object size (`524,287` items) and emits one aggregated
   warning listing the defaulted fields. Author-declared bounds are never overwritten.
-- **Release admission webhooks (`ComponentRelease` and `ResourceRelease`):** Developer parameter
-  payloads (`spec.componentProfile.parameters`, trait `parameters`, and `ResourceRelease.spec.parameters`)
+- **Release admission webhooks (`ComponentRelease`, `ResourceRelease`, and `EndpointRelease`):** Developer parameter
+  payloads (`spec.componentProfile.parameters`, trait `parameters`, `ResourceRelease.spec.parameters`, and `EndpointRelease.spec.parameters`)
   are validated against the same effective JSON Schema. Any developer input exceeding the injected
   platform defaults is rejected at admission.
 - **`openchoreo-api` schema endpoints:** Serve the same effective schema with injected defaults so
