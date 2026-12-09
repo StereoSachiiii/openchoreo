@@ -16,6 +16,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	openchoreodevv1alpha1 "github.com/openchoreo/openchoreo/api/v1alpha1"
+	"github.com/openchoreo/openchoreo/internal/limits"
 	endpointvalidation "github.com/openchoreo/openchoreo/internal/validation/endpoint"
 )
 
@@ -23,9 +24,13 @@ var endpointreleaselog = logf.Log.WithName("endpointrelease-resource")
 
 // SetupEndpointReleaseWebhookWithManager registers the validating webhook for
 // EndpointRelease in the manager.
-func SetupEndpointReleaseWebhookWithManager(mgr ctrl.Manager) error {
+func SetupEndpointReleaseWebhookWithManager(mgr ctrl.Manager, sd ...limits.SchemaDefaults) error {
+	v := &Validator{schemaDefaults: limits.DefaultSchemaDefaults()}
+	if len(sd) > 0 {
+		v.schemaDefaults = sd[0]
+	}
 	return ctrl.NewWebhookManagedBy(mgr, &openchoreodevv1alpha1.EndpointRelease{}).
-		WithCustomValidator(&Validator{}).
+		WithCustomValidator(v).
 		Complete()
 }
 
@@ -33,7 +38,9 @@ func SetupEndpointReleaseWebhookWithManager(mgr ctrl.Manager) error {
 
 // Validator validates EndpointRelease resources.
 // +kubebuilder:object:generate=false
-type Validator struct{}
+type Validator struct {
+	schemaDefaults limits.SchemaDefaults
+}
 
 var _ webhook.CustomValidator = &Validator{}
 
@@ -51,7 +58,7 @@ func (v *Validator) ValidateCreate(_ context.Context, obj runtime.Object) (admis
 
 	snapshot := &release.Spec.EndpointType
 	allErrs := endpointvalidation.ValidateValuesField(snapshot.Spec.Parameters, release.Spec.Parameters,
-		field.NewPath("spec", "parameters"), fmt.Sprintf("%s %q", snapshot.Kind, snapshot.Name))
+		field.NewPath("spec", "parameters"), fmt.Sprintf("%s %q", snapshot.Kind, snapshot.Name), v.schemaDefaults)
 	allErrs = append(allErrs, endpointvalidation.ValidateEndpointTypeSpec(
 		&snapshot.Spec, field.NewPath("spec", "endpointType", "spec"))...)
 
