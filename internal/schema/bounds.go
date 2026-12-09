@@ -13,6 +13,9 @@ import (
 )
 
 func formatInt64(n int64) string {
+	if n < 0 {
+		return "-" + formatInt64(-n)
+	}
 	s := strconv.FormatInt(n, 10)
 	if len(s) <= 3 {
 		return s
@@ -63,7 +66,8 @@ func (b AppliedDefaultBound) WarningMessage(sectionPath string) string {
 //  1. Default bounds are injected at the owning node level.
 //  2. If any member of an allOf already declares the bound, the owning node
 //     is treated as bounded and no default bound is injected, preventing sibling narrowing.
-//  3. Sub-branches of composition (allOf/anyOf/oneOf) are NOT injected with top-level default bounds.
+//  3. Sub-branches of allOf are NOT injected with top-level default bounds (to avoid sibling narrowing);
+//     oneOf/anyOf branches ARE bounded individually because union semantics require every branch to be bounded.
 //  4. Hybrid objects (properties + additionalProperties) receive maxProperties = cfg.MaxProperties + len(properties).
 //  5. Untyped {} nodes receive maxItems, maxProperties, and maxLength defaults.
 func InjectDefaultBounds(s map[string]any, cfg limits.SchemaDefaults) []AppliedDefaultBound {
@@ -97,8 +101,17 @@ type nodeMeta struct {
 	preserveUnknown bool
 	intOrStr        bool
 	numEnum         int
+	fixedFormat     bool
 	hasComposition  bool
 	isUntyped       bool
+	allOfArray      bool
+	allOfMap        bool
+	allOfString     bool
+}
+
+func isFixedLengthFormat(s map[string]any) bool {
+	f, _ := s["format"].(string)
+	return f == "date" || f == "date-time" || f == "duration"
 }
 
 func extractNodeMeta(s map[string]any) nodeMeta {
@@ -116,7 +129,7 @@ func extractNodeMeta(s map[string]any) nodeMeta {
 	hasComp := hasOneOf || hasAnyOf || hasAllOf
 	isUntyped := t == "" && !intOrStr && !hasItems && len(props) == 0 && !hasAddProps && !hasComp
 
-	return nodeMeta{
+	m := nodeMeta{
 		nodeType:        t,
 		hasItems:        hasItems,
 		numProps:        len(props),
@@ -124,9 +137,67 @@ func extractNodeMeta(s map[string]any) nodeMeta {
 		preserveUnknown: preserveUnknown,
 		intOrStr:        intOrStr,
 		numEnum:         len(enumSlice),
+		fixedFormat:     isFixedLengthFormat(s),
 		hasComposition:  hasComp,
 		isUntyped:       isUntyped,
 	}
+	if hasAllOf {
+		populateAllOfMeta(s, &m)
+	}
+	return m
+}
+
+func populateAllOfMeta(s map[string]any, m *nodeMeta) {
+	branches, _ := s["allOf"].([]any)
+	for _, b := range branches {
+		bm, ok := b.(map[string]any)
+		if !ok {
+			continue
+		}
+		bt, _ := bm["type"].(string)
+		_, bItems := bm["items"]
+		bProps, _ := bm["properties"].(map[string]any)
+		bAddProps, bHasAddKey := bm["additionalProperties"]
+		bOpenAdd := bHasAddKey && bAddProps != false
+		bEnum, _ := bm["enum"].([]any)
+		if bt == typeArray || bItems {
+			m.allOfArray = true
+		}
+		if bOpenAdd || (bt == typeObject && len(bProps) == 0 && !(bHasAddKey && bAddProps == false)) {
+			m.allOfMap = true
+		}
+		if bt == typeString && len(bEnum) == 0 && !isFixedLengthFormat(bm) {
+			m.allOfString = true
+		}
+	}
+}
+
+func readInt64Bound(s map[string]any, key string) (int64, bool) {
+	switch v := s[key].(type) {
+	case float64:
+		return int64(v), true
+	case int64:
+		return v, true
+	case int:
+		return int64(v), true
+	default:
+		return 0, false
+	}
+}
+
+func maxMinBound(s map[string]any, key string, floor int64) int64 {
+	if v, ok := readInt64Bound(s, key); ok && v > floor {
+		floor = v
+	}
+	branches, _ := s["allOf"].([]any)
+	for _, b := range branches {
+		if bm, ok := b.(map[string]any); ok {
+			if v, ok := readInt64Bound(bm, key); ok && v > floor {
+				floor = v
+			}
+		}
+	}
+	return floor
 }
 
 func injectNodeBounds(
@@ -148,18 +219,14 @@ func injectArrayBounds(
 	cfg limits.SchemaDefaults,
 	applied *[]AppliedDefaultBound,
 ) {
-	if (meta.nodeType == typeArray || meta.hasItems || meta.isUntyped) && s["maxItems"] == nil && cfg.MaxItems > 0 {
+	if (meta.nodeType == typeArray || meta.hasItems || meta.isUntyped || meta.allOfArray) && s["maxItems"] == nil && cfg.MaxItems > 0 {
 		if !hasAllOfBound(s, "maxItems") {
 			v := cfg.MaxItems
 			// Tuple-style items ([]any) define a fixed-length array, so bound maxItems to the tuple length.
 			if itemsSlice, ok := s["items"].([]any); ok && len(itemsSlice) > 0 {
 				v = int64(len(itemsSlice))
 			}
-			if minItems, ok := s["minItems"].(float64); ok && int64(minItems) > v {
-				v = int64(minItems)
-			} else if minItems, ok := s["minItems"].(int64); ok && minItems > v {
-				v = minItems
-			}
+			v = maxMinBound(s, "minItems", v)
 			s["maxItems"] = v
 			*applied = append(*applied, AppliedDefaultBound{Path: path, Keyword: "maxItems", Value: v})
 		}
@@ -178,15 +245,10 @@ func injectMapBounds(
 		return
 	}
 	// Only open maps and freeform objects (arbitrary keys allowed) need a default maxProperties bound.
-	isMapOrFreeform := meta.hasAddProps || (meta.nodeType == typeObject && (meta.preserveUnknown || (meta.numProps == 0 && !meta.hasComposition)))
+	isMapOrFreeform := meta.hasAddProps || meta.allOfMap || (meta.nodeType == typeObject && (meta.preserveUnknown || (meta.numProps == 0 && !meta.hasComposition)))
 	if (isMapOrFreeform || meta.isUntyped) && s["maxProperties"] == nil && cfg.MaxProperties > 0 {
 		if !hasAllOfBound(s, "maxProperties") {
-			v := cfg.MaxProperties + int64(meta.numProps)
-			if minProps, ok := s["minProperties"].(float64); ok && int64(minProps) > v {
-				v = int64(minProps)
-			} else if minProps, ok := s["minProperties"].(int64); ok && minProps > v {
-				v = minProps
-			}
+			v := maxMinBound(s, "minProperties", cfg.MaxProperties+int64(meta.numProps))
 			s["maxProperties"] = v
 			*applied = append(*applied, AppliedDefaultBound{Path: path, Keyword: "maxProperties", Value: v})
 		}
@@ -200,14 +262,10 @@ func injectStringBounds(
 	cfg limits.SchemaDefaults,
 	applied *[]AppliedDefaultBound,
 ) {
-	if (meta.nodeType == typeString || meta.intOrStr || meta.isUntyped) && s["maxLength"] == nil && meta.numEnum == 0 && cfg.MaxLength > 0 {
+	if (meta.nodeType == typeString || meta.intOrStr || meta.isUntyped || meta.allOfString) &&
+		s["maxLength"] == nil && meta.numEnum == 0 && !meta.fixedFormat && cfg.MaxLength > 0 {
 		if !hasAllOfBound(s, "maxLength") {
-			v := cfg.MaxLength
-			if minLen, ok := s["minLength"].(float64); ok && int64(minLen) > v {
-				v = int64(minLen)
-			} else if minLen, ok := s["minLength"].(int64); ok && minLen > v {
-				v = minLen
-			}
+			v := maxMinBound(s, "minLength", cfg.MaxLength)
 			s["maxLength"] = v
 			*applied = append(*applied, AppliedDefaultBound{Path: path, Keyword: "maxLength", Value: v})
 		}

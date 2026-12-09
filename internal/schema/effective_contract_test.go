@@ -128,3 +128,58 @@ func TestEffective_ParityContract(t *testing.T) {
 		assert.Error(t, schema.ValidateWithJSONSchema(invalidPayload, js))
 	})
 }
+
+func TestInjectDefaultBounds_AllOfFormatsAndIntMinBounds(t *testing.T) {
+	cfg := limits.SchemaDefaults{
+		Enabled:       true,
+		MaxItems:      100,
+		MaxProperties: 50,
+		MaxLength:     1024,
+	}
+
+	raw := map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			// Untyped parent with allOf array branch and minItems > default.
+			"allOfArray": map[string]any{
+				"allOf": []any{
+					map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+					map[string]any{"minItems": 150},
+				},
+			},
+			// Untyped parent with allOf string branch already bounded by a sibling.
+			"allOfBoundedStr": map[string]any{
+				"allOf": []any{
+					map[string]any{"type": "string"},
+					map[string]any{"maxLength": int64(64)},
+				},
+			},
+			// Fixed-length string formats must not receive spurious maxLength defaults.
+			"createdAt": map[string]any{"type": "string", "format": "date-time"},
+			"birthDate": map[string]any{"type": "string", "format": "date"},
+			"ttl":       map[string]any{"type": "string", "format": "duration"},
+			// Plain Go int minLength > default must clamp maxLength.
+			"largeText": map[string]any{"type": "string", "minLength": 2048},
+		},
+	}
+
+	eff, err := schema.NewEffective(raw, cfg)
+	require.NoError(t, err)
+	out := eff.Raw()
+	props := out["properties"].(map[string]any)
+
+	// allOfArray gets clamped maxItems=150 on the owning node (not nil).
+	assert.Equal(t, int64(150), props["allOfArray"].(map[string]any)["maxItems"])
+	// allOfBoundedStr already has sibling maxLength=64, so parent stays untouched.
+	assert.Nil(t, props["allOfBoundedStr"].(map[string]any)["maxLength"])
+	// Fixed-length formats receive no maxLength.
+	assert.Nil(t, props["createdAt"].(map[string]any)["maxLength"])
+	assert.Nil(t, props["birthDate"].(map[string]any)["maxLength"])
+	assert.Nil(t, props["ttl"].(map[string]any)["maxLength"])
+	// Plain int minLength=2048 clamps maxLength to 2048.
+	assert.Equal(t, int64(2048), props["largeText"].(map[string]any)["maxLength"])
+
+	// WarningMessage formats comma-separated values cleanly.
+	b := schema.AppliedDefaultBound{Path: "properties.largeText", Keyword: "maxLength", Value: 2048}
+	assert.Equal(t, "spec.parameters.openAPIV3Schema.properties.largeText (maxLength=2,048)", b.WarningMessage("spec.parameters"))
+}
