@@ -41,6 +41,28 @@ flowchart LR
     A["1. Admission Webhook<br/>(Static Worst-Case Cost)"] --> B["2. Universal Non-Increasing Ratchet<br/>(Safe Updates & Migrations)"] --> C["3. Runtime Metering<br/>(1M Per-Expr & Fan-Out Caps)"]
 ```
 
+### Why static cost estimation instead of schema-only caps
+
+Requiring a fixed `maxItems` / `maxProperties` bound on every collection in `openAPIV3Schema` (or
+rejecting every unbounded list at the webhook without estimating CEL cost) is insufficient on its
+own:
+
+- **Bounded lists still allow $O(N^2)$ / $O(N^3)$ DoS:** Even with `maxItems: 500`, a nested
+  comprehension or a `forEach` wrapping a nested `.map()` reaches tens of millions of iterations.
+  Schema checks cannot distinguish `O(1)` indexing from nested comprehensions.
+- **Schema-less expressions bypass it:** `lists.range(2000).map(...)`, chained string
+  concatenation, `split()`, regex `matches()`, and `oc_hash` inside loops burn CPU/memory without
+  referencing any array in `openAPIV3Schema`.
+- **Platform context has no author schema:** Templates can iterate `configurations.configs.envs`
+  (`1,024`), `workload.endpoints` (`128`), or unbounded `metadata.annotations`; checking only
+  `spec.parameters` misses expensive loops over platform variables.
+- **Per-field caps miss template-wide fan-out:** Ten resources each looping over a `maxItems: 500`
+  list pass per-field checks but materialize `5,000` Kubernetes objects in one render (exceeding
+  the `2,500` render cap).
+- **No false positives on `O(1)` pass-through:** Copying `${parameters.args}` into a container spec
+  does not iterate the list. Cost estimation admits pass-through fields silently and only asks for
+  `maxItems` when an expression actually iterates the field and breaches budget.
+
 ### Schema-aware sizing (KEP-2876 model)
 
 Static cost depends on the maximum size of every collection and string an expression
