@@ -53,6 +53,8 @@ func ExtractStructuralSchemas(
 
 // ExtractSchemasStrict extracts structural schemas and returns an error if either section fails to resolve.
 // Used by update webhooks inside the lazy estimateOld closure so schema failures fail closed.
+// Only parameters receives cfg (schemaDefaults); environmentConfigs is not enforced by release webhooks
+// and always uses limits.DefaultSchemaDefaults() (disabled) so static assumptions match admission enforcement.
 func ExtractSchemasStrict(
 	parameters *v1alpha1.SchemaSection,
 	environmentConfigs *v1alpha1.SchemaSection,
@@ -62,7 +64,7 @@ func ExtractSchemasStrict(
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to resolve previous parameters schema: %w", err)
 	}
-	envConfigsSchema, err := schema.ResolveSectionToStructural(environmentConfigs, cfg)
+	envConfigsSchema, err := schema.ResolveSectionToStructural(environmentConfigs, limits.DefaultSchemaDefaults())
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to resolve previous environmentConfigs schema: %w", err)
 	}
@@ -71,6 +73,8 @@ func ExtractSchemasStrict(
 
 // ExtractAndValidateSchemas extracts structural schemas, validates openAPIV3Schema fields,
 // and collects at most one aggregated admission warning for injected default bounds.
+// Only parameters receives cfg (schemaDefaults); environmentConfigs is not enforced by release webhooks
+// and always uses limits.DefaultSchemaDefaults() (disabled) so static assumptions match admission enforcement.
 func ExtractAndValidateSchemas(
 	parameters *v1alpha1.SchemaSection,
 	environmentConfigs *v1alpha1.SchemaSection,
@@ -78,7 +82,7 @@ func ExtractAndValidateSchemas(
 	cfg limits.SchemaDefaults,
 ) (*apiextschema.Structural, *apiextschema.Structural, admission.Warnings, field.ErrorList) {
 	paramStructural, appliedMsgs, allErrs := extractEffectiveSection(parameters, basePath.Child("parameters"), "parameters", cfg)
-	envStructural, envMsgs, envErrs := extractEffectiveSection(environmentConfigs, basePath.Child("environmentConfigs"), "environmentConfigs", cfg)
+	envStructural, envMsgs, envErrs := extractEffectiveSection(environmentConfigs, basePath.Child("environmentConfigs"), "environmentConfigs", limits.DefaultSchemaDefaults())
 
 	appliedMsgs = append(appliedMsgs, envMsgs...)
 	allErrs = append(allErrs, envErrs...)

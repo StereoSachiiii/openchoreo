@@ -63,7 +63,8 @@ func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (adm
 	}
 	workflowlog.Info("Validation for Workflow upon creation", "name", wf.GetName())
 
-	paramSchema, boundWarnings, allErrs := ValidateWorkflowSpecWithSchema(wf.Spec.RunTemplate, wf.Spec.Resources, wf.Spec.ExternalRefs, wf.Spec.Parameters, v.costChecker.SchemaDefaults())
+	// WorkflowRun parameters are not validated against platform schemaDefaults, so keep defaults disabled here.
+	paramSchema, boundWarnings, allErrs := ValidateWorkflowSpecWithSchema(wf.Spec.RunTemplate, wf.Spec.Resources, wf.Spec.ExternalRefs, wf.Spec.Parameters, limits.DefaultSchemaDefaults())
 
 	if len(allErrs) > 0 {
 		return nil, apierrors.NewInvalid(wf.GroupVersionKind().GroupKind(), wf.GetName(), allErrs)
@@ -88,7 +89,8 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 	}
 	workflowlog.Info("Validation for Workflow upon update", "name", newWf.GetName())
 
-	paramSchema, boundWarnings, allErrs := ValidateWorkflowSpecWithSchema(newWf.Spec.RunTemplate, newWf.Spec.Resources, newWf.Spec.ExternalRefs, newWf.Spec.Parameters, v.costChecker.SchemaDefaults())
+	// WorkflowRun parameters are not validated against platform schemaDefaults, so keep defaults disabled here.
+	paramSchema, boundWarnings, allErrs := ValidateWorkflowSpecWithSchema(newWf.Spec.RunTemplate, newWf.Spec.Resources, newWf.Spec.ExternalRefs, newWf.Spec.Parameters, limits.DefaultSchemaDefaults())
 
 	if len(allErrs) > 0 {
 		return nil, apierrors.NewInvalid(newWf.GroupVersionKind().GroupKind(), newWf.GetName(), allErrs)
@@ -100,7 +102,7 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 
 	costWarnings, err := v.costChecker.CheckUpdate(ctx, "Workflow", newWf.GetName(),
 		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
-			oldParamSchema, _, err := schemautil.ExtractSchemasStrict(oldWf.Spec.Parameters, nil, v.costChecker.SchemaDefaults())
+			oldParamSchema, _, err := schemautil.ExtractSchemasStrict(oldWf.Spec.Parameters, nil, limits.DefaultSchemaDefaults())
 			if err != nil {
 				return cost.TemplateEstimate{}, err
 			}

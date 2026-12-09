@@ -240,13 +240,13 @@ func TestAllTemplateWebhooks_CostWiringGuardrail(t *testing.T) {
 			assert.Contains(t, err.Error(), "CEL cost ratchet violated")
 
 			midObj := tc.makeObject(secMid)
-			_, err = defaultVal.ValidateCreate(ctx, midObj)
-			require.Error(t, err, "%s mid-cost fixture (~1.5M) must fail at default 1M expression limit", tc.name)
+			tightVal := tc.newValidator(cost.ModeEnforce, cost.WithExpressionLimit(1_000_000))
+			_, err = tightVal.ValidateCreate(ctx, midObj)
+			require.Error(t, err, "%s mid-cost fixture (~1.5M) must fail at 1M expression limit", tc.name)
 
-			raisedVal := tc.newValidator(cost.ModeEnforce, cost.WithExpressionLimit(2_000_000))
-			_, err = raisedVal.ValidateCreate(ctx, midObj)
+			_, err = defaultVal.ValidateCreate(ctx, midObj)
 			assert.NoError(t, err,
-				"%s webhook dual-budget drift: NewValidator must forward cost.WithExpressionLimit(2000000) to estimator", tc.name)
+				"%s webhook dual-budget drift: default 2M expression limit must admit ~1.5M fixture", tc.name)
 		})
 	}
 }
