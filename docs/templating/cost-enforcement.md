@@ -95,10 +95,8 @@ traverses:
    - `dependencies.items` / `dependencies.resources`: `50` items (`envVars`: `1,024` items, `volumeMounts` / `volumes`: `256` items)
    - `gateway.ingress.backends` / `backendRefs`: `16` items
    - `metadata.podSelectors`: `8` entries
-   - `metadata.labels` (Component/Trait/Endpoint/Resource): `16` entries (controller-built `standardLabels`)
-   - `metadata.annotations`, `dataplane.annotations`, and Workflow `metadata.labels`: unbounded (`MaxElements = 0`; `O(1)` key lookup
-     and `oc_merge` permitted; comprehension or `forEach` iteration rejected as `OVER BUDGET`
-     with `"unbounded"` cost)
+   - `metadata.labels` (Component/Trait/Endpoint/Resource): `16` entries (populated exclusively from fixed controller-built `standardLabels`, not user `ObjectMeta.Labels`, so iterating `metadata.labels` is permitted; if a controller ever copies arbitrary user `ObjectMeta.Labels` here, set this back to `0` in `internal/validation/decltype/reflect.go`)
+   - `metadata.annotations`, `dataplane.annotations`, and Workflow `metadata.labels`: unbounded (`MaxElements = 0`, because controllers copy them directly from user Kubernetes `ObjectMeta`; `O(1)` copy-through, key lookup, and `oc_merge` are permitted, while comprehension or `forEach` iteration is rejected as `OVER BUDGET` with `"unbounded"` cost)
    - Non-schema fallback bounds (`internal/validation/cost/decltype_estimator.go`):
      - Post-render `resource.*` collections: `2,500` (`DefaultDeclTypeMaxItems`, so 1D checks pass while nested $O(N^2)$ comprehensions exceed `1,000,000`)
      - `externalRefs` and `applied` dynamic fields: `100` (`MaxAppliedResources`)
