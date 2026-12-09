@@ -7,13 +7,13 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	apiextschema "k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 
 	"github.com/openchoreo/openchoreo/api/v1alpha1"
@@ -153,7 +153,11 @@ func TestWebhookCostChecker(t *testing.T) {
 		warnings, err := checkerWarn.CheckCreate(ctx, "ComponentType", ct.Name, estCT(ct, paramSchema))
 		require.NoError(t, err)
 		require.NotEmpty(t, warnings)
-		assert.Contains(t, warnings[0], `worst-case forEach expansions (12,000) exceeded render cap (10,000)`)
+		assert.Contains(t, strings.Join(warnings, "\n"), `worst-case forEach expansions (12,000) exceeded render cap (10,000)`)
+		for _, w := range warnings {
+			assert.NotContains(t, w, "\n")
+			assert.LessOrEqual(t, len(w), 240)
+		}
 
 		// Unbounded forEach arrays exceed the 2500 render cap via physical object-size fallback and surface missing maxItems.
 		unboundedSchema := &apiextschema.Structural{
@@ -362,57 +366,4 @@ func TestWebhookCostChecker(t *testing.T) {
 		require.Len(t, warnings, 1)
 		assert.Contains(t, warnings[0], "allowed by ratchet")
 	})
-}
-
-func TestMetadataChanged(t *testing.T) {
-	now := metav1.NewTime(time.Now())
-	tests := []struct {
-		name   string
-		oldObj *v1alpha1.ComponentType
-		newObj *v1alpha1.ComponentType
-		want   bool
-	}{
-		{
-			name:   "nil vs empty maps are semantically equal",
-			oldObj: &v1alpha1.ComponentType{},
-			newObj: &v1alpha1.ComponentType{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{}, Annotations: map[string]string{}}},
-			want:   false,
-		},
-		{
-			name:   "resourceVersion and generation bumps alone do not count as metadata change",
-			oldObj: &v1alpha1.ComponentType{ObjectMeta: metav1.ObjectMeta{ResourceVersion: "1", Generation: 1}},
-			newObj: &v1alpha1.ComponentType{ObjectMeta: metav1.ObjectMeta{ResourceVersion: "2", Generation: 2}},
-			want:   false,
-		},
-		{
-			name:   "label added",
-			oldObj: &v1alpha1.ComponentType{},
-			newObj: &v1alpha1.ComponentType{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"env": "prod"}}},
-			want:   true,
-		},
-		{
-			name:   "annotation modified",
-			oldObj: &v1alpha1.ComponentType{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{"a": "1"}}},
-			newObj: &v1alpha1.ComponentType{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{"a": "2"}}},
-			want:   true,
-		},
-		{
-			name:   "finalizer added",
-			oldObj: &v1alpha1.ComponentType{},
-			newObj: &v1alpha1.ComponentType{ObjectMeta: metav1.ObjectMeta{Finalizers: []string{"openchoreo.dev/cleanup"}}},
-			want:   true,
-		},
-		{
-			name:   "deletionTimestamp set",
-			oldObj: &v1alpha1.ComponentType{},
-			newObj: &v1alpha1.ComponentType{ObjectMeta: metav1.ObjectMeta{DeletionTimestamp: &now}},
-			want:   true,
-		},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, cost.MetadataChanged(tc.oldObj, tc.newObj))
-		})
-	}
 }

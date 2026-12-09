@@ -93,7 +93,7 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 		return nil, apierrors.NewInvalid(newClusterComponentType.GroupVersionKind().GroupKind(), newClusterComponentType.GetName(), allErrs)
 	}
 
-	if equality.Semantic.DeepEqual(oldClusterComponentType.Spec, newClusterComponentType.Spec) && cost.MetadataChanged(oldClusterComponentType, newClusterComponentType) {
+	if equality.Semantic.DeepEqual(oldClusterComponentType.Spec, newClusterComponentType.Spec) {
 		return nil, nil
 	}
 

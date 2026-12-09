@@ -1537,7 +1537,7 @@ var _ = Describe("ComponentType Webhook", func() {
 			warnValidator := NewValidator(cost.WithMode(cost.ModeWarn))
 			warnings, err := warnValidator.ValidateCreate(ctx, ct)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(warnings).To(HaveLen(1))
+			Expect(warnings).NotTo(BeEmpty())
 			Expect(warnings[0]).To(ContainSubstring("CEL cost verdict: OVER BUDGET"))
 		})
 

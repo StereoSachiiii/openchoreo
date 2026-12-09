@@ -95,7 +95,7 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 		return nil, apierrors.NewInvalid(rt.GroupVersionKind().GroupKind(), rt.GetName(), errs)
 	}
 
-	if equality.Semantic.DeepEqual(oldRT.Spec, rt.Spec) && cost.MetadataChanged(oldRT, rt) {
+	if equality.Semantic.DeepEqual(oldRT.Spec, rt.Spec) {
 		return nil, nil
 	}
 

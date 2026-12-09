@@ -42,11 +42,12 @@ var _ checker.CostEstimator = &declTypeCostEstimator{}
 
 // Size ceilings used when a schema declares no bound of its own.
 const (
-	// MaxObjectSizeBytes is the assumed ceiling on any one stored object: 1.5 MiB, etcd's default
-	// request limit. Nothing a user submits can be larger, so it caps every collection and
-	// string, whatever the schema says. It is deliberately tighter than the apiserver's 3 MiB
-	// request limit, which the Kubernetes CEL library applies to unbounded fields.
-	MaxObjectSizeBytes int64 = 3 * 1024 * 1024 / 2
+	// MaxObjectSizeBytes is the assumed ceiling for missing bounds: 1.5 MiB (etcd's default
+	// request limit). Explicit author bounds are clamped against maxDeclaredObjectSizeBytes (3 MiB,
+	// matching kube-apiserver's request body limit) so clusters with larger etcd limits are not
+	// underestimated.
+	MaxObjectSizeBytes         int64 = 3 * 1024 * 1024 / 2
+	maxDeclaredObjectSizeBytes int64 = 3 * 1024 * 1024
 
 	// DefaultMaxLength bounds a string: the object ceiling minus its enclosing "".
 	DefaultMaxLength uint64 = uint64(MaxObjectSizeBytes - 2)
@@ -208,9 +209,9 @@ func estimateDeclTypeNodeSize(isSchemaRoot bool, node *apiservercel.DeclType, el
 		return nil
 	}
 
-	ceiling, hasCeiling := physicalMax(node)
 	if node.MaxElements > 0 {
-		return resolveExplicitBound(uint64(node.MaxElements), ceiling, hasCeiling)
+		declaredCeiling, hasDeclaredCeiling := physicalMax(node, maxDeclaredObjectSizeBytes)
+		return resolveExplicitBound(uint64(node.MaxElements), declaredCeiling, hasDeclaredCeiling)
 	}
 
 	if !isSchemaRoot {
@@ -223,7 +224,7 @@ func estimateDeclTypeNodeSize(isSchemaRoot bool, node *apiservercel.DeclType, el
 		}
 	}
 
-	if hasCeiling {
+	if ceiling, hasCeiling := physicalMax(node, MaxObjectSizeBytes); hasCeiling {
 		return sizeUpTo(ceiling)
 	}
 	return nil
@@ -280,19 +281,19 @@ func stepDeclType(node *apiservercel.DeclType, segment string) *apiservercel.Dec
 }
 
 // physicalMax is the most elements a collection or string of this type can hold within
-// MaxObjectSizeBytes (1.5 MiB). Types that are not collections or strings have no such ceiling.
-func physicalMax(node *apiservercel.DeclType) (uint64, bool) {
+// maxBytes. Types that are not collections or strings have no such ceiling.
+func physicalMax(node *apiservercel.DeclType, maxBytes int64) (uint64, bool) {
 	celType := node.CelType()
-	if celType == nil {
+	if celType == nil || maxBytes <= 2 {
 		return 0, false
 	}
 	switch celType.Kind() {
 	case types.ListKind:
-		return maxItemsInObject(minCELItemSize(celType)), true
+		return maxItemsInObject(maxBytes, minCELItemSize(celType)), true
 	case types.MapKind:
-		return DefaultMaxProperties, true
+		return maxItemsInObject(maxBytes, 4), true // smallest JSON entry `"":"",` = 5 bytes
 	case types.StringKind:
-		return DefaultMaxLength, true
+		return uint64(maxBytes - 2), true
 	}
 	return 0, false
 }
@@ -308,13 +309,13 @@ func stringSizeOrNil(t *types.Type) *checker.SizeEstimate {
 	return nil
 }
 
-// maxItemsInObject is how many elements of at least itemSize bytes fit in one 1.5 MiB object.
+// maxItemsInObject is how many elements of at least itemSize bytes fit in maxBytes.
 // Each element also costs one byte for its separating comma.
-func maxItemsInObject(itemSize int64) uint64 {
+func maxItemsInObject(maxBytes, itemSize int64) uint64 {
 	if itemSize <= 0 {
 		itemSize = 1
 	}
-	items := (MaxObjectSizeBytes - 2) / (itemSize + 1) // the 2 is the enclosing []
+	items := (maxBytes - 2) / (itemSize + 1) // the 2 is the enclosing []
 	if items < 0 {
 		return 0
 	}

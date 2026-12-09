@@ -89,7 +89,7 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 		return nil, err
 	}
 
-	if equality.Semantic.DeepEqual(oldET.Spec, et.Spec) && cost.MetadataChanged(oldET, et) {
+	if equality.Semantic.DeepEqual(oldET.Spec, et.Spec) {
 		return nil, nil
 	}
 

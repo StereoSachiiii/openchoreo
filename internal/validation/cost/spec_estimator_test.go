@@ -191,7 +191,7 @@ func TestSpecEstimator_EstimateCollectionSizeAndMissingBounds(t *testing.T) {
 		{name: "list concatenation", expr: "items + other", wantBound: 17},
 		{name: "ternary union", expr: "flag ? items : other", wantBound: 10},
 		{name: "split call", expr: "'a,b,c'.split(',')", wantBound: 5},
-		{name: "unbounded parameter records missing bound", expr: "${parameters.unbounded}", wantBound: maxItemsInObject(2), wantMissing: true},
+		{name: "unbounded parameter records missing bound", expr: "${parameters.unbounded}", wantBound: maxItemsInObject(MaxObjectSizeBytes, 2), wantMissing: true},
 		{name: "non-collection string is unbounded", expr: "'hello'", wantBound: math.MaxUint64},
 	}
 

@@ -340,13 +340,14 @@ func TestCollectionSizeIsCappedByObjectSize(t *testing.T) {
 	}
 
 	elems := []struct {
-		name    string
-		elem    *apiservercel.DeclType
-		minSize uint64
+		name        string
+		elem        *apiservercel.DeclType
+		minSize     uint64
+		declaredCap uint64
 	}{
-		{"int", apiservercel.IntType, 1},
-		{"string", apiservercel.StringType, 2},
-		{"bool", apiservercel.BoolType, 4},
+		{"int", apiservercel.IntType, 1, maxItemsInObject(maxDeclaredObjectSizeBytes, 1)},
+		{"string", apiservercel.StringType, 2, maxItemsInObject(maxDeclaredObjectSizeBytes, 2)},
+		{"bool", apiservercel.BoolType, 4, maxItemsInObject(maxDeclaredObjectSizeBytes, 4)},
 	}
 
 	counts := make(map[string]uint64, len(elems))
@@ -355,8 +356,9 @@ func TestCollectionSizeIsCappedByObjectSize(t *testing.T) {
 		counts[e.name] = unbounded
 		assert.True(t, fits(unbounded, e.minSize), "%s list: %d items must fit in the object", e.name, unbounded)
 		assert.False(t, fits(unbounded+1, e.minSize), "%s list: %d items is not the largest that fits", e.name, unbounded)
-		assert.Equal(t, unbounded, estimate(apiservercel.NewListType(e.elem, MaxObjectSizeBytes)),
-			"%s list: oversized declared bound must be capped", e.name)
+		assert.Equal(t, e.declaredCap,
+			estimate(apiservercel.NewListType(e.elem, maxDeclaredObjectSizeBytes)),
+			"%s list: oversized declared bound must be capped at 3 MiB", e.name)
 		assert.Equal(t, uint64(7), estimate(apiservercel.NewListType(e.elem, 7)),
 			"%s list: tighter declared bound must be honored", e.name)
 	}

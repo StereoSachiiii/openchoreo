@@ -115,7 +115,7 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 		return nil, apierrors.NewInvalid(newClusterTrait.GroupVersionKind().GroupKind(), newClusterTrait.GetName(), allErrs)
 	}
 
-	if equality.Semantic.DeepEqual(oldCT.Spec, newClusterTrait.Spec) && cost.MetadataChanged(oldCT, newClusterTrait) {
+	if equality.Semantic.DeepEqual(oldCT.Spec, newClusterTrait.Spec) {
 		return nil, nil
 	}
 

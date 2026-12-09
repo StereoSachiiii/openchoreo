@@ -11,8 +11,6 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
-	"k8s.io/apimachinery/pkg/api/equality"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrlLog "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
@@ -51,12 +49,33 @@ const DefaultCostTimeout = 2 * time.Second
 // so repeated watchdog timeouts cannot accumulate unbounded background work.
 const defaultMaxConcurrentEstimations = 32
 
-// MetadataChanged reports whether labels, annotations, finalizers, or deletionTimestamp changed.
-func MetadataChanged(oldMeta, newMeta metav1.Object) bool {
-	return !equality.Semantic.DeepEqual(oldMeta.GetLabels(), newMeta.GetLabels()) ||
-		!equality.Semantic.DeepEqual(oldMeta.GetAnnotations(), newMeta.GetAnnotations()) ||
-		!equality.Semantic.DeepEqual(oldMeta.GetFinalizers(), newMeta.GetFinalizers()) ||
-		!equality.Semantic.DeepEqual(oldMeta.GetDeletionTimestamp(), newMeta.GetDeletionTimestamp())
+const (
+	maxAdmissionWarningLineBytes  = 240
+	maxAdmissionWarningTotalBytes = 3800
+	truncatedAdmissionWarningLine = "... (additional warnings truncated; see controller logs)"
+)
+
+// splitAdmissionWarnings formats a multi-line diagnostic into single-line Kubernetes
+// Warning headers within kube-apiserver's per-warning (256 B) and total (4 KiB) limits.
+func splitAdmissionWarnings(msg string) admission.Warnings {
+	var warnings admission.Warnings
+	totalBytes := 0
+	for raw := range strings.SplitSeq(msg, "\n") {
+		line := strings.TrimSpace(raw)
+		if line == "" {
+			continue
+		}
+		if len(line) > maxAdmissionWarningLineBytes {
+			line = line[:maxAdmissionWarningLineBytes-3] + "..."
+		}
+		if totalBytes+len(line) > maxAdmissionWarningTotalBytes {
+			warnings = append(warnings, truncatedAdmissionWarningLine)
+			break
+		}
+		warnings = append(warnings, line)
+		totalBytes += len(line)
+	}
+	return warnings
 }
 
 // Prometheus metrics for admission CEL cost evaluation.
@@ -261,9 +280,8 @@ func (c *WebhookCostChecker) CheckCreate(
 	if c.mode == ModeEnforce {
 		return nil, fmt.Errorf("%s", msg)
 	}
-	warnings := admission.Warnings{msg}
-	c.logAdmissionWarning(kind, name, outcome, warnings)
-	return warnings, nil
+	c.logAdmissionWarning(kind, name, outcome, admission.Warnings{msg})
+	return splitAdmissionWarnings(msg), nil
 }
 
 func (c *WebhookCostChecker) formatCreateMessage(kind, name string, est TemplateEstimate) string {
@@ -347,9 +365,8 @@ func (c *WebhookCostChecker) CheckUpdate(
 	if c.mode == ModeEnforce {
 		return nil, fmt.Errorf("%s", violMsg)
 	}
-	warnings := admission.Warnings{violMsg}
-	c.logAdmissionWarning(kind, name, outcome, warnings)
-	return warnings, nil
+	c.logAdmissionWarning(kind, name, outcome, admission.Warnings{violMsg})
+	return splitAdmissionWarnings(violMsg), nil
 }
 
 func previousActual(prev *Violation) uint64 {

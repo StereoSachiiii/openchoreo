@@ -347,7 +347,7 @@ To adopt admission cost enforcement on an existing cluster without disrupting te
    - Inspect admission warnings and webhook logs for flagged templates.
    - Add explicit `maxItems`, `maxProperties`, or `maxLength` at the field paths reported in the warning messages.
 3. **Enable enforcement (`enforce`):**
-   - Flip via Helm (`--set controllerManager.manager.celCostMode=enforce`) or environment variable (`kubectl set env deployment/openchoreo-controller-manager CEL_COST_MODE=enforce`, which works because the chart default is `null`).
+   - Flip via Helm (`helm upgrade --reuse-values --set controllerManager.manager.celCostMode=enforce ...`). Avoid mixing `kubectl set env` with Helm-managed deployments, because an explicit `--cel-cost-mode` flag overrides `CEL_COST_MODE`.
    - **Legacy templates keep working:** On `UPDATE`, the ratchet only blocks edits that worsen cost or add new violations. Metadata edits and cost-neutral/cost-reducing edits still succeed. New `CREATE`s must fit within budget.
    - **Rollback / escape hatch:** Switch back to `celCostMode=warn` (or `off`), or raise `celCostLimit` / `celForEachLimit`, without redeploying code.
 
