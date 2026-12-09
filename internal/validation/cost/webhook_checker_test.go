@@ -5,12 +5,15 @@ package cost_test
 
 import (
 	"encoding/json"
+	"errors"
 	"math"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	apiextschema "k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 
 	"github.com/openchoreo/openchoreo/api/v1alpha1"
@@ -283,4 +286,107 @@ func TestWebhookCostChecker(t *testing.T) {
 		assert.Contains(t, err.Error(), "platform field has no static size bound")
 		assert.NotContains(t, err.Error(), "Total render budget:")
 	})
+
+	t.Run("non-timeout estimator error fails closed in enforce and warns in warn", func(t *testing.T) {
+		boom := func(...cost.Option) (cost.TemplateEstimate, error) {
+			return cost.TemplateEstimate{}, errors.New("schema decode failed")
+		}
+
+		warnChecker := cost.NewWebhookCostChecker(cost.WithMode(cost.ModeWarn))
+		warnings, err := warnChecker.CheckCreate(ctx, "ComponentType", "broken-ct", boom)
+		require.NoError(t, err)
+		require.Len(t, warnings, 1)
+		assert.Contains(t, warnings[0], "CEL cost analysis skipped:")
+		assert.Contains(t, warnings[0], "schema decode failed")
+
+		enforceChecker := cost.NewWebhookCostChecker(cost.WithMode(cost.ModeEnforce))
+		_, err = enforceChecker.CheckCreate(ctx, "ComponentType", "broken-ct", boom)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "schema decode failed")
+	})
+
+	t.Run("PATCH_CAP ratchet rejects worsening and admits non-worsening even if cheap total cost rises", func(t *testing.T) {
+		enforceChecker := cost.NewWebhookCostChecker(cost.WithMode(cost.ModeEnforce))
+		makePatchEst := func(totalCost, patchOps uint64) cost.EstimateFunc {
+			return func(...cost.Option) (cost.TemplateEstimate, error) {
+				return cost.TemplateEstimate{
+					TotalCost: totalCost,
+					Verdict:   cost.VerdictOverBudget,
+					Violations: []cost.Violation{{
+						Key:    "template:patchCap",
+						Kind:   cost.ViolationKindPatchCap,
+						Actual: patchOps,
+						Limit:  2500,
+					}},
+				}, nil
+			}
+		}
+
+		// Worsening patch ops (3000 -> 3500) must be rejected with formatted counts.
+		_, err := enforceChecker.CheckUpdate(ctx, "Trait", "heavy-patch",
+			makePatchEst(100, 3000), makePatchEst(100, 3500))
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "worst-case patch operations 3,500 exceeded patch limit 2,500 (old baseline: 3,000)")
+
+		// Same patch ops (3000 -> 3000) with slightly higher (still under-budget) TotalCost (100 -> 200)
+		// must be admitted by ratchet without claiming "200 <= 100".
+		warnings, err := enforceChecker.CheckUpdate(ctx, "Trait", "heavy-patch",
+			makePatchEst(100, 3000), makePatchEst(200, 3000))
+		require.NoError(t, err)
+		require.Len(t, warnings, 1)
+		assert.Contains(t, warnings[0], `Trait "heavy-patch" retained cost verdict OVER BUDGET (cost 200; allowed by ratchet)`)
+	})
+}
+
+func TestMetadataChanged(t *testing.T) {
+	now := metav1.NewTime(time.Now())
+	tests := []struct {
+		name   string
+		oldObj *v1alpha1.ComponentType
+		newObj *v1alpha1.ComponentType
+		want   bool
+	}{
+		{
+			name:   "nil vs empty maps are semantically equal",
+			oldObj: &v1alpha1.ComponentType{},
+			newObj: &v1alpha1.ComponentType{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{}, Annotations: map[string]string{}}},
+			want:   false,
+		},
+		{
+			name:   "resourceVersion and generation bumps alone do not count as metadata change",
+			oldObj: &v1alpha1.ComponentType{ObjectMeta: metav1.ObjectMeta{ResourceVersion: "1", Generation: 1}},
+			newObj: &v1alpha1.ComponentType{ObjectMeta: metav1.ObjectMeta{ResourceVersion: "2", Generation: 2}},
+			want:   false,
+		},
+		{
+			name:   "label added",
+			oldObj: &v1alpha1.ComponentType{},
+			newObj: &v1alpha1.ComponentType{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"env": "prod"}}},
+			want:   true,
+		},
+		{
+			name:   "annotation modified",
+			oldObj: &v1alpha1.ComponentType{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{"a": "1"}}},
+			newObj: &v1alpha1.ComponentType{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{"a": "2"}}},
+			want:   true,
+		},
+		{
+			name:   "finalizer added",
+			oldObj: &v1alpha1.ComponentType{},
+			newObj: &v1alpha1.ComponentType{ObjectMeta: metav1.ObjectMeta{Finalizers: []string{"openchoreo.dev/cleanup"}}},
+			want:   true,
+		},
+		{
+			name:   "deletionTimestamp set",
+			oldObj: &v1alpha1.ComponentType{},
+			newObj: &v1alpha1.ComponentType{ObjectMeta: metav1.ObjectMeta{DeletionTimestamp: &now}},
+			want:   true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, cost.MetadataChanged(tc.oldObj, tc.newObj))
+		})
+	}
 }

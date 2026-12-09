@@ -375,3 +375,31 @@ func TestFormatPathsAndLimit_SpecialSegments(t *testing.T) {
 	_, _, idxLimit := formatPathsAndLimit("parameters", []string{"parameters", "items", "@indices"}, apiservercel.IntType)
 	assert.Empty(t, idxLimit, "synthetic @indices segment must not emit a bogus YAML path")
 }
+
+func TestResourceAndDynamicPlatformNodeSize(t *testing.T) {
+	coster, rec := newDeclTypeCostEstimator(map[string]*apiservercel.DeclType{
+		"externalRefs": apiservercel.NewMapType(apiservercel.StringType, apiservercel.DynType, limits.MaxWorkflowExternalRefs),
+		"applied":      apiservercel.NewMapType(apiservercel.StringType, apiservercel.DynType, limits.MaxAppliedResources),
+	}).withRecorder()
+
+	// Post-render resource.* root: strings bound to 253, collections/dyn bound to DefaultDeclTypeMaxItems (2,500).
+	resStr := coster.EstimateSize(pathAstNode{pathParts: []string{"resource", "metadata", "name"}, nodeType: types.StringType})
+	require.NotNil(t, resStr)
+	assert.Equal(t, assumedStringLength, resStr.Max)
+
+	resList := coster.EstimateSize(pathAstNode{pathParts: []string{"resource", "spec", "containers"}, nodeType: types.NewListType(types.DynType)})
+	require.NotNil(t, resList)
+	assert.Equal(t, uint64(limits.DefaultDeclTypeMaxItems), resList.Max)
+
+	// Dynamic subfields under externalRefs / applied: strings bound to 253, collections bound to MaxAppliedResources (100).
+	extStr := coster.EstimateSize(pathAstNode{pathParts: []string{"externalRefs", "secret", "spec", "key"}, nodeType: types.StringType})
+	require.NotNil(t, extStr)
+	assert.Equal(t, assumedStringLength, extStr.Max)
+
+	appliedList := coster.EstimateSize(pathAstNode{pathParts: []string{"applied", "db", "status", "conditions"}, nodeType: types.NewListType(types.DynType)})
+	require.NotNil(t, appliedList)
+	assert.Equal(t, uint64(limits.MaxAppliedResources), appliedList.Max)
+
+	// Platform/post-render roots must never emit MissingBounds (those belong strictly to author OpenAPI schemas).
+	assert.Empty(t, rec.bounds)
+}
