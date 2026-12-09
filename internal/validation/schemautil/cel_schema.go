@@ -289,7 +289,7 @@ func (acc *compositionBoundsAcc) mergeBranch(b apiextschema.NestedValueValidatio
 	)
 	acc.maxProperties, acc.hasUnboundedProps = accumulateBranchBound(
 		acc.maxProperties, acc.hasUnboundedProps, b.MaxProperties,
-		branchType == schemaTypeObject && len(b.Properties) == 0,
+		branchType == schemaTypeObject && (b.AdditionalProperties != nil || len(b.Properties) == 0),
 	)
 	acc.mergeProperties(b.Properties, maxInt64Ptr)
 }
@@ -309,7 +309,7 @@ func (acc *compositionBoundsAcc) mergeAllOf(branches []apiextschema.NestedValueV
 		if branchType == schemaTypeString && len(b.Enum) == 0 {
 			hasString = true
 		}
-		if branchType == schemaTypeObject && len(b.Properties) == 0 {
+		if branchType == schemaTypeObject && (b.AdditionalProperties != nil || len(b.Properties) == 0) {
 			hasFreeformObj = true
 		}
 		minItems = minDeclaredBound(minItems, b.MaxItems)
@@ -391,40 +391,92 @@ func mergeStructural(a, b apiextschema.Structural, combine func(a, b *int64) *in
 	if out.Type == "" {
 		out.Type = b.Type
 	}
-	if a.ValueValidation != nil || b.ValueValidation != nil {
-		var vv apiextschema.ValueValidation
-		if a.ValueValidation != nil {
-			vv = *a.ValueValidation
-		}
-		if b.ValueValidation != nil {
-			vv.MaxItems = combine(vv.MaxItems, b.ValueValidation.MaxItems)
-			vv.MaxLength = combine(vv.MaxLength, b.ValueValidation.MaxLength)
-			vv.MaxProperties = combine(vv.MaxProperties, b.ValueValidation.MaxProperties)
-		}
-		out.ValueValidation = &vv
-	}
-	if a.Items != nil && b.Items != nil {
-		merged := mergeStructural(*a.Items, *b.Items, combine)
-		out.Items = &merged
-	} else if out.Items == nil && b.Items != nil {
-		cp := *b.Items
-		out.Items = &cp
-	}
+	out.ValueValidation = mergeValueValidation(a.ValueValidation, b.ValueValidation, combine)
+	out.Items = mergeStructuralPtr(a.Items, b.Items, combine)
+	out.AdditionalProperties = mergeAdditionalProperties(a.AdditionalProperties, b.AdditionalProperties, combine)
 	if len(b.Properties) > 0 {
-		cloned := make(map[string]apiextschema.Structural, len(a.Properties)+len(b.Properties))
-		for k, ap := range a.Properties {
-			cloned[k] = ap
-		}
-		for k, bp := range b.Properties {
-			if ap, exists := cloned[k]; exists {
-				cloned[k] = mergeStructural(ap, bp, combine)
-			} else {
-				cloned[k] = bp
-			}
-		}
-		out.Properties = cloned
+		out.Properties = mergeStructuralProperties(a.Properties, b.Properties, combine)
 	}
 	return out
+}
+
+func mergeValueValidation(
+	a, b *apiextschema.ValueValidation,
+	combine func(a, b *int64) *int64,
+) *apiextschema.ValueValidation {
+	if a == nil && b == nil {
+		return nil
+	}
+	var vv apiextschema.ValueValidation
+	if a != nil {
+		vv = *a
+	}
+	var bItems, bLen, bProps *int64
+	if b != nil {
+		bItems, bLen, bProps = b.MaxItems, b.MaxLength, b.MaxProperties
+	}
+	vv.MaxItems = combine(vv.MaxItems, bItems)
+	vv.MaxLength = combine(vv.MaxLength, bLen)
+	vv.MaxProperties = combine(vv.MaxProperties, bProps)
+	return &vv
+}
+
+func mergeStructuralPtr(
+	a, b *apiextschema.Structural,
+	combine func(a, b *int64) *int64,
+) *apiextschema.Structural {
+	if a != nil && b != nil {
+		merged := mergeStructural(*a, *b, combine)
+		return &merged
+	}
+	if a != nil {
+		cp := *a
+		return &cp
+	}
+	if b != nil {
+		cp := *b
+		return &cp
+	}
+	return nil
+}
+
+func mergeAdditionalProperties(
+	a, b *apiextschema.StructuralOrBool,
+	combine func(a, b *int64) *int64,
+) *apiextschema.StructuralOrBool {
+	if a == nil && b == nil {
+		return nil
+	}
+	if a == nil {
+		cp := *b
+		return &cp
+	}
+	if b == nil {
+		cp := *a
+		return &cp
+	}
+	return &apiextschema.StructuralOrBool{
+		Bool:       a.Bool || b.Bool,
+		Structural: mergeStructuralPtr(a.Structural, b.Structural, combine),
+	}
+}
+
+func mergeStructuralProperties(
+	a, b map[string]apiextschema.Structural,
+	combine func(a, b *int64) *int64,
+) map[string]apiextschema.Structural {
+	cloned := make(map[string]apiextschema.Structural, len(a)+len(b))
+	for k, ap := range a {
+		cloned[k] = ap
+	}
+	for k, bp := range b {
+		if ap, exists := cloned[k]; exists {
+			cloned[k] = mergeStructural(ap, bp, combine)
+		} else {
+			cloned[k] = bp
+		}
+	}
+	return cloned
 }
 
 func nestedToStructural(n apiextschema.NestedValueValidation) apiextschema.Structural {
