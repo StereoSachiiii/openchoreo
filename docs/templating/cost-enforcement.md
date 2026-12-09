@@ -359,6 +359,13 @@ across all three surfaces so static cost assumptions always match runtime valida
   background reconciliation so enabling `schemaDefaults.enabled=true` never retroactively breaks
   already-admitted resources; runtime CEL `CostBudget` and `forEach`/`patch` caps remain active.
 
+**Operational trade-offs:** Because injected defaults live in cluster configuration rather than in
+the template YAML, a template that relies on `schemaDefaults.enabled=true` will fail admission on a
+cluster where `schemaDefaults.enabled=false` (under `celCostMode=enforce`). Likewise, lowering
+`schemaDefaults.maxItems`, `maxProperties`, or `maxLength` on a live cluster can reject new
+`ComponentRelease` / `ResourceRelease` submissions for existing templates that omitted explicit
+bounds. Prefer declaring explicit bounds in `openAPIV3Schema` for portable templates.
+
 ## Non-breaking rollout guide
 
 To adopt admission cost enforcement and optional `schemaDefaults` on an existing cluster without disrupting template authors:
