@@ -47,10 +47,16 @@ func TestTemplateAggregator_ForEachAndBudget(t *testing.T) {
 		},
 	}
 
-	val, err := component.NewCELValidator(component.ComponentTypeResource, component.SchemaOptions{
-		ParametersSchema: paramSchema,
-	})
-	require.NoError(t, err)
+	estimateSingleResource := func(t *testing.T, res v1alpha1.ResourceTemplate) cost.ResourceEstimate {
+		t.Helper()
+		spec := v1alpha1.ComponentTypeSpec{
+			Resources: []v1alpha1.ResourceTemplate{res},
+		}
+		est, err := component.EstimateComponentType(spec, paramSchema, nil)
+		require.NoError(t, err)
+		require.Len(t, est.Resources, 1)
+		return est.Resources[0]
+	}
 
 	t.Run("interpolations sum with base charge", func(t *testing.T) {
 		body := map[string]any{
@@ -69,8 +75,7 @@ func TestTemplateAggregator_ForEachAndBudget(t *testing.T) {
 			},
 		}
 
-		rEst, err := component.EstimateResource(val, res)
-		require.NoError(t, err)
+		rEst := estimateSingleResource(t, res)
 		assert.Equal(t, cost.VerdictWithinBudget, rEst.Verdict)
 		// Metadata.name + parameters.replicas + 2 base charges
 		assert.True(t, rEst.TotalCost > 0)
@@ -95,8 +100,7 @@ func TestTemplateAggregator_ForEachAndBudget(t *testing.T) {
 			},
 		}
 
-		rEst, err := component.EstimateResource(val, res)
-		require.NoError(t, err)
+		rEst := estimateSingleResource(t, res)
 		assert.Equal(t, uint64(20), rEst.LoopBound)
 		assert.Equal(t, cost.VerdictWithinBudget, rEst.Verdict)
 		assert.True(t, rEst.TotalCost > 0)
@@ -121,8 +125,7 @@ func TestTemplateAggregator_ForEachAndBudget(t *testing.T) {
 			},
 		}
 
-		rEst, err := component.EstimateResource(val, res)
-		require.NoError(t, err)
+		rEst := estimateSingleResource(t, res)
 		assert.Equal(t, cost.VerdictOverBudget, rEst.Verdict)
 		assert.Equal(t, uint64(math.MaxUint64), rEst.LoopBound)
 	})

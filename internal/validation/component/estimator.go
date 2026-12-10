@@ -127,25 +127,6 @@ func EstimateTrait(
 	return est.Result(), nil
 }
 
-// EstimateResource computes the worst-case cost for a single resource template.
-func EstimateResource(val *CELValidator, res v1alpha1.ResourceTemplate, opts ...cost.Option) (cost.ResourceEstimate, error) {
-	est := cost.NewSpecEstimator(val.GetRootTypes(), opts...)
-	if err := AddResourceTemplate(est, val.baseEnv, val.typeProvider, res); err != nil {
-		return cost.ResourceEstimate{ID: res.ID}, err
-	}
-	result := est.Result()
-	if len(result.Resources) > 0 {
-		return result.Resources[0], nil
-	}
-	return cost.ResourceEstimate{ID: res.ID}, nil
-}
-
-// EstimateExpression estimates a single CEL expression in a given environment.
-func EstimateExpression(val *CELValidator, expr string, env *cel.Env, fieldPath string, opts ...cost.Option) cost.ExpressionEstimate {
-	est := cost.NewSpecEstimator(val.GetRootTypes(), opts...)
-	return est.EstimateExpr(env, fieldPath, expr)
-}
-
 // AddResourceTemplate estimates a ResourceTemplate (includeWhen, forEach loop, and template body) on est.
 func AddResourceTemplate(
 	est *cost.SpecEstimator,
