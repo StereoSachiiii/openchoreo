@@ -94,10 +94,13 @@ func (e *SpecEstimator) EstimateExpr(env *cel.Env, fieldPath, rawExpr string) Ex
 	return e.estimateExpr(env, e.coster, fieldPath, rawExpr)
 }
 
-// EstimateCollectionSize computes the worst-case iteration count for a forEach collection expression
-// using cel-go's static cost size propagation (literals, comprehensions, +, ternaries, and custom functions).
-// Returns (math.MaxUint64, missing) when the expression cannot be compiled, is not a collection,
-// or has no resolvable size bound.
+// EstimateCollectionSize computes the worst-case iteration count for a forEach collection expression.
+// Instead of walking the AST by hand, it wraps the expression in `size(<expr>)` and runs cel-go's
+// checker.Cost so cel-go propagates bounds across literals, +, ternaries, comprehensions, and
+// custom functions. A thin interceptor (collectionSizeCapture) reads the computed SizeEstimate of
+// the argument passed to the outer size() call.
+// Fails closed by returning (math.MaxUint64, missing) when the expression cannot be compiled,
+// is not a list/map/dyn collection, or has no resolvable size bound.
 func (e *SpecEstimator) EstimateCollectionSize(env *cel.Env, rawExpr string) (uint64, []MissingBound) {
 	ast, argID, ok := compileCollectionSize(env, rawExpr)
 	if !ok || e == nil || e.coster == nil {
@@ -115,6 +118,9 @@ func (e *SpecEstimator) EstimateCollectionSize(env *cel.Env, rawExpr string) (ui
 	return capture.size.Max, rec.bounds
 }
 
+// compileCollectionSize compiles `size(<expr>)` and returns the AST along with the AST node ID
+// of the inner `<expr>` argument so collectionSizeCapture only captures the outer size() call
+// (ignoring any nested size() calls inside `<expr>` such as `items.filter(x, size(x) > 0)`).
 func compileCollectionSize(env *cel.Env, rawExpr string) (*cel.Ast, int64, bool) {
 	if env == nil {
 		return nil, 0, false
@@ -127,6 +133,8 @@ func compileCollectionSize(env *cel.Env, rawExpr string) (*cel.Ast, int64, bool)
 	return ast, argID, ok
 }
 
+// collectionSizeArgID extracts the argument node ID of the outer `size(<expr>)` call and
+// rejects non-collection types (e.g. strings, where size() returns character length, not items).
 func collectionSizeArgID(checked *celast.AST) (int64, bool) {
 	root := checked.Expr()
 	if root.Kind() != celast.CallKind || len(root.AsCall().Args()) != 1 {
@@ -151,6 +159,8 @@ func isCollectionType(t *types.Type) bool {
 	}
 }
 
+// collectionSizeCapture wraps declTypeCostEstimator to intercept the outer `size(<expr>)` call
+// during env.EstimateCost and record the worst-case SizeEstimate of `<expr>`.
 type collectionSizeCapture struct {
 	checker.CostEstimator
 	targetID int64
@@ -176,6 +186,8 @@ func (c *collectionSizeCapture) matchesTarget(function string, args []checker.As
 	return expr != nil && expr.ID() == c.targetID
 }
 
+// resolveNodeSize prefers cel-go's already-propagated ComputedSize (for literals, +, .filter(), etc.)
+// and falls back to EstimateSize on the underlying declTypeCostEstimator for direct schema paths.
 func resolveNodeSize(node checker.AstNode, est checker.CostEstimator) *checker.SizeEstimate {
 	if sz := node.ComputedSize(); sz != nil {
 		return sz
