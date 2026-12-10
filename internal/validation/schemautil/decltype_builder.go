@@ -34,8 +34,12 @@ func SchemaToDeclType(schema *apiextschema.Structural, typeName string) *apiserv
 }
 
 // PropagateStructuralBounds walks the Structural schema and corresponding DeclType tree,
-// propagating author-declared bounds (MaxProperties, MaxItems, MaxLength) onto DeclType.MaxElements.
+// copying author-declared bounds (MaxProperties, MaxItems, MaxLength) onto DeclType.MaxElements.
+// When a bound is omitted, MaxElements is reset to 0 so declTypeCostEstimator applies its
+// 1.5 MiB physical fallback and records MissingBounds instead of inheriting SchemaDeclType's
+// internal defaults.
 func PropagateStructuralBounds(s *apiextschema.Structural, dt *apiservercel.DeclType) {
+	// Never mutate shared package-level singletons (StringType, BytesType, DynType).
 	if s == nil || dt == nil || dt == apiservercel.StringType || dt == apiservercel.BytesType || dt == apiservercel.DynType {
 		return
 	}
@@ -71,7 +75,8 @@ func applyNodeStructuralBounds(s *apiextschema.Structural, dt *apiservercel.Decl
 		}
 	}
 
-	// String / format: byte / x-kubernetes-int-or-string bounds
+	// String / format: byte / x-kubernetes-int-or-string bounds.
+	// Preserve SchemaDeclType's tight bounds on enums and fixed-length formats (date, date-time, duration).
 	if s.Type == schemaTypeString || (s.Extensions.XIntOrString && !hasCompositionValidation(vv)) {
 		if vv != nil && vv.MaxLength != nil {
 			dt.MaxElements = *vv.MaxLength
@@ -173,13 +178,15 @@ func NormalizeForCEL(s *apiextschema.Structural) *apiextschema.Structural {
 		synthesizeCompositionBounds(&out)
 	}
 
-	// Untyped {} schema (Type == "" with no composition, properties, items, or additionalProperties)
+	// Untyped {} schema: model.SchemaDeclType returns nil for empty types unless XIntOrString is set,
+	// which makes it emit DynType so CEL expressions can still compile against the field.
 	if out.Type == "" && !out.Extensions.XIntOrString {
 		out.Extensions.XIntOrString = true
 		out.Extensions.XPreserveUnknownFields = true
 	}
 
-	// Boolean additionalProperties: true -> convert to Structural with XIntOrString: true so SchemaDeclType builds a MapType
+	// Boolean additionalProperties: true: model.SchemaDeclType ignores Bool-only additionalProperties,
+	// so attach a synthetic XIntOrString Structural value to force a MapType(string, dyn).
 	if out.AdditionalProperties != nil && out.AdditionalProperties.Bool && out.AdditionalProperties.Structural == nil {
 		out.AdditionalProperties = &apiextschema.StructuralOrBool{
 			Bool: true,
@@ -240,6 +247,10 @@ type compositionBoundsAcc struct {
 	mergedProps        map[string]apiextschema.Structural
 }
 
+// synthesizeCompositionBounds computes worst-case bounds across OpenAPI composition keywords:
+// oneOf/anyOf takes the maximum bound across branches (unbounded if any branch omits a bound),
+// while allOf takes the tightest (minimum) bound across branches. Nested object properties are
+// also merged so CEL can type-check field accesses inside composed schemas.
 func synthesizeCompositionBounds(s *apiextschema.Structural) {
 	if s == nil || s.ValueValidation == nil {
 		return
