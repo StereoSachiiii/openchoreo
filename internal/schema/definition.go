@@ -26,7 +26,7 @@ const (
 // ResolveSectionToStructural converts a SchemaSection into a Kubernetes structural schema.
 // Returns nil if the section is nil or empty.
 func ResolveSectionToStructural(section *v1alpha1.SchemaSection, cfg limits.SchemaDefaults) (*apiextschema.Structural, error) {
-	eff, err := NewEffectiveSection(section, cfg)
+	eff, err := NewBoundedSection(section, cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -39,7 +39,7 @@ func ResolveSectionToStructural(section *v1alpha1.SchemaSection, cfg limits.Sche
 // ResolveSectionToBundle converts a SchemaSection into both structural and JSON schema formats.
 // Returns nil for both if the section is nil or empty.
 func ResolveSectionToBundle(section *v1alpha1.SchemaSection, cfg limits.SchemaDefaults) (*apiextschema.Structural, *extv1.JSONSchemaProps, error) {
-	eff, err := NewEffectiveSection(section, cfg)
+	eff, err := NewBoundedSection(section, cfg)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -59,7 +59,7 @@ func ResolveSectionToBundle(section *v1alpha1.SchemaSection, cfg limits.SchemaDe
 
 // SectionToJSONSchema converts a SchemaSection to JSON Schema for API responses.
 func SectionToJSONSchema(section *v1alpha1.SchemaSection, cfg limits.SchemaDefaults) (*extv1.JSONSchemaProps, error) {
-	eff, err := NewEffectiveSection(section, cfg)
+	eff, err := NewBoundedSection(section, cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -85,7 +85,7 @@ func SectionToJSONSchema(section *v1alpha1.SchemaSection, cfg limits.SchemaDefau
 // SectionToRawJSONSchema converts a SchemaSection to a raw map for API responses.
 // This preserves vendor extensions (x-*) that are lost when converting through extv1.JSONSchemaProps.
 func SectionToRawJSONSchema(section *v1alpha1.SchemaSection, cfg limits.SchemaDefaults) (map[string]any, error) {
-	eff, err := NewEffectiveSection(section, cfg)
+	eff, err := NewBoundedSection(section, cfg)
 	if err != nil {
 		return nil, err
 	}

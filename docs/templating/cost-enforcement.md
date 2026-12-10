@@ -343,7 +343,7 @@ escape hatch for a legitimate template, not a tuning knob.
 ### How platform schema defaults are enforced
 
 When `schemaDefaults.enabled=true`, the injected bounds (`maxItems`, `maxProperties`, `maxLength`)
-are applied through the same in-memory effective schema projection (`internal/schema/effective.go`)
+are applied through the same in-memory effective schema projection (`internal/schema/bounded.go`)
 across all three surfaces so static cost assumptions always match runtime validation:
 
 - **Template admission webhooks (10 CRDs):** Static CEL cost estimation uses the injected bounds
@@ -360,7 +360,7 @@ across all three surfaces so static cost assumptions always match runtime valida
   already-admitted resources; runtime CEL `CostBudget` and `forEach`/`patch` caps remain active.
 
 **Operational trade-offs:**
-- **Applies to all unbounded fields, including `O(1)` copy-through:** Because `schema.Effective`
+- **Applies to all unbounded fields, including `O(1)` copy-through:** Because `schema.BoundedSchema`
   operates on the schema without inspecting CEL expressions, enabling `schemaDefaults.enabled=true`
   caps every unbounded string/array/map — including large pass-through blobs (for example, an
   inline Nginx config copied straight into a `ConfigMap`). By contrast, leaving

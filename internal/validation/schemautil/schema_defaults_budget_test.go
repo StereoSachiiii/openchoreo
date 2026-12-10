@@ -37,7 +37,7 @@ func TestSchemaDefaults_BudgetFitInEnforceMode(t *testing.T) {
 			},
 		}
 
-		eff, err := schema.NewEffective(rawSchema, calibrated)
+		eff, err := schema.NewBoundedSchema(rawSchema, calibrated)
 		require.NoError(t, err)
 		st, err := eff.Structural()
 		require.NoError(t, err)
@@ -65,7 +65,7 @@ func TestSchemaDefaults_BudgetFitInEnforceMode(t *testing.T) {
 			},
 		}
 
-		eff, err := schema.NewEffective(rawSchema, calibrated)
+		eff, err := schema.NewBoundedSchema(rawSchema, calibrated)
 		require.NoError(t, err)
 		st, err := eff.Structural()
 		require.NoError(t, err)

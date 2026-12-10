@@ -81,8 +81,8 @@ func ExtractAndValidateSchemas(
 	basePath *field.Path,
 	cfg limits.SchemaDefaults,
 ) (*apiextschema.Structural, *apiextschema.Structural, admission.Warnings, field.ErrorList) {
-	paramStructural, appliedMsgs, allErrs := extractEffectiveSection(parameters, basePath.Child("parameters"), "parameters", cfg)
-	envStructural, envMsgs, envErrs := extractEffectiveSection(environmentConfigs, basePath.Child("environmentConfigs"), "environmentConfigs", limits.DefaultSchemaDefaults())
+	paramStructural, appliedMsgs, allErrs := extractBoundedSection(parameters, basePath.Child("parameters"), "parameters", cfg)
+	envStructural, envMsgs, envErrs := extractBoundedSection(environmentConfigs, basePath.Child("environmentConfigs"), "environmentConfigs", limits.DefaultSchemaDefaults())
 
 	appliedMsgs = append(appliedMsgs, envMsgs...)
 	allErrs = append(allErrs, envErrs...)
@@ -92,7 +92,7 @@ func ExtractAndValidateSchemas(
 	return paramStructural, envStructural, aggregateBoundWarnings(appliedMsgs), allErrs
 }
 
-func extractEffectiveSection(
+func extractBoundedSection(
 	section *v1alpha1.SchemaSection,
 	sectionPath *field.Path,
 	label string,
@@ -101,7 +101,7 @@ func extractEffectiveSection(
 	if section == nil || section.OpenAPIV3Schema == nil || len(section.OpenAPIV3Schema.Raw) == 0 {
 		return nil, nil, nil
 	}
-	eff, err := schema.NewEffectiveSection(section, cfg)
+	eff, err := schema.NewBoundedSection(section, cfg)
 	if err != nil {
 		return nil, nil, field.ErrorList{field.Invalid(
 			sectionPath, omitValue, fmt.Sprintf("failed to parse %s schema: %v", label, err))}

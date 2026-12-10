@@ -320,7 +320,7 @@ func (v *Validator) validateParamsAgainstSchema(
 		return allErrs
 	}
 
-	eff, err := schema.NewEffectiveSection(schemaSection, v.schemaDefaults)
+	eff, err := schema.NewBoundedSection(schemaSection, v.schemaDefaults)
 	if err != nil {
 		return append(allErrs, field.Invalid(fieldPath, omitValue,
 			fmt.Sprintf("%s snapshot has invalid schema definition: %v", schemaOwner, err)))

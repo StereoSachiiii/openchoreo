@@ -113,7 +113,7 @@ func (v *Validator) validateParametersAgainstSnapshot(rr *openchoreodevv1alpha1.
 
 	fieldPath := field.NewPath("spec", "parameters")
 
-	eff, err := schema.NewEffectiveSection(section, v.schemaDefaults)
+	eff, err := schema.NewBoundedSection(section, v.schemaDefaults)
 	if err != nil {
 		return field.ErrorList{field.Invalid(fieldPath, omitValue,
 			fmt.Sprintf("ResourceType snapshot has invalid parameters schema: %v", err))}

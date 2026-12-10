@@ -18,7 +18,7 @@ import (
 // OpenAPIV3ToStructural resolves $refs, applies platform defaults if enabled, and converts an openAPIV3Schema to a
 // Kubernetes structural schema. Used by webhooks and pipeline for validation and defaulting.
 func OpenAPIV3ToStructural(rawSchema map[string]any, cfg limits.SchemaDefaults) (*apiextschema.Structural, error) {
-	eff, err := NewEffective(rawSchema, cfg)
+	eff, err := NewBoundedSchema(rawSchema, cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -31,7 +31,7 @@ func OpenAPIV3ToStructural(rawSchema map[string]any, cfg limits.SchemaDefaults) 
 // OpenAPIV3ToJSONSchema resolves $refs, applies platform defaults if enabled, and converts an openAPIV3Schema to
 // v1 JSONSchemaProps for API responses.
 func OpenAPIV3ToJSONSchema(rawSchema map[string]any, cfg limits.SchemaDefaults) (*extv1.JSONSchemaProps, error) {
-	eff, err := NewEffective(rawSchema, cfg)
+	eff, err := NewBoundedSchema(rawSchema, cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -44,7 +44,7 @@ func OpenAPIV3ToJSONSchema(rawSchema map[string]any, cfg limits.SchemaDefaults) 
 // OpenAPIV3ToResolvedSchema resolves $refs, applies platform defaults if enabled, and removes $defs,
 // returning the resolved schema as a raw map. Preserves vendor extensions (x-*).
 func OpenAPIV3ToResolvedSchema(rawSchema map[string]any, cfg limits.SchemaDefaults) (map[string]any, error) {
-	eff, err := NewEffective(rawSchema, cfg)
+	eff, err := NewBoundedSchema(rawSchema, cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -55,9 +55,9 @@ func OpenAPIV3ToResolvedSchema(rawSchema map[string]any, cfg limits.SchemaDefaul
 }
 
 // OpenAPIV3ToStructuralAndJSONSchema returns both structural and JSON schema formats
-// from an openAPIV3Schema in one pass using the single Effective entry point.
+// from an openAPIV3Schema in one pass using the single BoundedSchema entry point.
 func OpenAPIV3ToStructuralAndJSONSchema(rawSchema map[string]any, cfg limits.SchemaDefaults) (*apiextschema.Structural, *extv1.JSONSchemaProps, error) {
-	eff, err := NewEffective(rawSchema, cfg)
+	eff, err := NewBoundedSchema(rawSchema, cfg)
 	if err != nil {
 		return nil, nil, err
 	}

@@ -57,7 +57,7 @@ func TestEffective_ParityContract(t *testing.T) {
 
 	t.Run("when Enabled is false, zero bounds injected and applied is empty", func(t *testing.T) {
 		cfg := limits.SchemaDefaults{Enabled: false}
-		eff, err := schema.NewEffective(rawComplexSchema, cfg)
+		eff, err := schema.NewBoundedSchema(rawComplexSchema, cfg)
 		require.NoError(t, err)
 
 		assert.Empty(t, eff.Applied())
@@ -80,7 +80,7 @@ func TestEffective_ParityContract(t *testing.T) {
 			MaxProperties: 50,
 			MaxLength:     1024,
 		}
-		eff, err := schema.NewEffective(rawComplexSchema, cfg)
+		eff, err := schema.NewBoundedSchema(rawComplexSchema, cfg)
 		require.NoError(t, err)
 
 		applied := eff.Applied()
@@ -163,7 +163,7 @@ func TestInjectDefaultBounds_AllOfFormatsAndIntMinBounds(t *testing.T) {
 		},
 	}
 
-	eff, err := schema.NewEffective(raw, cfg)
+	eff, err := schema.NewBoundedSchema(raw, cfg)
 	require.NoError(t, err)
 	out := eff.Raw()
 	props := out["properties"].(map[string]any)

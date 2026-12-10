@@ -35,7 +35,7 @@ func validateValues(section *v1alpha1.SchemaSection, raw *runtime.RawExtension, 
 		return false, nil
 	}
 
-	eff, err := schema.NewEffectiveSection(section, cfg)
+	eff, err := schema.NewBoundedSection(section, cfg)
 	if err != nil {
 		return false, fmt.Errorf("invalid schema: %w", err)
 	}
