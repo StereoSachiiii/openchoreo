@@ -493,6 +493,36 @@ func TestOptionalAndMergeDoNotBypassUnboundedChecks(t *testing.T) {
 	assert.Equal(t, uint64(math.MaxUint64), mergedUnbounded.Max, "oc_merge(metadata.annotations, {}).map(...) must remain unbounded")
 }
 
+func TestDynErasedFieldAccessFailsClosed(t *testing.T) {
+	params := apiservercel.NewObjectType("Parameters", map[string]*apiservercel.DeclField{
+		"hosts": {Type: apiservercel.NewListType(apiservercel.NewSimpleTypeWithMinSize("string", types.StringType, nil, 1), 50)},
+	})
+	roots := map[string]*apiservercel.DeclType{"parameters": params}
+	provider := apiservercel.NewDeclTypeProvider(params)
+	baseEnv := mustBaseEnv(t)
+	providerOpts, err := provider.EnvOptions(baseEnv.CELTypeProvider())
+	require.NoError(t, err)
+	env, err := baseEnv.Extend(append(providerOpts, cel.Variable("parameters", params.CelType()))...)
+	require.NoError(t, err)
+
+	est := NewSpecEstimator(roots)
+
+	// dyn(parameters.hosts) preserves the declared bound of 50.
+	bound, _ := est.EstimateCollectionSize(env, `${dyn(parameters.hosts)}`)
+	assert.Equal(t, uint64(50), bound, "dyn(parameters.hosts) should preserve declared maxItems")
+
+	// dyn(parameters).hosts erases DeclType before .hosts is selected and must fail closed (unbounded).
+	erasedBound, _ := est.EstimateCollectionSize(env, `${dyn(parameters).hosts}`)
+	assert.Equal(t, uint64(math.MaxUint64), erasedBound, "dyn(parameters).hosts forEach must fail closed as unbounded")
+
+	// Iterating dyn(parameters).hosts must also fail closed (unbounded cost).
+	ast, issues := env.Compile(`dyn(parameters).hosts.all(h, h.startsWith("https://"))`)
+	require.NoError(t, issues.Err())
+	iterCost, err := env.EstimateCost(ast, newDeclTypeCostEstimator(roots))
+	require.NoError(t, err)
+	assert.Equal(t, uint64(math.MaxUint64), iterCost.Max, "dyn(parameters).hosts.all(...) must fail closed as unbounded")
+}
+
 func mustBaseEnv(t *testing.T) *cel.Env {
 	t.Helper()
 	env, err := cel.NewEnv(append(template.BaseCELExtensions(limits.CELExecutionLimits{}), EnvOptions())...)
