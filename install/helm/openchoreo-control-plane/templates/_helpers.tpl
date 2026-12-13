@@ -400,3 +400,21 @@ Common schemaDefaults command line flags shared between controller-manager and o
 {{- end }}
 {{- end }}
 {{- end }}
+
+{{/*
+CEL cost command line flags for the controller-manager. A null value is omitted so the
+controller's built-in default (or env var) applies. int64: Helm decodes numbers as float64,
+and a bare render emits 2e+06, which the controller's uint64 flag parser rejects.
+*/}}
+{{- define "openchoreo-control-plane.celCostArgs" -}}
+{{- $m := .Values.controllerManager.manager -}}
+{{- range $key, $flag := dict "celCostLimit" "cel-cost-limit" "celBudgetFactor" "cel-budget-factor" "celForEachLimit" "cel-foreach-limit" "celPatchLimit" "cel-patch-limit" "celListsRangeLimit" "cel-lists-range-limit" }}
+{{- $v := index $m $key }}
+{{- if not (kindIs "invalid" $v) }}
+- --{{ $flag }}={{ int64 $v }}
+{{- end }}
+{{- end }}
+{{- if not (kindIs "invalid" $m.celCostMode) }}
+- --cel-cost-mode={{ $m.celCostMode }}
+{{- end }}
+{{- end }}
