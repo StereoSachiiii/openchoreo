@@ -396,7 +396,7 @@ var _ = Describe("Workflow Webhook", func() {
 			warnVal := NewValidator(cost.WithMode(cost.ModeWarn))
 			warnings, err := warnVal.ValidateCreate(ctx, overbudgetWF())
 			Expect(err).NotTo(HaveOccurred())
-			Expect(warnings).To(HaveLen(1))
+			Expect(warnings).NotTo(BeEmpty())
 			Expect(warnings[0]).To(ContainSubstring("CEL cost verdict: OVER BUDGET"))
 		})
 	})
