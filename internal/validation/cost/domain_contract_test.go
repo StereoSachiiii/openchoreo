@@ -15,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 
 	"github.com/openchoreo/openchoreo/api/v1alpha1"
+	"github.com/openchoreo/openchoreo/internal/limits"
 	"github.com/openchoreo/openchoreo/internal/validation/component"
 	"github.com/openchoreo/openchoreo/internal/validation/cost"
 	"github.com/openchoreo/openchoreo/internal/validation/endpoint"
@@ -149,14 +150,14 @@ func runDomainEstimatorContract(t *testing.T, spec domainContractSpec) {
 	})
 
 	t.Run("CustomCostLimit_ScalesExpressionLimitAndBudget", func(t *testing.T) {
-		tightChecker := newChecker(cost.ModeEnforce, cost.WithExpressionLimit(1_000_000))
+		tightChecker := newChecker(cost.ModeEnforce, cost.WithLimits(limits.CELExecutionLimits{ExpressionLimit: 1_000_000}))
 		_, err := tightChecker.CheckCreate(ctx, spec.kind, objectName(spec.between1MAnd2M.object), estFor(spec.between1MAnd2M))
 		require.Error(t, err, "fixture between1MAnd2M must exceed a 1,000,000 expression ceiling")
 
-		defaultChecker := newChecker(cost.ModeEnforce, cost.WithExpressionLimit(0))
+		defaultChecker := newChecker(cost.ModeEnforce, cost.WithLimits(limits.CELExecutionLimits{ExpressionLimit: 0}))
 		warnings, err := defaultChecker.CheckCreate(ctx, spec.kind, objectName(spec.between1MAnd2M.object), estFor(spec.between1MAnd2M))
 		assert.NoError(t, err,
-			"dual-budget drift: estimator must honor cost.WithExpressionLimit and default 2,000,000 ceiling")
+			"dual-budget drift: estimator must honor cost.WithLimits and default 2,000,000 ceiling")
 		assert.Empty(t, warnings)
 	})
 

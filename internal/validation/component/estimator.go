@@ -6,7 +6,6 @@ package component
 
 import (
 	"fmt"
-	"strings"
 
 	"github.com/google/cel-go/cel"
 	apiextschema "k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
@@ -147,15 +146,9 @@ func addResourceTemplateWithPath(
 	r := est.Resource(res.ID)
 	r.AddWhen(baseEnv, resPath+".includeWhen", res.IncludeWhen)
 
-	bodyEnv := baseEnv
-	if res.ForEach != "" {
-		var loop cost.LoopInfo
-		var err error
-		bodyEnv, loop, err = resolveForEachLoop(est, baseEnv, typeProvider, res.ID, res.ForEach, res.Var, resPath+".forEach")
-		if err != nil {
-			return err
-		}
-		r.SetLoop(loop)
+	bodyEnv, _, err := applyForEachLoop(r, baseEnv, typeProvider, res.ID, res.ForEach, res.Var, resPath+".forEach")
+	if err != nil {
+		return err
 	}
 	r.AddTemplate(bodyEnv, resPath+".template", res.Template)
 	return nil
@@ -169,17 +162,9 @@ func addTraitPatch(
 	id string,
 ) error {
 	r := est.Resource(id)
-	bodyEnv := baseEnv
-	var forEachBound uint64 = 1
-	if patch.ForEach != "" {
-		var loop cost.LoopInfo
-		var err error
-		bodyEnv, loop, err = resolveForEachLoop(est, baseEnv, typeProvider, id, patch.ForEach, patch.Var, id+".forEach")
-		if err != nil {
-			return err
-		}
-		r.SetLoop(loop)
-		forEachBound = loop.Bound
+	bodyEnv, forEachBound, err := applyForEachLoop(r, baseEnv, typeProvider, id, patch.ForEach, patch.Var, id+".forEach")
+	if err != nil {
+		return err
 	}
 	est.RecordPatchOps(id, uint64(len(patch.Operations))*forEachBound)
 
@@ -207,15 +192,9 @@ func addTraitRemove(
 	id string,
 ) error {
 	r := est.Resource(id)
-	bodyEnv := baseEnv
-	if remove.ForEach != "" {
-		var loop cost.LoopInfo
-		var err error
-		bodyEnv, loop, err = resolveForEachLoop(est, baseEnv, typeProvider, id, remove.ForEach, remove.Var, id+".forEach")
-		if err != nil {
-			return err
-		}
-		r.SetLoop(loop)
+	bodyEnv, _, err := applyForEachLoop(r, baseEnv, typeProvider, id, remove.ForEach, remove.Var, id+".forEach")
+	if err != nil {
+		return err
 	}
 
 	if remove.Target.Where != "" {
@@ -239,15 +218,9 @@ func addPostRenderValidation(
 	r := est.Resource(id)
 	r.AddWhen(baseEnv, id+".when", prv.When)
 
-	bodyEnv := baseEnv
-	if prv.ForEach != "" {
-		var loop cost.LoopInfo
-		var err error
-		bodyEnv, loop, err = resolveForEachLoop(est, baseEnv, typeProvider, id, prv.ForEach, prv.Var, id+".forEach")
-		if err != nil {
-			return err
-		}
-		r.SetLoop(loop)
+	bodyEnv, _, err := applyForEachLoop(r, baseEnv, typeProvider, id, prv.ForEach, prv.Var, id+".forEach")
+	if err != nil {
+		return err
 	}
 
 	ruleEnv, err := bodyEnv.Extend(cel.Variable("resource", cel.DynType))
@@ -276,54 +249,24 @@ func addEmbeddedTrait(
 	r.AddTemplate(baseEnv, traitPath+".environmentConfigs", trait.EnvironmentConfigs)
 }
 
-// resolveForEachLoop evaluates forEach loop size, bound, and body environment/variable typing.
-func resolveForEachLoop(
-	est *cost.SpecEstimator,
+// applyForEachLoop extends the CEL environment with the loop variable and registers the
+// forEach collection bound and cost on r.
+func applyForEachLoop(
+	r *cost.ResourceScope,
 	baseEnv *cel.Env,
 	typeProvider *apiservercel.DeclTypeProvider,
 	resourceID, rawForEach, loopVar, fieldPath string,
-) (bodyEnv *cel.Env, loop cost.LoopInfo, err error) {
-	bodyEnv = baseEnv
-	loop.Bound = 1
-
+) (*cel.Env, uint64, error) {
 	if rawForEach == "" {
-		return bodyEnv, loop, nil
+		return baseEnv, 1, nil
 	}
-
 	inner := cost.UnwrapCEL(rawForEach)
-
-	forEst := est.EstimateExpr(baseEnv, fieldPath, inner)
-	bound, sizeMissing := est.EstimateCollectionSize(baseEnv, inner)
-	if len(sizeMissing) > 0 {
-		forEst.MissingBounds = append(forEst.MissingBounds, sizeMissing...)
-	}
-	loop.Expr = &forEst
-	loop.Bound = bound
-
-	extEnv, loopVarDeclType, err := extendForEachEnv(baseEnv, typeProvider, inner, loopVar)
+	bodyEnv, loopVarDeclType, err := extendForEachEnv(baseEnv, typeProvider, inner, loopVar)
 	if err != nil {
-		return baseEnv, loop, fmt.Errorf("failed to get resource environment for %s: %w", resourceID, err)
+		return baseEnv, 1, fmt.Errorf("failed to get resource environment for %s: %w", resourceID, err)
 	}
-	bodyEnv = extEnv
-
-	// Preserve schema element bounds (e.g. list<string> maxLength, list<list<T>> maxItems)
-	// when extendForEachEnv fell back to an unbounded scalar/nil DeclType.
-	if elemDT := est.ResolveElemDeclType(inner); elemDT != nil {
-		if loopVarDeclType == nil || (loopVarDeclType == apiservercel.StringType && elemDT.MaxElements > 0) {
-			loopVarDeclType = elemDT
-		}
-	}
-
-	if loopVarDeclType != nil {
-		if loopVar == "" {
-			loopVar = "item"
-		}
-		loop.VarName = loopVar
-		loop.VarType = loopVarDeclType
-		loop.FromSchema = strings.Contains(inner, "parameters.") || strings.Contains(inner, "environmentConfigs.")
-	}
-
-	return bodyEnv, loop, nil
+	bound := r.SetForEach(baseEnv, fieldPath, rawForEach, loopVar, loopVarDeclType)
+	return bodyEnv, bound, nil
 }
 
 func extendForEachEnv(

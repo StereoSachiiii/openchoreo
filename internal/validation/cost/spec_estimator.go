@@ -42,15 +42,6 @@ func newTypedAstNode(t *types.Type) checker.AstNode {
 	return pathAstNode{nodeType: t}
 }
 
-// LoopInfo configures a forEach loop on a ResourceScope.
-type LoopInfo struct {
-	Bound      uint64
-	Expr       *ExpressionEstimate
-	VarName    string
-	VarType    *apiservercel.DeclType
-	FromSchema bool
-}
-
 // SpecEstimator accumulates worst-case CEL compute cost across a template CR spec.
 //
 // It enforces two ceilings (configured via Option):
@@ -74,10 +65,10 @@ func NewSpecEstimator(roots map[string]*apiservercel.DeclType, opts ...Option) *
 	cfg := resolveBudgetConfig(opts)
 	return &SpecEstimator{
 		coster:          newDeclTypeCostEstimator(roots),
-		expressionLimit: cfg.expressionLimit,
+		expressionLimit: cfg.limits.ExpressionLimit,
 		budget:          cfg.budget,
-		forEachLimit:    cfg.forEachLimit,
-		patchLimit:      cfg.patchLimit,
+		forEachLimit:    cfg.limits.ForEachLimit,
+		patchLimit:      cfg.limits.PatchLimit,
 	}
 }
 
@@ -89,19 +80,14 @@ func (e *SpecEstimator) RecordPatchOps(path string, count uint64) {
 	e.totalPatchOps = satAdd(e.totalPatchOps, count)
 }
 
-// EstimateExpr compiles and estimates a single CEL expression directly against env.
-func (e *SpecEstimator) EstimateExpr(env *cel.Env, fieldPath, rawExpr string) ExpressionEstimate {
-	return e.estimateExpr(env, e.coster, fieldPath, rawExpr)
-}
-
-// EstimateCollectionSize computes the worst-case iteration count for a forEach collection expression.
+// estimateCollectionSize computes the worst-case iteration count for a forEach collection expression.
 // Instead of walking the AST by hand, it wraps the expression in `size(<expr>)` and runs cel-go's
 // checker.Cost so cel-go propagates bounds across literals, +, ternaries, comprehensions, and
 // custom functions. A thin interceptor (collectionSizeCapture) reads the computed SizeEstimate of
 // the argument passed to the outer size() call.
 // Fails closed by returning (math.MaxUint64, missing) when the expression cannot be compiled,
 // is not a list/map/dyn collection, or has no resolvable size bound.
-func (e *SpecEstimator) EstimateCollectionSize(env *cel.Env, rawExpr string) (uint64, []MissingBound) {
+func (e *SpecEstimator) estimateCollectionSize(env *cel.Env, rawExpr string) (uint64, []MissingBound) {
 	ast, argID, ok := compileCollectionSize(env, rawExpr)
 	if !ok || e == nil || e.coster == nil {
 		return math.MaxUint64, nil
@@ -403,10 +389,10 @@ type ResourceScope struct {
 	bodyExprs   []ExpressionEstimate
 }
 
-// ResolveElemDeclType walks a select path (including chains of element-preserving calls such as
+// resolveElemDeclType walks a select path (including chains of element-preserving calls such as
 // .filter(), .distinct(), .sort(), .sortBy(), and .reverse()) against rootTypes and returns the
 // collection's ElemType (preserving items.maxLength / inner maxItems / additionalProperties).
-func (e *SpecEstimator) ResolveElemDeclType(rawExpr string) *apiservercel.DeclType {
+func (e *SpecEstimator) resolveElemDeclType(rawExpr string) *apiservercel.DeclType {
 	if e == nil || e.coster == nil {
 		return nil
 	}
@@ -466,14 +452,46 @@ func matchingOpenParen(s string) int {
 	return -1
 }
 
-// SetLoop configures forEach loop expansion and optional loop variable typing for this resource.
-func (r *ResourceScope) SetLoop(loop LoopInfo) {
-	r.hasLoop = true
-	r.loopBound = loop.Bound
-	r.loopExprEst = loop.Expr
-	if loop.VarType != nil && loop.VarName != "" {
-		r.coster = r.est.coster.withRootType(loop.VarName, loop.VarType, loop.FromSchema)
+// SetForEach evaluates a forEach collection expression, records its loop bound and expression
+// cost on this resource, and binds the loop variable onto a child coster for body expressions.
+// Returns the worst-case loop bound (1 if rawExpr is empty, math.MaxUint64 if unbounded).
+func (r *ResourceScope) SetForEach(
+	env *cel.Env,
+	fieldPath, rawExpr, varName string,
+	varType *apiservercel.DeclType,
+) uint64 {
+	if rawExpr == "" {
+		return 1
 	}
+	inner := UnwrapCEL(rawExpr)
+	forEst := r.est.estimateExpr(env, r.est.coster, fieldPath, inner)
+	bound, sizeMissing := r.est.estimateCollectionSize(env, inner)
+	if len(sizeMissing) > 0 {
+		forEst.MissingBounds = append(forEst.MissingBounds, sizeMissing...)
+	}
+	r.hasLoop = true
+	r.loopBound = bound
+	r.loopExprEst = &forEst
+	r.bindLoopVar(inner, varName, varType)
+	return bound
+}
+
+func (r *ResourceScope) bindLoopVar(inner, varName string, varType *apiservercel.DeclType) {
+	// Preserve schema element bounds (e.g. list<string> maxLength, list<list<T>> maxItems)
+	// when the caller's inferred type fell back to an unbounded scalar/nil DeclType.
+	if elemDT := r.est.resolveElemDeclType(inner); elemDT != nil {
+		if varType == nil || (varType == apiservercel.StringType && elemDT.MaxElements > 0) {
+			varType = elemDT
+		}
+	}
+	if varType == nil {
+		return
+	}
+	if varName == "" {
+		varName = "item"
+	}
+	fromSchema := strings.Contains(inner, rootParameters+".") || strings.Contains(inner, rootEnvironmentConfigs+".")
+	r.coster = r.est.coster.withRootType(varName, varType, fromSchema)
 }
 
 // AddWhen adds an unlooped precondition (includeWhen / when).

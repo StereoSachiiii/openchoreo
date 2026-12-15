@@ -137,10 +137,8 @@ func outcomeForError(err error) string {
 type WebhookCostChecker struct {
 	mode           Mode
 	timeout        time.Duration
-	exprLimit      uint64
+	limits         limits.CELExecutionLimits
 	budget         uint64
-	forEachLimit   uint64
-	patchLimit     uint64
 	sem            chan struct{}
 	schemaDefaults limits.SchemaDefaults
 }
@@ -161,10 +159,8 @@ func NewWebhookCostChecker(opts ...Option) *WebhookCostChecker {
 	return &WebhookCostChecker{
 		mode:           mode,
 		timeout:        timeout,
-		exprLimit:      cfg.expressionLimit,
+		limits:         cfg.limits,
 		budget:         cfg.budget,
-		forEachLimit:   cfg.forEachLimit,
-		patchLimit:     cfg.patchLimit,
 		sem:            make(chan struct{}, defaultMaxConcurrentEstimations),
 		schemaDefaults: cfg.schemaDefaults,
 	}
@@ -180,10 +176,8 @@ func (c *WebhookCostChecker) SchemaDefaults() limits.SchemaDefaults {
 
 func (c *WebhookCostChecker) estOptions() []Option {
 	return []Option{
-		WithExpressionLimit(c.exprLimit),
+		WithLimits(c.limits),
 		WithBudget(c.budget),
-		WithForEachLimit(c.forEachLimit),
-		WithPatchLimit(c.patchLimit),
 	}
 }
 

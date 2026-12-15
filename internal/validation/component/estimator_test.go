@@ -14,6 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 
 	"github.com/openchoreo/openchoreo/api/v1alpha1"
+	"github.com/openchoreo/openchoreo/internal/limits"
 	"github.com/openchoreo/openchoreo/internal/validation/component"
 	"github.com/openchoreo/openchoreo/internal/validation/cost"
 )
@@ -262,7 +263,7 @@ func TestTemplateAggregator_ForEachAndBudget(t *testing.T) {
 		}
 
 		// 2 ops * 3 maxItems = 6 > patchLimit 5
-		est, err := component.EstimateTrait(spec, paramSchema, nil, cost.WithPatchLimit(5))
+		est, err := component.EstimateTrait(spec, paramSchema, nil, cost.WithLimits(limits.CELExecutionLimits{PatchLimit: 5}))
 		require.NoError(t, err)
 		assert.Equal(t, cost.VerdictOverBudget, est.Verdict)
 		require.NotEmpty(t, est.Violations)

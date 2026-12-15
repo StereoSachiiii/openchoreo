@@ -65,11 +65,10 @@ func TestSpecEstimator_Looped(t *testing.T) {
 	est := NewSpecEstimator(roots, WithBudget(1000))
 	r := est.Resource("worker")
 
-	forExpr := est.EstimateExpr(env, "spec.resources[worker].forEach", "'a,b,c'.split(',')")
-	r.SetLoop(LoopInfo{
-		Bound: 10,
-		Expr:  &forExpr,
-	})
+	forExpr := est.estimateExpr(env, est.coster, "spec.resources[worker].forEach", "'a,b,c'.split(',')")
+	r.hasLoop = true
+	r.loopBound = 10
+	r.loopExprEst = &forExpr
 
 	r.AddExpr(env, "spec.resources[worker].name", "1 + 2")
 
@@ -90,7 +89,8 @@ func TestSpecEstimator_Uint64SaturationIsOverBudgetNotUnknown(t *testing.T) {
 	// End-to-end via SpecEstimator: saturating loop multiplication produces VerdictOverBudget.
 	est := NewSpecEstimator(nil, WithBudget(1000))
 	r := est.Resource("huge")
-	r.SetLoop(LoopInfo{Bound: math.MaxUint64 / 2})
+	r.hasLoop = true
+	r.loopBound = math.MaxUint64 / 2
 	r.bodyExprs = append(r.bodyExprs, ExpressionEstimate{
 		FieldPath:  "resources[huge].template.a",
 		Expression: "1 + 1",
@@ -112,7 +112,8 @@ func TestSpecEstimator_ForEachRenderCapBreachIsOverBudgetWithDiagnostic(t *testi
 	// 9 resources * 1500 expansions = 13500 > DefaultCELForEachLimit (10000), all cheap expressions.
 	for i := range 9 {
 		r := est.Resource(ItemPath("res", i, ""))
-		r.SetLoop(LoopInfo{Bound: 1500})
+		r.hasLoop = true
+		r.loopBound = 1500
 		r.AddExpr(env, ItemPath("resources", i, "")+".template.name", "'x'")
 	}
 
@@ -140,9 +141,11 @@ func TestSpecEstimator_UnboundedForEachMarksLoopExprOverBudgetForRatchet(t *test
 	raNew := newEst.Resource("res-a")
 	raNew.AddExpr(env, "resources[res-a].template.x", "undefinedVar")
 	rb := newEst.Resource("res-b")
-	forExpr := newEst.EstimateExpr(env, "resources[res-b].forEach", "'a,b'.split(',')")
+	forExpr := newEst.estimateExpr(env, newEst.coster, "resources[res-b].forEach", "'a,b'.split(',')")
 	require.Equal(t, VerdictWithinBudget, forExpr.Verdict)
-	rb.SetLoop(LoopInfo{Bound: math.MaxUint64, Expr: &forExpr})
+	rb.hasLoop = true
+	rb.loopBound = math.MaxUint64
+	rb.loopExprEst = &forExpr
 	newRes := newEst.Result()
 
 	// Loop expression itself must be marked VerdictOverBudget (unbounded) so the ratchet rejects the new unbounded forEach.
@@ -197,7 +200,7 @@ func TestSpecEstimator_EstimateCollectionSizeAndMissingBounds(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			bound, missing := est.EstimateCollectionSize(env, tc.expr)
+			bound, missing := est.estimateCollectionSize(env, tc.expr)
 			assert.Equal(t, tc.wantBound, bound)
 			if tc.wantMissing {
 				require.NotEmpty(t, missing)
@@ -217,7 +220,9 @@ func TestSpecEstimator_EdgeCasesAndTimeoutOutcome(t *testing.T) {
 	est := NewSpecEstimator(nil, WithBudget(10_000_000))
 	r1 := est.Resource("bounded")
 	r1Expr := ExpressionEstimate{FieldPath: "resources[bounded].forEach", Expression: "parameters.small", Cost: 1, Verdict: VerdictWithinBudget}
-	r1.SetLoop(LoopInfo{Bound: 10, Expr: &r1Expr})
+	r1.hasLoop = true
+	r1.loopBound = 10
+	r1.loopExprEst = &r1Expr
 
 	r2 := est.Resource("unbounded")
 	r2Expr := ExpressionEstimate{
@@ -232,7 +237,9 @@ func TestSpecEstimator_EdgeCasesAndTimeoutOutcome(t *testing.T) {
 			AssumedValue: 524287,
 		}},
 	}
-	r2.SetLoop(LoopInfo{Bound: 524287, Expr: &r2Expr})
+	r2.hasLoop = true
+	r2.loopBound = 524287
+	r2.loopExprEst = &r2Expr
 
 	res := est.Result()
 	require.Len(t, res.Violations, 1)
@@ -287,7 +294,7 @@ func TestSpecEstimator_EdgeCasesAndTimeoutOutcome(t *testing.T) {
 }
 
 func TestSpecEstimatorRecordPatchOps(t *testing.T) {
-	est := NewSpecEstimator(nil, WithPatchLimit(5))
+	est := NewSpecEstimator(nil, WithLimits(limits.CELExecutionLimits{PatchLimit: 5}))
 	est.RecordPatchOps("patches[0]", 3)
 	est.RecordPatchOps("patches[1]", 2)
 	within := est.Result()
@@ -318,13 +325,13 @@ func TestResolveElemDeclType_PreservingChains(t *testing.T) {
 		`${parameters.hosts.filter(h, h != "")}`,
 		`${parameters.hosts.filter(h, h.startsWith("https://")).distinct().sort()}`,
 	} {
-		elem := est.ResolveElemDeclType(expr)
+		elem := est.resolveElemDeclType(expr)
 		require.NotNil(t, elem, "expected ElemType for %s", expr)
 		assert.Equal(t, int64(50), elem.MaxElements, "expected preserved maxLength for %s", expr)
 	}
 
 	// Element-transforming .map() must NOT pretend to keep the source element type.
-	assert.Nil(t, est.ResolveElemDeclType(`${parameters.hosts.map(h, size(h))}`))
+	assert.Nil(t, est.resolveElemDeclType(`${parameters.hosts.map(h, size(h))}`))
 }
 
 func TestRegressions_SaturatedTemplateBlocksNewWork(t *testing.T) {

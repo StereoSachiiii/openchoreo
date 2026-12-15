@@ -20,31 +20,9 @@ func WithBudget(budget uint64) Option {
 	return func(c *budgetConfig) { c.budget = budget }
 }
 
-// WithExpressionLimit sets the per-expression cost ceiling. Zero means DefaultCELExpressionLimit.
-func WithExpressionLimit(limit uint64) Option {
-	return func(c *budgetConfig) { c.expressionLimit = limit }
-}
-
-// WithForEachLimit sets the cumulative forEach expansion cap per render.
-// Zero means DefaultCELForEachLimit.
-func WithForEachLimit(limit uint64) Option {
-	return func(c *budgetConfig) { c.forEachLimit = limit }
-}
-
-// WithPatchLimit sets the cumulative trait patch operations cap per render.
-// Zero means DefaultCELPatchLimit.
-func WithPatchLimit(limit uint64) Option {
-	return func(c *budgetConfig) { c.patchLimit = limit }
-}
-
 // WithLimits applies the static CEL execution limits (expression limit, budget factor, forEach limit, patch limit) from cfg.
 func WithLimits(cfg limits.CELExecutionLimits) Option {
-	return func(c *budgetConfig) {
-		c.expressionLimit = cfg.ExpressionLimit
-		c.budgetFactor = cfg.BudgetFactor
-		c.forEachLimit = cfg.ForEachLimit
-		c.patchLimit = cfg.PatchLimit
-	}
+	return func(c *budgetConfig) { c.limits = cfg }
 }
 
 // WithMode sets the webhook enforcement mode (off, warn, or enforce).
@@ -66,38 +44,22 @@ func WithSchemaDefaults(cfg limits.SchemaDefaults) Option {
 
 // budgetConfig holds the resolved ceilings and webhook checker settings.
 type budgetConfig struct {
-	expressionLimit uint64
-	budgetFactor    uint64
-	budget          uint64
-	forEachLimit    uint64
-	patchLimit      uint64
-	mode            Mode
-	timeout         time.Duration
-	schemaDefaults  limits.SchemaDefaults
+	limits         limits.CELExecutionLimits
+	budget         uint64
+	mode           Mode
+	timeout        time.Duration
+	schemaDefaults limits.SchemaDefaults
 }
 
-// resolveBudgetConfig applies opts and fills in defaults:
-//   - expressionLimit defaults to DefaultCELExpressionLimit;
-//   - budgetFactor defaults to DefaultCELBudgetFactor;
-//   - budget defaults to limits.ReconcileBudget(expressionLimit, budgetFactor);
-//   - forEachLimit defaults to DefaultCELForEachLimit.
+// resolveBudgetConfig applies opts and fills in defaults via limits.CELExecutionLimits.Resolve.
 func resolveBudgetConfig(opts []Option) budgetConfig {
 	var c budgetConfig
 	for _, opt := range opts {
 		opt(&c)
 	}
-	resolved := (limits.CELExecutionLimits{
-		ExpressionLimit: c.expressionLimit,
-		BudgetFactor:    c.budgetFactor,
-		ForEachLimit:    c.forEachLimit,
-		PatchLimit:      c.patchLimit,
-	}).Resolve()
-	c.expressionLimit = resolved.ExpressionLimit
-	c.budgetFactor = resolved.BudgetFactor
-	c.forEachLimit = resolved.ForEachLimit
-	c.patchLimit = resolved.PatchLimit
+	c.limits = c.limits.Resolve()
 	if c.budget == 0 {
-		c.budget = resolved.RenderBudget()
+		c.budget = c.limits.RenderBudget()
 	}
 	return c
 }

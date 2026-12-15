@@ -15,6 +15,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 
 	"github.com/openchoreo/openchoreo/api/v1alpha1"
+	"github.com/openchoreo/openchoreo/internal/limits"
 	"github.com/openchoreo/openchoreo/internal/validation/cost"
 	"github.com/openchoreo/openchoreo/internal/webhook/clustercomponenttype"
 	"github.com/openchoreo/openchoreo/internal/webhook/clusterendpointtype"
@@ -240,13 +241,13 @@ func TestAllTemplateWebhooks_CostWiringGuardrail(t *testing.T) {
 			assert.Contains(t, err.Error(), "CEL cost ratchet violated")
 
 			midObj := tc.makeObject(secMid)
-			tightVal := tc.newValidator(cost.ModeEnforce, cost.WithExpressionLimit(1_000_000))
+			tightVal := tc.newValidator(cost.ModeEnforce, cost.WithLimits(limits.CELExecutionLimits{ExpressionLimit: 1_000_000}))
 			_, err = tightVal.ValidateCreate(ctx, midObj)
-			require.Error(t, err, "%s mid-cost fixture (~1.5M) must fail at 1M expression limit", tc.name)
+			require.Error(t, err, "%s mid-cost fixture (~1.5M) must fail at tightened 1M expression limit", tc.name)
 
 			_, err = defaultVal.ValidateCreate(ctx, midObj)
 			assert.NoError(t, err,
-				"%s webhook dual-budget drift: default 2M expression limit must admit ~1.5M fixture", tc.name)
+				"%s webhook dual-budget drift: NewValidator must honor default 2,000,000 expression limit", tc.name)
 		})
 	}
 }

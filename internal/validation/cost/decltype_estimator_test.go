@@ -515,10 +515,10 @@ func TestDynUnwrapsRealBoundsAndFailsClosedWhenUnbounded(t *testing.T) {
 	est := NewSpecEstimator(roots)
 
 	// dyn(parameters.hosts) and dyn(parameters).hosts both unwrap to parameters.hosts (maxItems: 50).
-	bound, _ := est.EstimateCollectionSize(env, `${dyn(parameters.hosts)}`)
+	bound, _ := est.estimateCollectionSize(env, `${dyn(parameters.hosts)}`)
 	assert.Equal(t, uint64(50), bound, "dyn(parameters.hosts) should preserve declared maxItems")
 
-	unwrappedBound, _ := est.EstimateCollectionSize(env, `${dyn(parameters).hosts}`)
+	unwrappedBound, _ := est.estimateCollectionSize(env, `${dyn(parameters).hosts}`)
 	assert.Equal(t, uint64(50), unwrappedBound, "dyn(parameters).hosts should unwrap to parameters.hosts maxItems")
 
 	ast, issues := env.Compile(`dyn(parameters).hosts.all(h, h.startsWith("https://"))`)
