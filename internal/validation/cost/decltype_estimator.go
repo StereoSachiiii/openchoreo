@@ -6,10 +6,12 @@ package cost
 import (
 	"fmt"
 	"math"
+	"slices"
 
 	"github.com/google/cel-go/cel"
 	"github.com/google/cel-go/checker"
 	celast "github.com/google/cel-go/common/ast"
+	"github.com/google/cel-go/common/operators"
 	"github.com/google/cel-go/common/types"
 	apiservercel "k8s.io/apiserver/pkg/cel"
 
@@ -61,6 +63,8 @@ const (
 	assumedStringLength uint64 = uint64(limits.MaxKubernetesNameLength)
 
 	dnsLabelMaxLength uint64 = uint64(limits.MaxDNSLabelLength)
+
+	pathSegItems = "@items"
 )
 
 // newDeclTypeCostEstimator creates a size and cost estimator backed by the registered DeclTypes.
@@ -121,6 +125,11 @@ func (e *declTypeCostEstimator) EstimateSize(element checker.AstNode) *checker.S
 	}
 
 	path := element.Path()
+	if len(path) == 0 || (path[0] != "resource" && e.rootTypes[path[0]] == nil) {
+		if recovered := extractExprPath(element.Expr()); len(recovered) > 0 {
+			path = recovered
+		}
+	}
 	if len(path) == 0 {
 		return estimateUnpathedNodeSize(element)
 	}
@@ -265,7 +274,7 @@ func stepDeclType(node *apiservercel.DeclType, segment string) *apiservercel.Dec
 		return node
 	}
 	switch segment {
-	case "@items", "@values":
+	case pathSegItems, "@values":
 		return node.ElemType
 	case "@keys", "@indices":
 		return node.KeyType
@@ -387,7 +396,7 @@ func formatPathsAndLimit(root string, path []string, node *apiservercel.DeclType
 	yamlPath := fmt.Sprintf("spec.%s.openAPIV3Schema", root)
 	for _, seg := range path[1:] {
 		switch seg {
-		case "@items":
+		case pathSegItems:
 			fieldPath += "[]"
 			yamlPath += ".items"
 		case "@values":
@@ -474,7 +483,7 @@ func (e *declTypeCostEstimator) EstimateCallCost(function, overloadID string, ta
 	case "_+_":
 		return estimateStringConcat(overloadID, args)
 
-	case "_?._":
+	case operators.OptSelect:
 		return e.estimateOptionalSelect(args)
 
 	case "orValue":
@@ -595,7 +604,7 @@ func (e *declTypeCostEstimator) listArgStringBytes(arg checker.AstNode) uint64 {
 	}
 	elemBytes := defaultStringArgBytes
 	if path := arg.Path(); len(path) > 0 {
-		itemPath := append(append([]string(nil), path...), "@items")
+		itemPath := append(append([]string(nil), path...), pathSegItems)
 		if sz := e.EstimateSize(pathAstNode{pathParts: itemPath, nodeType: types.StringType}); sz != nil {
 			elemBytes = sz.Max
 		}
@@ -626,14 +635,37 @@ func extractExprPath(expr celast.Expr) []string {
 		switch expr.Kind() {
 		case celast.IdentKind:
 			rev = append(rev, expr.AsIdent())
-			for i, j := 0, len(rev)-1; i < j; i, j = i+1, j-1 {
-				rev[i], rev[j] = rev[j], rev[i]
-			}
+			slices.Reverse(rev)
 			return rev
 		case celast.SelectKind:
 			sel := expr.AsSelect()
 			rev = append(rev, sel.FieldName())
 			expr = sel.Operand()
+		case celast.CallKind:
+			call := expr.AsCall()
+			fn, args := call.FunctionName(), call.Args()
+			switch {
+			case !call.IsMemberFunction() && fn == "dyn" && len(args) == 1:
+				expr = args[0]
+			case fn == operators.OptSelect && len(args) == 2 && args[1].Kind() == celast.LiteralKind:
+				field, ok := args[1].AsLiteral().Value().(string)
+				if !ok || field == "" {
+					return nil
+				}
+				rev = append(rev, field)
+				expr = args[0]
+			case (fn == operators.Index || fn == operators.OptIndex) && len(args) == 2:
+				seg := pathSegItems
+				if args[1].Kind() == celast.LiteralKind {
+					if key, ok := args[1].AsLiteral().Value().(string); ok && key != "" {
+						seg = key
+					}
+				}
+				rev = append(rev, seg)
+				expr = args[0]
+			default:
+				return nil
+			}
 		default:
 			return nil
 		}

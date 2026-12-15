@@ -493,34 +493,55 @@ func TestOptionalAndMergeDoNotBypassUnboundedChecks(t *testing.T) {
 	assert.Equal(t, uint64(math.MaxUint64), mergedUnbounded.Max, "oc_merge(metadata.annotations, {}).map(...) must remain unbounded")
 }
 
-func TestDynErasedFieldAccessFailsClosed(t *testing.T) {
+func TestDynUnwrapsRealBoundsAndFailsClosedWhenUnbounded(t *testing.T) {
 	params := apiservercel.NewObjectType("Parameters", map[string]*apiservercel.DeclField{
-		"hosts": {Type: apiservercel.NewListType(apiservercel.NewSimpleTypeWithMinSize("string", types.StringType, nil, 1), 50)},
+		"hosts":          {Type: apiservercel.NewListType(apiservercel.NewSimpleTypeWithMinSize("string", types.StringType, nil, 1), 50)},
+		"unboundedHosts": {Type: apiservercel.NewListType(apiservercel.StringType, 0)},
 	})
-	roots := map[string]*apiservercel.DeclType{"parameters": params}
-	provider := apiservercel.NewDeclTypeProvider(params)
+	meta := apiservercel.NewObjectType("MetadataContext", map[string]*apiservercel.DeclField{
+		"annotations": {Type: apiservercel.NewMapType(apiservercel.StringType, apiservercel.StringType, 0)},
+	})
+	roots := map[string]*apiservercel.DeclType{"parameters": params, "metadata": meta}
+	provider := apiservercel.NewDeclTypeProvider(params, meta)
 	baseEnv := mustBaseEnv(t)
 	providerOpts, err := provider.EnvOptions(baseEnv.CELTypeProvider())
 	require.NoError(t, err)
-	env, err := baseEnv.Extend(append(providerOpts, cel.Variable("parameters", params.CelType()))...)
+	env, err := baseEnv.Extend(append(providerOpts,
+		cel.Variable("parameters", params.CelType()),
+		cel.Variable("metadata", meta.CelType()),
+	)...)
 	require.NoError(t, err)
 
 	est := NewSpecEstimator(roots)
 
-	// dyn(parameters.hosts) preserves the declared bound of 50.
+	// dyn(parameters.hosts) and dyn(parameters).hosts both unwrap to parameters.hosts (maxItems: 50).
 	bound, _ := est.EstimateCollectionSize(env, `${dyn(parameters.hosts)}`)
 	assert.Equal(t, uint64(50), bound, "dyn(parameters.hosts) should preserve declared maxItems")
 
-	// dyn(parameters).hosts erases DeclType before .hosts is selected and must fail closed (unbounded).
-	erasedBound, _ := est.EstimateCollectionSize(env, `${dyn(parameters).hosts}`)
-	assert.Equal(t, uint64(math.MaxUint64), erasedBound, "dyn(parameters).hosts forEach must fail closed as unbounded")
+	unwrappedBound, _ := est.EstimateCollectionSize(env, `${dyn(parameters).hosts}`)
+	assert.Equal(t, uint64(50), unwrappedBound, "dyn(parameters).hosts should unwrap to parameters.hosts maxItems")
 
-	// Iterating dyn(parameters).hosts must also fail closed (unbounded cost).
 	ast, issues := env.Compile(`dyn(parameters).hosts.all(h, h.startsWith("https://"))`)
 	require.NoError(t, issues.Err())
 	iterCost, err := env.EstimateCost(ast, newDeclTypeCostEstimator(roots))
 	require.NoError(t, err)
-	assert.Equal(t, uint64(math.MaxUint64), iterCost.Max, "dyn(parameters).hosts.all(...) must fail closed as unbounded")
+	assert.Less(t, iterCost.Max, uint64(500), "dyn(parameters).hosts.all(...) should use declared bound of 50")
+
+	// dyn() over an unbounded schema field still hits the 1.5 MiB physical fallback and records MissingBounds.
+	coster, rec := newDeclTypeCostEstimator(roots).withRecorder()
+	ast, issues = env.Compile(`dyn(parameters).unboundedHosts.all(h, h.startsWith("https://"))`)
+	require.NoError(t, issues.Err())
+	unboundedCost, err := env.EstimateCost(ast, coster)
+	require.NoError(t, err)
+	assert.Greater(t, unboundedCost.Max, DefaultCELExpressionLimit, "dyn(parameters).unboundedHosts must exceed expression limit")
+	assert.NotEmpty(t, rec.bounds)
+
+	// dyn() over an unbounded platform map (metadata.annotations) still fails closed to MaxUint64.
+	ast, issues = env.Compile(`dyn(metadata).annotations.all(k, k != "")`)
+	require.NoError(t, issues.Err())
+	annCost, err := env.EstimateCost(ast, newDeclTypeCostEstimator(roots))
+	require.NoError(t, err)
+	assert.Equal(t, uint64(math.MaxUint64), annCost.Max, "dyn(metadata).annotations.all(...) must fail closed as unbounded")
 }
 
 func TestAnnotationValueUses256KiBBound(t *testing.T) {
@@ -549,6 +570,61 @@ func TestAnnotationValueUses256KiBBound(t *testing.T) {
 	est, err := env.EstimateCost(ast, coster)
 	require.NoError(t, err)
 	assert.Greater(t, est.Max, uint64(25_000), "annotation value traversal must reflect 256 KiB bound, not 253 bytes")
+}
+
+func TestExtractExprPath_ChainedOptionalAndIndex(t *testing.T) {
+	boundedList := apiservercel.NewListType(apiservercel.StringType, 5)
+	unboundedList := apiservercel.NewListType(apiservercel.StringType, 0)
+	longStr := apiservercel.NewSimpleTypeWithMinSize("string", cel.StringType, types.String(""), apiservercel.MinStringSize)
+	longStr.MaxElements = 10_000
+	longStrings := apiservercel.NewListType(longStr, 5)
+
+	nestedObj := apiservercel.NewObjectType("Nested", map[string]*apiservercel.DeclField{
+		"bounded":   {Type: boundedList},
+		"unbounded": {Type: unboundedList},
+	})
+	params := apiservercel.NewObjectType("Parameters", map[string]*apiservercel.DeclField{
+		"nested":      {Type: nestedObj},
+		"nestedList":  {Type: apiservercel.NewListType(nestedObj, 5)},
+		"longStrings": {Type: longStrings},
+	})
+	roots := map[string]*apiservercel.DeclType{"parameters": params}
+	provider := apiservercel.NewDeclTypeProvider(params, nestedObj)
+	baseEnv := mustBaseEnv(t)
+	providerOpts, err := provider.EnvOptions(baseEnv.CELTypeProvider())
+	require.NoError(t, err)
+	env, err := baseEnv.Extend(append(providerOpts, cel.Variable("parameters", params.CelType()))...)
+	require.NoError(t, err)
+
+	// Chained optional select on bounded list stays cheap.
+	ast, issues := env.Compile(`parameters.?nested.?bounded.orValue([]).map(x, x)`)
+	require.NoError(t, issues.Err())
+	boundedEst, err := env.EstimateCost(ast, newDeclTypeCostEstimator(roots))
+	require.NoError(t, err)
+	assert.Less(t, boundedEst.Max, uint64(500), "chained optional select on bounded list must stay cheap")
+
+	// Chained optional select on unbounded list uses 1.5 MiB fallback and records MissingBounds.
+	coster, rec := newDeclTypeCostEstimator(roots).withRecorder()
+	ast, issues = env.Compile(`parameters.?nested.?unbounded.orValue([]).map(x, x)`)
+	require.NoError(t, issues.Err())
+	unboundedEst, err := env.EstimateCost(ast, coster)
+	require.NoError(t, err)
+	assert.Greater(t, unboundedEst.Max, DefaultCELExpressionLimit, "chained optional select on unbounded list must exceed limit")
+	assert.NotEmpty(t, rec.bounds)
+
+	// Index access followed by optional select resolves element's nested field bound.
+	ast, issues = env.Compile(`parameters.nestedList[0].?bounded.orValue([]).map(x, x)`)
+	require.NoError(t, issues.Err())
+	idxBoundedEst, err := env.EstimateCost(ast, newDeclTypeCostEstimator(roots))
+	require.NoError(t, err)
+	assert.Less(t, idxBoundedEst.Max, uint64(500), "indexed optional select on bounded list must stay cheap")
+
+	// Index access inside oc_generate_name list literal uses element's 10,000-byte bound instead of 1,024 default.
+	ast, issues = env.Compile(`oc_generate_name([parameters.longStrings[0]])`)
+	require.NoError(t, issues.Err())
+	nameEst, err := env.EstimateCost(ast, newDeclTypeCostEstimator(roots))
+	require.NoError(t, err)
+	assert.Greater(t, nameEst.Max, uint64(10_000), "oc_generate_name on indexed list element must use element maxLength")
 }
 
 func mustBaseEnv(t *testing.T) *cel.Env {
