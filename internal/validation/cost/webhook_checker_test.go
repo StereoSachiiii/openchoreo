@@ -8,12 +8,14 @@ import (
 	"errors"
 	"math"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	apiextschema "k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
 
 	"github.com/openchoreo/openchoreo/api/v1alpha1"
@@ -365,5 +367,39 @@ func TestWebhookCostChecker(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, warnings, 1)
 		assert.Contains(t, warnings[0], "allowed by ratchet")
+	})
+
+	t.Run("semaphore exhaustion fails fast with TooManyRequests in enforce mode", func(t *testing.T) {
+		checker := cost.NewWebhookCostChecker(
+			cost.WithMode(cost.ModeEnforce),
+			cost.WithTimeout(2*time.Second),
+		)
+		release := make(chan struct{})
+		started := make(chan struct{}, 4)
+		var blocking cost.EstimateFunc = func(...cost.Option) (cost.TemplateEstimate, error) {
+			started <- struct{}{}
+			<-release
+			return cost.TemplateEstimate{Verdict: cost.VerdictWithinBudget}, nil
+		}
+
+		var wg sync.WaitGroup
+		for range 4 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				_, _ = checker.CheckCreate(ctx, "ComponentType", "busy", blocking)
+			}()
+			<-started
+		}
+
+		start := time.Now()
+		_, err := checker.CheckCreate(ctx, "ComponentType", "overflow", blocking)
+		elapsed := time.Since(start)
+		close(release)
+		wg.Wait()
+
+		require.Error(t, err)
+		assert.True(t, apierrors.IsTooManyRequests(err), "expected 429 TooManyRequests, got: %v", err)
+		assert.Less(t, elapsed, time.Second, "must fail fast on acquire timeout rather than waiting full 2s watchdog")
 	})
 }

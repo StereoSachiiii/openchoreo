@@ -273,7 +273,7 @@ func TestSpecEstimator_EdgeCasesAndTimeoutOutcome(t *testing.T) {
 	require.Error(t, err)
 	assert.Equal(t, "timeout", outcomeForError(err))
 
-	// Saturated concurrency semaphore must fail fast with timeout without spawning another goroutine.
+	// Saturated concurrency semaphore must fail fast with throttled (429) without spawning another goroutine.
 	fullSem := make(chan struct{}, 1)
 	fullSem <- struct{}{}
 	ran := false
@@ -282,7 +282,7 @@ func TestSpecEstimator_EdgeCasesAndTimeoutOutcome(t *testing.T) {
 		return nil
 	})
 	require.Error(t, err)
-	assert.Equal(t, "timeout", outcomeForError(err))
+	assert.Equal(t, "throttled", outcomeForError(err))
 	assert.False(t, ran)
 }
 

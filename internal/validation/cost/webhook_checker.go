@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	ctrlLog "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
@@ -49,7 +50,10 @@ const DefaultCostTimeout = 2 * time.Second
 
 // defaultMaxConcurrentEstimations caps simultaneous static cost goroutines per checker
 // so repeated watchdog timeouts cannot accumulate unbounded background work.
-const defaultMaxConcurrentEstimations = 32
+const (
+	defaultMaxConcurrentEstimations = 4
+	defaultAcquireTimeout           = 200 * time.Millisecond
+)
 
 const (
 	maxAdmissionWarningLineBytes  = 240
@@ -120,6 +124,9 @@ func outcomeForVerdict(v Verdict) string {
 }
 
 func outcomeForError(err error) string {
+	if apierrors.IsTooManyRequests(err) {
+		return "throttled"
+	}
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 		return "timeout"
 	}
@@ -187,6 +194,23 @@ func (c *WebhookCostChecker) resolve() *WebhookCostChecker {
 	return c
 }
 
+func acquireSemaphore(ctx context.Context, sem chan struct{}, timeout time.Duration) error {
+	if sem == nil {
+		return nil
+	}
+	wait := min(timeout, defaultAcquireTimeout)
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case sem <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("CEL cost analysis cancelled: %w", ctx.Err())
+	case <-timer.C:
+		return apierrors.NewTooManyRequests("CEL cost validator overloaded, retry", 1)
+	}
+}
+
 // runWithTimeout executes fn in a goroutine guarded by a concurrency semaphore,
 // context cancellation, watchdog timeout, and panic recovery.
 func runWithTimeout(ctx context.Context, timeout time.Duration, sem chan struct{}, fn func() error) error {
@@ -194,18 +218,12 @@ func runWithTimeout(ctx context.Context, timeout time.Duration, sem chan struct{
 		return fmt.Errorf("CEL cost analysis cancelled: %w", err)
 	}
 
+	if err := acquireSemaphore(ctx, sem, timeout); err != nil {
+		return err
+	}
+
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
-
-	if sem != nil {
-		select {
-		case sem <- struct{}{}:
-		case <-ctx.Done():
-			return fmt.Errorf("CEL cost analysis cancelled: %w", ctx.Err())
-		case <-timer.C:
-			return fmt.Errorf("CEL cost analysis failed: evaluation deadline of %v exceeded: %w", timeout, context.DeadlineExceeded)
-		}
-	}
 
 	done := make(chan error, 1)
 	go func() {
