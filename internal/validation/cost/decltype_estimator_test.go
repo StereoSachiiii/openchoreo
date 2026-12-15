@@ -570,6 +570,21 @@ func TestAnnotationValueUses256KiBBound(t *testing.T) {
 	est, err := env.EstimateCost(ast, coster)
 	require.NoError(t, err)
 	assert.Greater(t, est.Max, uint64(25_000), "annotation value traversal must reflect 256 KiB bound, not 253 bytes")
+
+	// Single oc_merge(metadata.annotations, {...}) stays well within budget (~52,430 << 2,000,000).
+	ast, issues = env.Compile(`oc_merge(metadata.annotations, {"managed-by": "openchoreo"})`)
+	require.NoError(t, issues.Err())
+	singleMerge, err := env.EstimateCost(ast, coster)
+	require.NoError(t, err)
+	assert.GreaterOrEqual(t, singleMerge.Max, defaultMergeArgSize)
+	assert.Less(t, singleMerge.Max, DefaultCELExpressionLimit)
+
+	// Looped oc_merge(metadata.annotations, {...}) over 50 items exceeds the 2M expression limit.
+	ast, issues = env.Compile(`lists.range(50).map(i, oc_merge(metadata.annotations, {"i": string(i)}))`)
+	require.NoError(t, issues.Err())
+	loopedMerge, err := env.EstimateCost(ast, coster)
+	require.NoError(t, err)
+	assert.Greater(t, loopedMerge.Max, DefaultCELExpressionLimit, "looped oc_merge over unbounded annotations must exceed expression limit")
 }
 
 func TestExtractExprPath_ChainedOptionalAndIndex(t *testing.T) {

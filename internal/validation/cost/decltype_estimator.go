@@ -444,8 +444,11 @@ const (
 	// defaultStringArgBytes is the size assumed for an oc_* string argument of unknown size.
 	defaultStringArgBytes uint64 = 1024
 
-	// defaultMergeArgSize is the entry count assumed for an oc_merge argument of unknown size.
-	defaultMergeArgSize uint64 = 50
+	// defaultMergeArgSize is the worst-case entry count assumed for an oc_merge argument
+	// of unknown size (e.g. metadata.annotations): Kubernetes's 256 KiB annotation cap divided
+	// by the smallest JSON entry (`"":"",` = 5 bytes) = 52,428 entries. Single pass-through
+	// merges stay well under the 2M budget, while looped merges (40+) exceed the expression limit.
+	defaultMergeArgSize uint64 = uint64((limits.MaxAnnotationValueLength - 2) / 5)
 )
 
 // cel-go's own pricing constant, mirrored so custom function estimates stay consistent.
