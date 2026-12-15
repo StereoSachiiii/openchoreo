@@ -41,7 +41,6 @@ type componentService struct {
 	k8sClient      client.Client
 	projectService projectsvc.Service
 	logger         *slog.Logger
-	schemaDefaults limits.SchemaDefaults
 }
 
 var _ Service = (*componentService)(nil)
@@ -49,16 +48,11 @@ var _ Service = (*componentService)(nil)
 // NewService creates a new component service without authorization.
 // It internally creates an unwrapped project service for project validation,
 // avoiding double authz when used within the authz-wrapped component service.
-func NewService(k8sClient client.Client, logger *slog.Logger, sd ...limits.SchemaDefaults) Service {
-	defaults := limits.DefaultSchemaDefaults()
-	if len(sd) > 0 {
-		defaults = sd[0]
-	}
+func NewService(k8sClient client.Client, logger *slog.Logger) Service {
 	return &componentService{
 		k8sClient:      k8sClient,
 		projectService: projectsvc.NewService(k8sClient, logger.With("component", "project-service-internal")),
 		logger:         logger,
-		schemaDefaults: defaults,
 	}
 }
 
@@ -611,9 +605,10 @@ func (s *componentService) GetComponentSchema(ctx context.Context, namespaceName
 		Properties: make(map[string]extv1.JSONSchemaProps),
 	}
 
-	// Only add componentTypeEnvironmentConfigs if there are actual environmentConfigs
+	// Only add componentTypeEnvironmentConfigs if there are actual environmentConfigs.
+	// environmentConfigs are not enforced against platform schemaDefaults by admission webhooks.
 	if envRaw := ct.Spec.EnvironmentConfigs.GetRaw(); envRaw != nil && envRaw.Raw != nil {
-		jsonSchema, err := openchoreoschema.SectionToJSONSchema(ct.Spec.EnvironmentConfigs, s.schemaDefaults)
+		jsonSchema, err := openchoreoschema.SectionToJSONSchema(ct.Spec.EnvironmentConfigs, limits.DefaultSchemaDefaults())
 		if err != nil {
 			return nil, fmt.Errorf("failed to convert to JSON schema: %w", err)
 		}
@@ -633,7 +628,7 @@ func (s *componentService) GetComponentSchema(ctx context.Context, namespaceName
 			continue // Skip missing traits instead of failing
 		}
 
-		traitJSONSchema, err := s.buildTraitEnvironmentConfigsSchema(*traitSpec, componentTrait.Name)
+		traitJSONSchema, err := buildTraitEnvironmentConfigsSchema(*traitSpec, componentTrait.Name)
 		if err != nil {
 			return nil, err
 		}
@@ -693,7 +688,7 @@ func (s *componentService) GetComponentReleaseSchema(ctx context.Context, namesp
 	}
 
 	if envRaw := release.Spec.ComponentType.Spec.EnvironmentConfigs.GetRaw(); envRaw != nil && envRaw.Raw != nil {
-		jsonSchema, err := openchoreoschema.SectionToJSONSchema(release.Spec.ComponentType.Spec.EnvironmentConfigs, s.schemaDefaults)
+		jsonSchema, err := openchoreoschema.SectionToJSONSchema(release.Spec.ComponentType.Spec.EnvironmentConfigs, limits.DefaultSchemaDefaults())
 		if err != nil {
 			return nil, fmt.Errorf("failed to convert to JSON schema: %w", err)
 		}
@@ -710,7 +705,7 @@ func (s *componentService) GetComponentReleaseSchema(ctx context.Context, namesp
 				continue
 			}
 
-			traitJSONSchema, err := s.buildTraitEnvironmentConfigsSchema(traitSpec, componentTrait.Name)
+			traitJSONSchema, err := buildTraitEnvironmentConfigsSchema(traitSpec, componentTrait.Name)
 			if err != nil {
 				return nil, err
 			}
@@ -734,12 +729,12 @@ func (s *componentService) GetComponentReleaseSchema(ctx context.Context, namesp
 
 // buildTraitEnvironmentConfigsSchema extracts and converts a TraitSpec's environmentConfigs to JSON schema.
 // Returns nil if the trait has no environmentConfigs.
-func (s *componentService) buildTraitEnvironmentConfigsSchema(traitSpec openchoreov1alpha1.TraitSpec, traitName string) (*extv1.JSONSchemaProps, error) {
+func buildTraitEnvironmentConfigsSchema(traitSpec openchoreov1alpha1.TraitSpec, traitName string) (*extv1.JSONSchemaProps, error) {
 	if envRaw := traitSpec.EnvironmentConfigs.GetRaw(); envRaw == nil || envRaw.Raw == nil {
 		return nil, nil
 	}
 
-	traitJSONSchema, err := openchoreoschema.SectionToJSONSchema(traitSpec.EnvironmentConfigs, s.schemaDefaults)
+	traitJSONSchema, err := openchoreoschema.SectionToJSONSchema(traitSpec.EnvironmentConfigs, limits.DefaultSchemaDefaults())
 	if err != nil {
 		return nil, fmt.Errorf("failed to convert trait %s to JSON schema: %w", traitName, err)
 	}

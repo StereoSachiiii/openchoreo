@@ -50,9 +50,10 @@ func TestWebhooks_BoundWarningsInModeOff(t *testing.T) {
 	}
 
 	tests := []struct {
-		name      string
-		validator validatorWithCreate
-		obj       runtime.Object
+		name       string
+		validator  validatorWithCreate
+		obj        runtime.Object
+		noWarnings bool
 	}{
 		{
 			name:      "ComponentType",
@@ -196,9 +197,10 @@ func TestWebhooks_BoundWarningsWhenDefaultsEnabled(t *testing.T) {
 	}
 
 	tests := []struct {
-		name      string
-		validator validatorWithCreate
-		obj       runtime.Object
+		name       string
+		validator  validatorWithCreate
+		obj        runtime.Object
+		noWarnings bool
 	}{
 		{
 			name:      "ComponentType",
@@ -291,8 +293,9 @@ func TestWebhooks_BoundWarningsWhenDefaultsEnabled(t *testing.T) {
 			},
 		},
 		{
-			name:      "Workflow",
-			validator: workflow.NewValidator(cost.WithMode(cost.ModeOff), cost.WithSchemaDefaults(enabled)),
+			name:       "Workflow",
+			validator:  workflow.NewValidator(cost.WithMode(cost.ModeOff), cost.WithSchemaDefaults(enabled)),
+			noWarnings: true,
 			obj: &v1alpha1.Workflow{
 				ObjectMeta: metav1.ObjectMeta{Name: "wf-warn", Namespace: "default"},
 				Spec: v1alpha1.WorkflowSpec{
@@ -302,8 +305,9 @@ func TestWebhooks_BoundWarningsWhenDefaultsEnabled(t *testing.T) {
 			},
 		},
 		{
-			name:      "ClusterWorkflow",
-			validator: clusterworkflow.NewValidator(cost.WithMode(cost.ModeOff), cost.WithSchemaDefaults(enabled)),
+			name:       "ClusterWorkflow",
+			validator:  clusterworkflow.NewValidator(cost.WithMode(cost.ModeOff), cost.WithSchemaDefaults(enabled)),
+			noWarnings: true,
 			obj: &v1alpha1.ClusterWorkflow{
 				ObjectMeta: metav1.ObjectMeta{Name: "cwf-warn"},
 				Spec: v1alpha1.ClusterWorkflowSpec{
@@ -318,6 +322,10 @@ func TestWebhooks_BoundWarningsWhenDefaultsEnabled(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			warnings, err := tt.validator.ValidateCreate(context.Background(), tt.obj)
 			assert.NoError(t, err)
+			if tt.noWarnings {
+				assert.Empty(t, warnings, "webhooks without release-time schemaDefaults enforcement must not emit bound warnings")
+				return
+			}
 			assert.NotEmpty(t, warnings, "when schema defaults are enabled, missing bound warnings should be emitted")
 			assert.Contains(t, warnings[0], "using platform default")
 		})
