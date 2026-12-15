@@ -107,6 +107,7 @@ const (
 
 	MaxKubernetesNameLength    int64 = 253
 	MaxDNSLabelLength          int64 = 63
+	MaxAnnotationValueLength   int64 = 256 * 1024 // Kubernetes TotalAnnotationSizeLimitB (256 KiB)
 	MaxMetadataLabels          int64 = 16
 	MaxMetadataPodSelectors    int64 = 8
 	MaxConfigVolumeMounts      int64 = 512 // 256 config files + 256 secret files

@@ -10,6 +10,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	apiservercel "k8s.io/apiserver/pkg/cel"
+
+	"github.com/openchoreo/openchoreo/internal/limits"
 )
 
 // Test types that exercise various reflection scenarios
@@ -369,4 +371,24 @@ func TestActiveWorkloadCRDBounds(t *testing.T) {
 	assert.Positive(t, b.Visibilities)
 	assert.Positive(t, b.EndpointDependencies)
 	assert.Positive(t, b.ResourceDependencies)
+}
+
+func TestFromGoType_AnnotationValueBounds(t *testing.T) {
+	type TestMetadataContext struct {
+		Annotations map[string]string `json:"annotations,omitempty"`
+	}
+	type DataPlaneData struct {
+		Annotations map[string]string `json:"annotations,omitempty"`
+	}
+
+	for _, typ := range []reflect.Type{reflect.TypeOf(TestMetadataContext{}), reflect.TypeOf(DataPlaneData{})} {
+		t.Run(typ.Name(), func(t *testing.T) {
+			dt := FromGoType(typ)
+			ann := dt.Fields["annotations"].Type
+			require.True(t, ann.IsMap())
+			assert.Equal(t, int64(0), ann.MaxElements, "annotations map entry count must stay unbounded")
+			require.NotNil(t, ann.ElemType)
+			assert.Equal(t, limits.MaxAnnotationValueLength, ann.ElemType.MaxElements)
+		})
+	}
 }

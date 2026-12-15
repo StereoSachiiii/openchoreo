@@ -211,7 +211,7 @@ func applyMapFieldBounds(t reflect.Type, jsonName string, fieldType *apiserverce
 		}
 	case "annotations":
 		if strings.HasSuffix(t.Name(), "MetadataContext") || t.Name() == "DataPlaneData" {
-			return apiservercel.NewMapType(fieldType.KeyType, fieldType.ElemType, 0)
+			return apiservercel.NewMapType(fieldType.KeyType, StringTypeWithLimit(limits.MaxAnnotationValueLength), 0)
 		}
 	case "podSelectors":
 		return apiservercel.NewMapType(fieldType.KeyType, fieldType.ElemType, limits.MaxMetadataPodSelectors)

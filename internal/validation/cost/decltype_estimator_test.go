@@ -523,6 +523,34 @@ func TestDynErasedFieldAccessFailsClosed(t *testing.T) {
 	assert.Equal(t, uint64(math.MaxUint64), iterCost.Max, "dyn(parameters).hosts.all(...) must fail closed as unbounded")
 }
 
+func TestAnnotationValueUses256KiBBound(t *testing.T) {
+	annValType := apiservercel.NewSimpleTypeWithMinSize("string", cel.StringType, types.String(""), apiservercel.MinStringSize)
+	annValType.MaxElements = limits.MaxAnnotationValueLength
+
+	metaType := apiservercel.NewObjectType("MetadataContext", map[string]*apiservercel.DeclField{
+		"annotations": {Type: apiservercel.NewMapType(apiservercel.StringType, annValType, 0)},
+	})
+	roots := map[string]*apiservercel.DeclType{"metadata": metaType}
+	provider := apiservercel.NewDeclTypeProvider(metaType)
+	baseEnv := mustBaseEnv(t)
+	providerOpts, err := provider.EnvOptions(baseEnv.CELTypeProvider())
+	require.NoError(t, err)
+	env, err := baseEnv.Extend(append(providerOpts, cel.Variable("metadata", metaType.CelType()))...)
+	require.NoError(t, err)
+
+	coster := newDeclTypeCostEstimator(roots)
+	sz := coster.EstimateSize(newPathAstNode("metadata", "annotations", "@values"))
+	require.NotNil(t, sz)
+	assert.Equal(t, uint64(limits.MaxAnnotationValueLength), sz.Max)
+
+	// String traversal on an annotation value must price ~26,215 (0.1 * 256 KiB), not ~26 (0.1 * 253).
+	ast, issues := env.Compile(`metadata.annotations["big"].contains("needle")`)
+	require.NoError(t, issues.Err())
+	est, err := env.EstimateCost(ast, coster)
+	require.NoError(t, err)
+	assert.Greater(t, est.Max, uint64(25_000), "annotation value traversal must reflect 256 KiB bound, not 253 bytes")
+}
+
 func mustBaseEnv(t *testing.T) *cel.Env {
 	t.Helper()
 	env, err := cel.NewEnv(append(template.BaseCELExtensions(limits.CELExecutionLimits{}), EnvOptions())...)
