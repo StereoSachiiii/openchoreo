@@ -184,24 +184,42 @@ func TestPlatformStringTypeMaxElements(t *testing.T) {
 func TestUnpathedCollectionSizeEstimation(t *testing.T) {
 	coster := newDeclTypeCostEstimator(nil)
 
-	// 1. List of strings without path (e.g. from split or comprehension)
-	listNode := newTypedAstNode(types.NewListType(types.StringType))
-	sizeEst := coster.EstimateSize(listNode)
-	require.NotNil(t, sizeEst)
-	assert.True(t, sizeEst.Max > 0 && sizeEst.Max <= uint64(limits.DefaultDeclTypeMaxItems))
+	// Unpathed lists/maps without ComputedSize must fail closed (nil -> unbounded), never shrink to 2,500.
+	assert.Nil(t, coster.EstimateSize(newTypedAstNode(types.NewListType(types.StringType))))
+	assert.Nil(t, coster.EstimateSize(newTypedAstNode(types.NewMapType(types.StringType, types.StringType))))
+	assert.Nil(t, coster.EstimateSize(newTypedAstNode(types.NewListType(types.NewObjectType("schemaextract.EndpointResource")))))
 
-	// 2. Map of string->string without path
-	mapNode := newTypedAstNode(types.NewMapType(types.StringType, types.StringType))
-	mapEst := coster.EstimateSize(mapNode)
-	require.NotNil(t, mapEst)
-	assert.True(t, mapEst.Max > 0 && mapEst.Max <= uint64(limits.DefaultDeclTypeMaxProperties))
+	// Regression: even with ext.Bindings(), cel.bind(a, metadata.annotations, a).map(...) must fail closed (MaxUint64),
+	// while bounded .filter().map() chains keep their propagated ComputedSize.
+	meta := apiservercel.NewObjectType("MetadataContext", map[string]*apiservercel.DeclField{
+		"annotations": {Type: apiservercel.NewMapType(apiservercel.StringType, apiservercel.StringType, 0)},
+	})
+	params := apiservercel.NewObjectType("Parameters", map[string]*apiservercel.DeclField{
+		"items": {Type: apiservercel.NewListType(apiservercel.StringType, 10)},
+	})
+	roots := map[string]*apiservercel.DeclType{"metadata": meta, "parameters": params}
+	provider := apiservercel.NewDeclTypeProvider(meta, params)
+	baseEnv := mustBaseEnv(t)
+	providerOpts, err := provider.EnvOptions(baseEnv.CELTypeProvider())
+	require.NoError(t, err)
+	env, err := baseEnv.Extend(append(providerOpts,
+		ext.Bindings(),
+		cel.Variable("metadata", meta.CelType()),
+		cel.Variable("parameters", params.CelType()),
+	)...)
+	require.NoError(t, err)
 
-	// 3. EndpointResource list bound check
-	epResType := types.NewObjectType("schemaextract.EndpointResource")
-	epListNode := newTypedAstNode(types.NewListType(epResType))
-	epEst := coster.EstimateSize(epListNode)
-	require.NotNil(t, epEst)
-	assert.Equal(t, uint64(limits.DefaultDeclTypeMaxItems), epEst.Max)
+	ast, issues := env.Compile(`cel.bind(a, metadata.annotations, a).map(k, k)`)
+	require.NoError(t, issues.Err())
+	est, err := env.EstimateCost(ast, newDeclTypeCostEstimator(roots))
+	require.NoError(t, err)
+	assert.Equal(t, uint64(math.MaxUint64), est.Max, "cel.bind over unbounded annotations must fail closed as unbounded")
+
+	ast, issues = env.Compile(`parameters.items.filter(x, x != "").map(x, x)`)
+	require.NoError(t, issues.Err())
+	boundedEst, err := env.EstimateCost(ast, newDeclTypeCostEstimator(roots))
+	require.NoError(t, err)
+	assert.Less(t, boundedEst.Max, uint64(500), "bounded .filter().map() must keep cel-go's propagated ComputedSize")
 }
 
 func TestSplitCostEstimation(t *testing.T) {

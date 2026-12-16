@@ -159,30 +159,16 @@ func (e *declTypeCostEstimator) EstimateSize(element checker.AstNode) *checker.S
 	return size
 }
 
-// estimateUnpathedNodeSize bounds intermediate AST expressions that have no variable path
-// (for example, the output of a .filter() comprehension before .map() or .distinct()).
-// Only comprehension outputs fall back to DefaultDeclTypeMaxItems; call results with unknown
-// size (e.g. oc_merge over an unbounded map or optional access without a resolved bound)
-// return nil so cel-go treats them as unbounded rather than shrinking them to 2,500.
+// estimateUnpathedNodeSize returns cel-go's already-propagated ComputedSize for intermediate
+// expressions (such as .filter() / .map() outputs, where cel-go sets ComputedSize = rangeCnt)
+// or the platform string bound for unpathed strings. Unpathed lists/maps with no ComputedSize
+// (e.g. oc_merge over an unbounded map or cel.bind over an unbounded collection) return nil
+// so cel-go treats them as unbounded instead of shrinking them to 2,500.
 func estimateUnpathedNodeSize(element checker.AstNode) *checker.SizeEstimate {
 	if cs := element.ComputedSize(); cs != nil {
 		return cs
 	}
-	if size := stringSizeOrNil(element.Type()); size != nil {
-		return size
-	}
-	if element.Type() == nil {
-		return nil
-	}
-
-	if expr := element.Expr(); expr != nil && expr.Kind() != celast.ComprehensionKind {
-		return nil
-	}
-	switch element.Type().Kind() {
-	case types.ListKind, types.MapKind:
-		return sizeUpTo(uint64(limits.DefaultDeclTypeMaxItems))
-	}
-	return nil
+	return stringSizeOrNil(element.Type())
 }
 
 // estimateResourceNodeSize bounds `resource.*` references in post-render validations,
