@@ -315,23 +315,32 @@ func TestResolveElemDeclType_PreservingChains(t *testing.T) {
 	boundedStr.MaxElements = 50
 	hostsList := apiservercel.NewListType(boundedStr, 10)
 	params := apiservercel.NewObjectType("Parameters", map[string]*apiservercel.DeclField{
-		"hosts": {Type: hostsList},
+		"hosts":      {Type: hostsList},
+		"nestedList": {Type: apiservercel.NewListType(hostsList, 5)},
 	})
 	est := NewSpecEstimator(map[string]*apiservercel.DeclType{"parameters": params})
+	env, err := cel.NewEnv(template.BaseCELExtensions(limits.CELExecutionLimits{})...)
+	require.NoError(t, err)
 
-	// Simple path and element-preserving method chains must all preserve items.maxLength = 50.
+	// Simple path, dyn(), indexed/optional paths, and element-preserving chains must all preserve items.maxLength = 50.
 	for _, expr := range []string{
 		"${parameters.hosts}",
+		"${dyn(parameters).hosts}",
+		"${parameters.nestedList[0]}",
+		`${parameters.?hosts.orValue([])}`,
 		`${parameters.hosts.filter(h, h != "")}`,
 		`${parameters.hosts.filter(h, h.startsWith("https://")).distinct().sort()}`,
+		`${parameters.hosts.sortBy(h, h).reverse()}`,
 	} {
-		elem := est.resolveElemDeclType(expr)
+		elem, fromSchema := est.resolveForEachSource(env, expr)
 		require.NotNil(t, elem, "expected ElemType for %s", expr)
+		assert.True(t, fromSchema, "expected fromSchema=true for %s", expr)
 		assert.Equal(t, int64(50), elem.MaxElements, "expected preserved maxLength for %s", expr)
 	}
 
 	// Element-transforming .map() must NOT pretend to keep the source element type.
-	assert.Nil(t, est.resolveElemDeclType(`${parameters.hosts.map(h, size(h))}`))
+	elem, _ := est.resolveForEachSource(env, `${parameters.hosts.map(h, size(h))}`)
+	assert.Nil(t, elem)
 }
 
 func TestRegressions_SaturatedTemplateBlocksNewWork(t *testing.T) {

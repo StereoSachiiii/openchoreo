@@ -14,6 +14,7 @@ import (
 	"github.com/google/cel-go/cel"
 	"github.com/google/cel-go/checker"
 	celast "github.com/google/cel-go/common/ast"
+	"github.com/google/cel-go/common/operators"
 	"github.com/google/cel-go/common/types"
 	"k8s.io/apimachinery/pkg/runtime"
 	apiservercel "k8s.io/apiserver/pkg/cel"
@@ -389,67 +390,74 @@ type ResourceScope struct {
 	bodyExprs   []ExpressionEstimate
 }
 
-// resolveElemDeclType walks a select path (including chains of element-preserving calls such as
-// .filter(), .distinct(), .sort(), .sortBy(), and .reverse()) against rootTypes and returns the
-// collection's ElemType (preserving items.maxLength / inner maxItems / additionalProperties).
-func (e *SpecEstimator) resolveElemDeclType(rawExpr string) *apiservercel.DeclType {
-	if e == nil || e.coster == nil {
-		return nil
+// resolveForEachSource parses rawExpr, unwraps element-preserving calls/macros (.filter(),
+// .distinct(), .sort(), .sortBy(), .reverse(), and .orValue()), and walks rootTypes via
+// extractExprPath to return the collection's ElemType and whether it originates from a schema root.
+func (e *SpecEstimator) resolveForEachSource(env *cel.Env, rawExpr string) (*apiservercel.DeclType, bool) {
+	if e == nil || e.coster == nil || env == nil {
+		return nil, false
 	}
-	baseExpr := stripElementPreservingCalls(strings.TrimSpace(UnwrapCEL(rawExpr)))
-	parts := strings.Split(baseExpr, ".")
-	if len(parts) == 0 {
-		return nil
+	parsed, issues := env.Parse(UnwrapCEL(rawExpr))
+	if issues != nil && issues.Err() != nil {
+		return nil, false
 	}
-	root := e.coster.rootTypes[parts[0]]
+	path := extractExprPath(unwrapElementPreserving(parsed.NativeRep().Expr()))
+	if len(path) == 0 {
+		return nil, false
+	}
+	fromSchema := e.coster.isSchemaRoot(path[0])
+	root := e.coster.rootTypes[path[0]]
 	if root == nil {
-		return nil
+		return nil, fromSchema
 	}
-	node := walkDeclType(root, parts[1:])
+	node := walkDeclType(root, path[1:])
 	if node == nil || (!node.IsList() && !node.IsMap()) {
-		return nil
+		return nil, fromSchema
 	}
-	return node.ElemType
+	return node.ElemType, fromSchema
 }
 
-var elementPreservingMethods = map[string]bool{
-	"filter":   true,
-	"distinct": true,
-	"sort":     true,
-	"sortBy":   true,
-	"reverse":  true,
+func unwrapElementPreserving(expr celast.Expr) celast.Expr {
+	for expr != nil {
+		if next, ok := stepElementPreserving(expr); ok {
+			expr = next
+			continue
+		}
+		return expr
+	}
+	return nil
 }
 
-func stripElementPreservingCalls(expr string) string {
-	for strings.HasSuffix(expr, ")") {
-		openIdx := matchingOpenParen(expr)
-		if openIdx <= 0 {
-			return expr
+func stepElementPreserving(expr celast.Expr) (celast.Expr, bool) {
+	switch expr.Kind() {
+	case celast.CallKind:
+		call := expr.AsCall()
+		if !call.IsMemberFunction() {
+			return nil, false
 		}
-		prefix := strings.TrimSpace(expr[:openIdx])
-		dotIdx := strings.LastIndexByte(prefix, '.')
-		if dotIdx <= 0 || !elementPreservingMethods[prefix[dotIdx+1:]] {
-			return expr
+		switch call.FunctionName() {
+		case "distinct", "sort", "reverse", "orValue":
+			return call.Target(), true
 		}
-		expr = strings.TrimSpace(prefix[:dotIdx])
+	case celast.ComprehensionKind:
+		return unwrapPreservingComprehension(expr.AsComprehension())
 	}
-	return expr
+	return nil, false
 }
 
-func matchingOpenParen(s string) int {
-	depth := 0
-	for i := len(s) - 1; i >= 0; i-- {
-		switch s[i] {
-		case ')':
-			depth++
-		case '(':
-			depth--
-			if depth == 0 {
-				return i
-			}
-		}
+func unwrapPreservingComprehension(comp celast.ComprehensionExpr) (celast.Expr, bool) {
+	// .filter(x, pred) expands to a list comprehension whose LoopStep is `_?_:_` (Conditional).
+	if comp.AccuInit().Kind() == celast.ListKind &&
+		comp.LoopStep().Kind() == celast.CallKind &&
+		comp.LoopStep().AsCall().FunctionName() == operators.Conditional {
+		return comp.IterRange(), true
 	}
-	return -1
+	// .sortBy(x, key) expands to a comprehension whose Result calls `@sortByAssociatedKeys` on AccuInit.
+	if comp.Result().Kind() == celast.CallKind &&
+		comp.Result().AsCall().FunctionName() == "@sortByAssociatedKeys" {
+		return comp.AccuInit(), true
+	}
+	return nil, false
 }
 
 // SetForEach evaluates a forEach collection expression, records its loop bound and expression
@@ -472,14 +480,15 @@ func (r *ResourceScope) SetForEach(
 	r.hasLoop = true
 	r.loopBound = bound
 	r.loopExprEst = &forEst
-	r.bindLoopVar(inner, varName, varType)
+	r.bindLoopVar(env, inner, varName, varType)
 	return bound
 }
 
-func (r *ResourceScope) bindLoopVar(inner, varName string, varType *apiservercel.DeclType) {
+func (r *ResourceScope) bindLoopVar(env *cel.Env, inner, varName string, varType *apiservercel.DeclType) {
 	// Preserve schema element bounds (e.g. list<string> maxLength, list<list<T>> maxItems)
 	// when the caller's inferred type fell back to an unbounded scalar/nil DeclType.
-	if elemDT := r.est.resolveElemDeclType(inner); elemDT != nil {
+	elemDT, fromSchema := r.est.resolveForEachSource(env, inner)
+	if elemDT != nil {
 		if varType == nil || (varType == apiservercel.StringType && elemDT.MaxElements > 0) {
 			varType = elemDT
 		}
@@ -490,7 +499,6 @@ func (r *ResourceScope) bindLoopVar(inner, varName string, varType *apiservercel
 	if varName == "" {
 		varName = "item"
 	}
-	fromSchema := strings.Contains(inner, rootParameters+".") || strings.Contains(inner, rootEnvironmentConfigs+".")
 	r.coster = r.est.coster.withRootType(varName, varType, fromSchema)
 }
 
