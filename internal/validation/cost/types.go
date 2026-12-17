@@ -53,7 +53,7 @@ type budgetConfig struct {
 
 // resolveBudgetConfig applies opts and fills in defaults via limits.CELExecutionLimits.Resolve.
 func resolveBudgetConfig(opts []Option) budgetConfig {
-	var c budgetConfig
+	c := budgetConfig{schemaDefaults: limits.DefaultSchemaDefaults()}
 	for _, opt := range opts {
 		opt(&c)
 	}
