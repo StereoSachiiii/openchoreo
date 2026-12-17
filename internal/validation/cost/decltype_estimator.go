@@ -696,9 +696,11 @@ func (e *declTypeCostEstimator) nameInputBytes(args []checker.AstNode) uint64 {
 // oc_generate_name / oc_dns_label:
 //   - List literal (e.g. `[metadata.name, parameters.suffix]`, including variadic macro expansion):
 //     sums each element's exact string bound (literal length or schema/platform path bound).
-//   - List variable (e.g. `parameters.nameParts`): multiplies the list's max element count by
-//     the element string bound at `<path>.@items` (falling back to defaultStringArgBytes = 1024
-//     only for unpathed computed lists like `parameters.tags.map(...)`).
+//   - List variable (e.g. `parameters.nameParts`): resolves the list's max element count from
+//     ComputedSize() or EstimateSize() (failing closed to math.MaxUint64 if neither is bounded)
+//     and multiplies by the element string bound at `<path>.@items` (falling back to
+//     defaultStringArgBytes = 1024 only for the per-element byte size of unpathed computed lists
+//     whose count is already bounded, such as `parameters.tags.map(...)`).
 func (e *declTypeCostEstimator) listArgStringBytes(arg checker.AstNode) uint64 {
 	if expr := arg.Expr(); expr != nil && expr.Kind() == celast.ListKind {
 		var sum uint64
