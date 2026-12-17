@@ -23,13 +23,15 @@ import (
 
 	openchoreov1alpha1 "github.com/openchoreo/openchoreo/api/v1alpha1"
 	"github.com/openchoreo/openchoreo/internal/controller"
+	"github.com/openchoreo/openchoreo/internal/limits"
 	endpointvalidation "github.com/openchoreo/openchoreo/internal/validation/endpoint"
 )
 
 // Reconciler reconciles an Endpoint object
 type Reconciler struct {
 	client.Client
-	Scheme *runtime.Scheme
+	Scheme         *runtime.Scheme
+	SchemaDefaults limits.SchemaDefaults
 }
 
 // +kubebuilder:rbac:groups=openchoreo.dev,resources=endpoints,verbs=get;list;watch;create;update;patch;delete
@@ -102,7 +104,7 @@ func (r *Reconciler) reconcile(ctx context.Context, old, ep *openchoreov1alpha1.
 		return ctrl.Result{}, err
 	}
 
-	if err := endpointvalidation.ValidateValues(snapshot.Spec.Parameters, ep.Spec.Parameters); err != nil {
+	if err := endpointvalidation.ValidateValuesWithDefaults(snapshot.Spec.Parameters, ep.Spec.Parameters, r.SchemaDefaults); err != nil {
 		msg := fmt.Sprintf("spec.parameters do not match %s %q: %v", snapshot.Kind, snapshot.Name, err)
 		controller.MarkFalseCondition(ep, ConditionReady, ReasonInvalidParameters, msg)
 		return ctrl.Result{}, nil
@@ -132,6 +134,11 @@ func (r *Reconciler) reconcile(ctx context.Context, old, ep *openchoreov1alpha1.
 	if ep.Status.LatestRelease == nil || ep.Status.LatestRelease.Hash != releaseHash {
 		releaseName := fmt.Sprintf("%s-%s", ep.Name, releaseHash)
 		if err := r.ensureEndpointRelease(ctx, ep, snapshot, releaseName); err != nil {
+			if apierrors.IsInvalid(err) || apierrors.IsBadRequest(err) {
+				controller.MarkFalseCondition(ep, ConditionReady, ReasonInvalidParameters,
+					fmt.Sprintf("EndpointRelease rejected: %v", err))
+				return ctrl.Result{}, nil
+			}
 			return ctrl.Result{}, err
 		}
 		ep.Status.LatestRelease = &openchoreov1alpha1.LatestEndpointRelease{

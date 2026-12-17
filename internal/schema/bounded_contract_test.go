@@ -9,6 +9,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	apiextschema "k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
+	"k8s.io/apimachinery/pkg/util/validation/field"
 
 	"github.com/openchoreo/openchoreo/internal/limits"
 	"github.com/openchoreo/openchoreo/internal/schema"
@@ -182,4 +184,86 @@ func TestInjectDefaultBounds_AllOfFormatsAndIntMinBounds(t *testing.T) {
 	// WarningMessage formats comma-separated values cleanly.
 	b := schema.AppliedDefaultBound{Path: "properties.largeText", Keyword: "maxLength", Value: 2048}
 	assert.Equal(t, "spec.parameters.openAPIV3Schema.properties.largeText (maxLength=2,048)", b.WarningMessage("spec.parameters"))
+}
+
+func TestInjectDefaultBounds_UnionPreservesParentBoundsAndIntOrString(t *testing.T) {
+	cfg := limits.SchemaDefaults{
+		Enabled:       true,
+		MaxItems:      500,
+		MaxProperties: 500,
+		MaxLength:     32768,
+	}
+
+	raw := map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"bigStr": map[string]any{
+				"type":      "string",
+				"maxLength": int64(100000),
+				"oneOf": []any{
+					map[string]any{"minLength": int64(5)},
+					map[string]any{"maxLength": int64(4)},
+				},
+			},
+			"bigArr": map[string]any{
+				"type":     "array",
+				"maxItems": int64(1000),
+				"items":    map[string]any{"type": "integer"},
+				"oneOf": []any{
+					map[string]any{"minItems": int64(5)},
+					map[string]any{"maxItems": int64(4)},
+				},
+			},
+			"bigObj": map[string]any{
+				"type":          "object",
+				"maxProperties": int64(800),
+				"anyOf": []any{
+					map[string]any{"required": []any{"a"}},
+					map[string]any{"required": []any{"b"}},
+				},
+			},
+			"port": map[string]any{
+				"x-kubernetes-int-or-string": true,
+				"anyOf": []any{
+					map[string]any{"type": "integer"},
+					map[string]any{"type": "string"},
+				},
+			},
+		},
+	}
+
+	eff, err := schema.NewBoundedSchema(raw, cfg)
+	require.NoError(t, err)
+
+	// Validating values within the author's larger bounds must succeed.
+	js, err := eff.JSONSchema()
+	require.NoError(t, err)
+
+	bigArr := make([]any, 600)
+	for i := range bigArr {
+		bigArr[i] = i
+	}
+	bigObj := map[string]any{"a": 1}
+	for i := range 599 {
+		bigObj[strings.Repeat("k", 1)+string(rune('a'+i%26))+string(rune('a'+(i/26)%26))+string(rune('0'+(i/676)))] = i
+	}
+	payload := map[string]any{
+		"bigStr": strings.Repeat("x", 50000),
+		"bigArr": bigArr,
+		"bigObj": bigObj,
+		"port":   "http",
+	}
+	require.NoError(t, schema.ValidateWithJSONSchema(payload, js), "author parent bounds must not be narrowed by union branches")
+
+	// Predicate-only union branches under typed parents must not receive spurious defaults.
+	for _, a := range eff.Applied() {
+		assert.NotContains(t, a.Path, "oneOf", "predicate-only oneOf branch should not receive defaults: %+v", a)
+		assert.NotContains(t, a.Path, "anyOf", "predicate-only/int-or-string anyOf branch should not receive defaults: %+v", a)
+	}
+
+	// Canonical x-kubernetes-int-or-string anyOf must remain structural-valid.
+	structural, err := eff.Structural()
+	require.NoError(t, err)
+	portStructural := structural.Properties["port"]
+	assert.Empty(t, apiextschema.ValidateStructural(field.NewPath("port"), &portStructural))
 }

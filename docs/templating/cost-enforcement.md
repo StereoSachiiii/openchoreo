@@ -375,10 +375,13 @@ across all three surfaces so static cost assumptions always match runtime valida
   already-admitted resources; runtime CEL `CostBudget` and `forEach`/`patch` caps remain active.
 
 **Operational trade-offs:**
-- **Applies to all unbounded fields, including `O(1)` copy-through:** Because `schema.BoundedSchema`
-  operates on the schema without inspecting CEL expressions, enabling `schemaDefaults.enabled=true`
-  caps every unbounded string/array/map — including large pass-through blobs (for example, an
-  inline Nginx config copied straight into a `ConfigMap`). By contrast, leaving
+- **Applies to all unbounded collections/strings, including `O(1)` copy-through:** Because
+  `schema.BoundedSchema` operates on the schema without inspecting CEL expressions, enabling
+  `schemaDefaults.enabled=true` caps every unbounded string, array, and iterable map
+  (`additionalProperties`, freeform `{type: object}` with no `properties`, or
+  `x-kubernetes-preserve-unknown-fields: true`; struct objects with declared `properties` and no
+  `additionalProperties` do not receive `maxProperties`) — including large pass-through blobs (for
+  example, an inline Nginx config copied straight into a `ConfigMap`). By contrast, leaving
   `schemaDefaults.enabled=false` lets copy-through fields pass without bounds and only requires
   bounds on fields whose CEL expressions breach budget. Declare explicit bounds in
   `openAPIV3Schema` on fields that legitimately need larger payloads (author bounds always win).
