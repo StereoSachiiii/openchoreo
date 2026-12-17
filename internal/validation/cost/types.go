@@ -6,6 +6,7 @@ package cost
 
 import (
 	"math"
+	"strings"
 	"time"
 
 	"github.com/openchoreo/openchoreo/internal/limits"
@@ -189,8 +190,14 @@ type Regression struct {
 // Regressions compares this estimate against a previous baseline (the UPDATE ratchet)
 // and returns only violations that are newly introduced or worsened:
 //   - If the new estimate is already WITHIN BUDGET, returns nil (never blocks valid updates).
-//   - Matches each new violation against prev.Violations by Violation.Key.
-//   - Flags any violation that is newly introduced or has Actual > prev.Actual
+//   - Matches new violations against prev.Violations in 3 passes so inserting/reordering
+//     items in unnamed lists (validations, patches, template arrays) does not trigger false
+//     regressions while in-place edits and duplicates are still caught:
+//     1. Exact (Key, Expression) — unchanged expression at the exact same path (plus singletons).
+//     2. Same (resourceGroup(ResourceID), Expression) for EXPR_OVER_BUDGET (1-to-1, preferring
+//     exact Actual match first so identical expressions with different costs don't swap baselines).
+//     3. Exact Key — expression edited in place at the same path.
+//   - Flags any violation that is unmatched (newly introduced) or has Actual > prev.Actual
 //     (moving from math.MaxUint64 unbounded to any finite cost is progress and allowed).
 //
 // An empty slice means the update did not worsen cost and is admitted with a ratchet warning.
@@ -199,16 +206,16 @@ func (e TemplateEstimate) Regressions(prev TemplateEstimate) []Regression {
 		return nil
 	}
 
-	prevByKey := make(map[string]Violation, len(prev.Violations))
-	for _, v := range prev.Violations {
-		prevByKey[v.Key] = v
-	}
+	matched := matchViolations(e.Violations, prev.Violations)
 
 	var regs []Regression
-	for _, v := range e.Violations {
-		prevV, ok := prevByKey[v.Key]
-		if !ok || v.Actual > prevV.Actual {
-			regs = append(regs, *makeRegression(v, prevV, ok))
+	for i, v := range e.Violations {
+		prevV := matched[i]
+		if prevV == nil {
+			regs = append(regs, Regression{Current: v, Previous: nil})
+		} else if v.Actual > prevV.Actual {
+			p := *prevV
+			regs = append(regs, Regression{Current: v, Previous: &p})
 		}
 	}
 
@@ -218,7 +225,7 @@ func (e TemplateEstimate) Regressions(prev TemplateEstimate) []Regression {
 	if len(regs) == 0 && e.TotalCost == math.MaxUint64 && prev.TotalCost == math.MaxUint64 {
 		if e.UnboundedCount > prev.UnboundedCount || e.BoundedTotalCost > prev.BoundedTotalCost {
 			if curBudget, ok := findViolation(e.Violations, "template:budget"); ok {
-				prevBudget, hadPrev := prevByKey["template:budget"]
+				prevBudget, hadPrev := findViolation(prev.Violations, "template:budget")
 				if e.BoundedTotalCost > prev.BoundedTotalCost {
 					curBudget.Actual = e.BoundedTotalCost
 					prevBudget.Actual = prev.BoundedTotalCost
@@ -229,6 +236,74 @@ func (e TemplateEstimate) Regressions(prev TemplateEstimate) []Regression {
 	}
 
 	return regs
+}
+
+func matchViolations(cur, prev []Violation) []*Violation {
+	matched := make([]*Violation, len(cur))
+	usedOld := make([]bool, len(prev))
+
+	matchPass(cur, prev, matched, usedOld, sameKeyAndExpr)
+	matchPass(cur, prev, matched, usedOld, sameGroupExprAndActual)
+	matchPass(cur, prev, matched, usedOld, sameGroupAndExpr)
+	matchPass(cur, prev, matched, usedOld, sameKey)
+	return matched
+}
+
+func matchPass(cur, prev []Violation, matched []*Violation, usedOld []bool, pred func(a, b Violation) bool) {
+	for i, cv := range cur {
+		if matched[i] != nil {
+			continue
+		}
+		for j, pv := range prev {
+			if usedOld[j] {
+				continue
+			}
+			if pred(cv, pv) {
+				usedOld[j] = true
+				matched[i] = &prev[j]
+				break
+			}
+		}
+	}
+}
+
+func sameKeyAndExpr(a, b Violation) bool {
+	return a.Key == b.Key && a.Expression == b.Expression
+}
+
+func sameGroupExprAndActual(a, b Violation) bool {
+	return sameGroupAndExpr(a, b) && a.Actual == b.Actual
+}
+
+func sameGroupAndExpr(a, b Violation) bool {
+	return a.Kind == ViolationKindExprOverBudget &&
+		b.Kind == ViolationKindExprOverBudget &&
+		a.Expression != "" &&
+		a.Expression == b.Expression &&
+		resourceGroup(a.ResourceID) == resourceGroup(b.ResourceID)
+}
+
+func sameKey(a, b Violation) bool {
+	return a.Key == b.Key
+}
+
+// resourceGroup strips a trailing numeric index (e.g. "patches[0]" -> "patches",
+// "postRenderValidations[1]" -> "postRenderValidations") so shifted unnamed scopes
+// match in Pass 2 while distinct named resources ("deploy" vs "svc") never cross-match.
+func resourceGroup(id string) string {
+	if len(id) < 4 || id[len(id)-1] != ']' {
+		return id
+	}
+	open := strings.LastIndexByte(id, '[')
+	if open <= 0 || open == len(id)-2 {
+		return id
+	}
+	for i := open + 1; i < len(id)-1; i++ {
+		if id[i] < '0' || id[i] > '9' {
+			return id
+		}
+	}
+	return id[:open]
 }
 
 func findViolation(violations []Violation, key string) (Violation, bool) {

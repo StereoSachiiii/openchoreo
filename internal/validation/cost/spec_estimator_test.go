@@ -428,3 +428,101 @@ func TestCostBugFixes_Layer1(t *testing.T) {
 	assert.True(t, hasSchemaRootRef(`dyn(parameters).items`))
 	assert.False(t, hasSchemaRootRef(`metadata.annotations.map(k, k)`))
 }
+
+func TestRegressions_ThreePassShiftMatching(t *testing.T) {
+	mkExpr := func(resID, fieldPath, expr string, actual uint64) Violation {
+		return Violation{
+			Key:        "expr:" + resID + ":" + fieldPath,
+			Kind:       ViolationKindExprOverBudget,
+			ResourceID: resID,
+			FieldPath:  fieldPath,
+			Expression: expr,
+			Actual:     actual,
+			Limit:      DefaultCELExpressionLimit,
+		}
+	}
+	mkEst := func(vs ...Violation) TemplateEstimate {
+		return TemplateEstimate{Verdict: VerdictOverBudget, Violations: vs}
+	}
+
+	t.Run("benign insert shifts two legacy over-budget rules with zero false regressions", func(t *testing.T) {
+		oldEst := mkEst(
+			mkExpr("validations", "preRenderValidations[0].rule", "exprA", 5_000_000),
+			mkExpr("validations", "preRenderValidations[1].rule", "exprB", 3_000_000),
+		)
+		newEst := mkEst(
+			mkExpr("validations", "preRenderValidations[1].rule", "exprA", 5_000_000),
+			mkExpr("validations", "preRenderValidations[2].rule", "exprB", 3_000_000),
+		)
+		assert.Empty(t, newEst.Regressions(oldEst))
+	})
+
+	t.Run("new bad rule inserted ahead of legacy rule blames the new rule", func(t *testing.T) {
+		oldEst := mkEst(mkExpr("validations", "preRenderValidations[0].rule", "exprA", 5_000_000))
+		newEst := mkEst(
+			mkExpr("validations", "preRenderValidations[0].rule", "exprC", 3_000_000),
+			mkExpr("validations", "preRenderValidations[1].rule", "exprA", 5_000_000),
+		)
+		regs := newEst.Regressions(oldEst)
+		require.Len(t, regs, 1)
+		assert.Equal(t, "exprC", regs[0].Current.Expression)
+		assert.Nil(t, regs[0].Previous)
+	})
+
+	t.Run("in-place edit at [0] while [1] is unchanged matches [0] in pass 3", func(t *testing.T) {
+		oldEst := mkEst(
+			mkExpr("validations", "preRenderValidations[0].rule", "exprA", 5_000_000),
+			mkExpr("validations", "preRenderValidations[1].rule", "exprB", 3_000_000),
+		)
+		improved := mkEst(
+			mkExpr("validations", "preRenderValidations[0].rule", "exprA_better", 4_000_000),
+			mkExpr("validations", "preRenderValidations[1].rule", "exprB", 3_000_000),
+		)
+		assert.Empty(t, improved.Regressions(oldEst))
+
+		worsened := mkEst(
+			mkExpr("validations", "preRenderValidations[0].rule", "exprA_worse", 6_000_000),
+			mkExpr("validations", "preRenderValidations[1].rule", "exprB", 3_000_000),
+		)
+		regs := worsened.Regressions(oldEst)
+		require.Len(t, regs, 1)
+		assert.Equal(t, "exprA_worse", regs[0].Current.Expression)
+		require.NotNil(t, regs[0].Previous)
+		assert.Equal(t, uint64(5_000_000), regs[0].Previous.Actual)
+	})
+
+	t.Run("duplicating a legacy over-budget expression is rejected via 1-to-1 consumption", func(t *testing.T) {
+		oldEst := mkEst(mkExpr("validations", "preRenderValidations[0].rule", "exprA", 5_000_000))
+		newEst := mkEst(
+			mkExpr("validations", "preRenderValidations[0].rule", "exprA", 5_000_000),
+			mkExpr("validations", "preRenderValidations[1].rule", "exprA", 5_000_000),
+		)
+		regs := newEst.Regressions(oldEst)
+		require.Len(t, regs, 1)
+		assert.Equal(t, "preRenderValidations[1].rule", regs[0].Current.FieldPath)
+		assert.Nil(t, regs[0].Previous)
+	})
+
+	t.Run("indexed ResourceIDs (patches[i], postRenderValidations[i]) match across shifts but distinct named resources do not", func(t *testing.T) {
+		oldPatch := mkEst(mkExpr("patches[0]", "patches[0].operations[0].value", "exprP", 4_000_000))
+		newPatch := mkEst(mkExpr("patches[1]", "patches[1].operations[0].value", "exprP", 4_000_000))
+		assert.Empty(t, newPatch.Regressions(oldPatch))
+
+		oldNamed := mkEst(mkExpr("deploy", "resources[deploy].template.a", "exprX", 4_000_000))
+		newOtherNamed := mkEst(mkExpr("svc", "resources[svc].template.a", "exprX", 4_000_000))
+		regs := newOtherNamed.Regressions(oldNamed)
+		require.Len(t, regs, 1, "must not cross-match identical expressions across different named resources")
+	})
+
+	t.Run("swapped identical expressions with different costs preserve exact baselines", func(t *testing.T) {
+		oldEst := mkEst(
+			mkExpr("deploy", "resources[deploy].a", "exprSame", math.MaxUint64),
+			mkExpr("deploy", "resources[deploy].b", "exprSame", 3_000_000),
+		)
+		newEst := mkEst(
+			mkExpr("deploy", "resources[deploy].c", "exprSame", 3_000_000),
+			mkExpr("deploy", "resources[deploy].d", "exprSame", math.MaxUint64),
+		)
+		assert.Empty(t, newEst.Regressions(oldEst), "3M must not steal MaxUint64 baseline from the other copy")
+	})
+}

@@ -458,9 +458,11 @@ To make a new `*Type` CRD (for example, `ProjectType` / `ClusterProjectType`) co
   accept `context.Context`, so a timed-out evaluation keeps running and holding its semaphore
   slot until completion. The per-webhook cap (`2` slots inside the `4`-slot pod pool) prevents
   one saturated template kind from starving other kinds.
-- **UPDATE ratchet list-index shifts:** Per-expression `Violation.Key` values include list
-  indices (for example, `preRenderValidations[0].rule`). Inserting or reordering items ahead of
-  an existing over-budget expression shifts its key and causes the ratchet to treat it as a new
+- **UPDATE ratchet simultaneous shift + edit:** `Regressions` matches violations in 3 passes
+  (exact `(Key, Expression)`, shifted identical expression within the same resource/section
+  1-to-1, then exact `Key`), so inserting or reordering items ahead of unchanged legacy
+  over-budget expressions does not trigger false regressions. Simultaneously shifting an item's
+  list index *and* rewriting its expression text in the same update is still treated as a new
   violation.
 - **Cumulative render budget equals single-expression limit (`budgetFactor = 1`):** Defaulting
   `DefaultCELBudgetFactor = 1` keeps the cumulative render budget aligned with the `2,000,000`
