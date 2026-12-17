@@ -96,6 +96,10 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 	}
 	clustertraitlog.Info("Validation for ClusterTrait upon update", "name", newClusterTrait.GetName())
 
+	if !newClusterTrait.DeletionTimestamp.IsZero() && equality.Semantic.DeepEqual(oldCT.Spec, newClusterTrait.Spec) {
+		return nil, nil
+	}
+
 	allErrs := field.ErrorList{}
 
 	// Extract and validate schemas, getting structural schemas for CEL validation

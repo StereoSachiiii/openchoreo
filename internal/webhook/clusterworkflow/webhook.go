@@ -98,6 +98,10 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 	}
 	clusterworkflowlog.Info("Validation for ClusterWorkflow upon update", "name", newCwf.GetName())
 
+	if !newCwf.DeletionTimestamp.IsZero() && equality.Semantic.DeepEqual(oldCwf.Spec, newCwf.Spec) {
+		return nil, nil
+	}
+
 	// WorkflowRun parameters are not validated against platform schemaDefaults, so keep defaults disabled here.
 	paramSchema, boundWarnings, allErrs := validateClusterWorkflowWithSchema(newCwf, limits.DefaultSchemaDefaults())
 

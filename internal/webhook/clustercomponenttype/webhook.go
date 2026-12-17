@@ -86,6 +86,10 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 	}
 	clustercomponenttypelog.Info("Validation for ClusterComponentType upon update", "name", newClusterComponentType.GetName())
 
+	if !newClusterComponentType.DeletionTimestamp.IsZero() && equality.Semantic.DeepEqual(oldClusterComponentType.Spec, newClusterComponentType.Spec) {
+		return nil, nil
+	}
+
 	// Note: spec.workloadType immutability is enforced by CEL rules in the CRD schema
 
 	paramSchema, envSchema, boundWarnings, allErrs := validateClusterComponentType(newClusterComponentType, v.costChecker.SchemaDefaults())

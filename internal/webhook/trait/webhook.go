@@ -96,6 +96,10 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 	}
 	traitlog.Info("Validation for Trait upon update", "name", newTrait.GetName())
 
+	if !newTrait.DeletionTimestamp.IsZero() && equality.Semantic.DeepEqual(oldTrait.Spec, newTrait.Spec) {
+		return nil, nil
+	}
+
 	allErrs := field.ErrorList{}
 
 	// Extract and validate schemas, getting structural schemas for CEL validation

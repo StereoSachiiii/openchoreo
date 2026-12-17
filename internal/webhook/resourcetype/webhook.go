@@ -88,6 +88,10 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 	}
 	resourcetypelog.Info("Validation for ResourceType upon update", "name", rt.GetName())
 
+	if !rt.DeletionTimestamp.IsZero() && equality.Semantic.DeepEqual(oldRT.Spec, rt.Spec) {
+		return nil, nil
+	}
+
 	paramSchema, envSchema, boundWarnings, errs := resourcevalidation.ValidateResourceTypeSpecWithSchemas(&rt.Spec, field.NewPath("spec"), v.costChecker.SchemaDefaults())
 	errs = append(errs, resourcevalidation.ValidateLocalDevAddressesAnnotation(
 		rt.Annotations, rt.Spec.Outputs, field.NewPath("metadata", "annotations"))...)

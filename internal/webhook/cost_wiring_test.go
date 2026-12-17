@@ -248,6 +248,18 @@ func TestAllTemplateWebhooks_CostWiringGuardrail(t *testing.T) {
 			_, err = defaultVal.ValidateCreate(ctx, midObj)
 			assert.NoError(t, err,
 				"%s webhook dual-budget drift: NewValidator must honor default 2,000,000 expression limit", tc.name)
+
+			// Terminating object (DeletionTimestamp != nil) with unchanged spec (e.g. finalizer removal)
+			// must be allowed even when the stored schema is invalid.
+			invalidSec := &v1alpha1.SchemaSection{OpenAPIV3Schema: &runtime.RawExtension{Raw: []byte(`{invalid`)}}
+			termOld := tc.makeObject(invalidSec)
+			termNew := tc.makeObject(invalidSec)
+			now := metav1.Now()
+			termOld.(metav1.Object).SetFinalizers([]string{"example.com/cleanup"})
+			termOld.(metav1.Object).SetDeletionTimestamp(&now)
+			termNew.(metav1.Object).SetDeletionTimestamp(&now)
+			_, err = defaultVal.ValidateUpdate(ctx, termOld, termNew)
+			assert.NoError(t, err, "%s must allow finalizer removal on terminating objects even if stored spec is invalid", tc.name)
 		})
 	}
 }

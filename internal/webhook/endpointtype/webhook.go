@@ -84,6 +84,10 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 	}
 	endpointtypelog.Info("Validation for EndpointType upon update", "name", et.GetName())
 
+	if !et.DeletionTimestamp.IsZero() && equality.Semantic.DeepEqual(oldET.Spec, et.Spec) {
+		return nil, nil
+	}
+
 	paramSchema, envSchema, boundWarnings, err := v.validate(et)
 	if err != nil {
 		return nil, err

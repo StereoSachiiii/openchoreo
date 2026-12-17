@@ -86,6 +86,10 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 	}
 	componenttypelog.Info("Validation for ComponentType upon update", "name", newComponentType.GetName())
 
+	if !newComponentType.DeletionTimestamp.IsZero() && equality.Semantic.DeepEqual(oldComponentType.Spec, newComponentType.Spec) {
+		return nil, nil
+	}
+
 	// Note: spec.workloadType immutability is enforced by CEL rules in the CRD schema
 
 	paramSchema, envSchema, boundWarnings, allErrs := validateComponentType(newComponentType, v.costChecker.SchemaDefaults())

@@ -89,6 +89,10 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 	}
 	workflowlog.Info("Validation for Workflow upon update", "name", newWf.GetName())
 
+	if !newWf.DeletionTimestamp.IsZero() && equality.Semantic.DeepEqual(oldWf.Spec, newWf.Spec) {
+		return nil, nil
+	}
+
 	// WorkflowRun parameters are not validated against platform schemaDefaults, so keep defaults disabled here.
 	paramSchema, boundWarnings, allErrs := ValidateWorkflowSpecWithSchema(newWf.Spec.RunTemplate, newWf.Spec.Resources, newWf.Spec.ExternalRefs, newWf.Spec.Parameters, limits.DefaultSchemaDefaults())
 

@@ -88,6 +88,10 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 	}
 	clusterendpointtypelog.Info("Validation for ClusterEndpointType upon update", "name", cet.GetName())
 
+	if !cet.DeletionTimestamp.IsZero() && equality.Semantic.DeepEqual(oldCET.Spec, cet.Spec) {
+		return nil, nil
+	}
+
 	paramSchema, envSchema, boundWarnings, err := v.validate(cet)
 	if err != nil {
 		return nil, err

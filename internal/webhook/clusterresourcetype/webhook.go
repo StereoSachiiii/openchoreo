@@ -93,6 +93,10 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 	}
 	clusterresourcetypelog.Info("Validation for ClusterResourceType upon update", "name", crt.GetName())
 
+	if !crt.DeletionTimestamp.IsZero() && equality.Semantic.DeepEqual(oldCRT.Spec, crt.Spec) {
+		return nil, nil
+	}
+
 	paramSchema, envSchema, boundWarnings, errs := resourcevalidation.ValidateClusterResourceTypeSpecWithSchemas(&crt.Spec, field.NewPath("spec"), v.costChecker.SchemaDefaults())
 	errs = append(errs, resourcevalidation.ValidateLocalDevAddressesAnnotation(
 		crt.Annotations, crt.Spec.Outputs, field.NewPath("metadata", "annotations"))...)
