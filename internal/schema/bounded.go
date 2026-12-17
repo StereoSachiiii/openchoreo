@@ -14,6 +14,10 @@ import (
 	"github.com/openchoreo/openchoreo/internal/limits"
 )
 
+// DefaultBoundsRejectionSuffix is appended to release validation errors when
+// platform default bounds were injected into the template schema.
+const DefaultBoundsRejectionSuffix = " (includes platform default bounds where omitted in the template schema)"
+
 // BoundedSchema encapsulates the single materialized schema representation for a given raw schema.
 // All consumer projections (Raw, JSONSchema, Structural) project on demand from the same
 // underlying resolved and optionally defaulted schema map.

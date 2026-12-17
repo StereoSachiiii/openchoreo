@@ -8,8 +8,8 @@ import (
 )
 
 // DefaultSchemaDefaults values used when SchemaDefaults.Enabled is true.
-// Calibrated to 500 so up to 5 defaulted collections fit within DefaultCELForEachLimit (2,500)
-// without tripping the render cap on typical multi-resource templates.
+// Calibrated to 500 so 1D comprehensions fit within DefaultCELExpressionLimit (2,000,000)
+// and up to 20 defaulted forEach loops fit within DefaultCELForEachLimit (10,000).
 const (
 	DefaultSchemaDefaultsMaxItems      int64 = 500
 	DefaultSchemaDefaultsMaxProperties int64 = 500

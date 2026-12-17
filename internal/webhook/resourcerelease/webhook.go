@@ -137,7 +137,7 @@ func (v *Validator) validateParametersAgainstSnapshot(rr *openchoreodevv1alpha1.
 	if err := schema.ValidateWithJSONSchema(params, jsonSchema); err != nil {
 		detail := fmt.Sprintf("parameters do not match ResourceType schema: %v", err)
 		if len(eff.Applied()) > 0 {
-			detail += " (includes platform default bounds where omitted in the template schema)"
+			detail += schema.DefaultBoundsRejectionSuffix
 		}
 		return field.ErrorList{field.Invalid(fieldPath, omitValue, detail)}
 	}

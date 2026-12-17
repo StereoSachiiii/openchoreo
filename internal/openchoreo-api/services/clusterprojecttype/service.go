@@ -20,9 +20,8 @@ import (
 
 // clusterProjectTypeService handles cluster project type business logic without authorization checks.
 type clusterProjectTypeService struct {
-	k8sClient      client.Client
-	logger         *slog.Logger
-	schemaDefaults limits.SchemaDefaults
+	k8sClient client.Client
+	logger    *slog.Logger
 }
 
 var _ Service = (*clusterProjectTypeService)(nil)
@@ -33,15 +32,10 @@ var clusterProjectTypeTypeMeta = metav1.TypeMeta{
 }
 
 // NewService creates a new cluster project type service without authorization.
-func NewService(k8sClient client.Client, logger *slog.Logger, sd ...limits.SchemaDefaults) Service {
-	defaults := limits.DefaultSchemaDefaults()
-	if len(sd) > 0 {
-		defaults = sd[0]
-	}
+func NewService(k8sClient client.Client, logger *slog.Logger) Service {
 	return &clusterProjectTypeService{
-		k8sClient:      k8sClient,
-		logger:         logger,
-		schemaDefaults: defaults,
+		k8sClient: k8sClient,
+		logger:    logger,
 	}
 }
 
@@ -184,7 +178,7 @@ func (s *clusterProjectTypeService) GetClusterProjectTypeSchema(ctx context.Cont
 		return nil, err
 	}
 
-	rawSchema, err := schema.SectionToRawJSONSchema(cpt.Spec.Parameters, s.schemaDefaults)
+	rawSchema, err := schema.SectionToRawJSONSchema(cpt.Spec.Parameters, limits.DefaultSchemaDefaults())
 	if err != nil {
 		return nil, fmt.Errorf("failed to convert to JSON schema: %w", err)
 	}

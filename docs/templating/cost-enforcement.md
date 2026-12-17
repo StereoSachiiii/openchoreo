@@ -346,15 +346,30 @@ When `schemaDefaults.enabled=true`, the injected bounds (`maxItems`, `maxPropert
 are applied through the same in-memory effective schema projection (`internal/schema/bounded.go`)
 across all three surfaces so static cost assumptions always match runtime validation:
 
-- **Template admission webhooks (10 CRDs):** Static CEL cost estimation uses the injected bounds
+- **Template admission webhooks (8 CRDs, `spec.parameters` only):** Static CEL cost estimation for
+  `ComponentType`, `ClusterComponentType`, `Trait`, `ClusterTrait`, `ResourceType`,
+  `ClusterResourceType`, `EndpointType`, and `ClusterEndpointType` uses the injected bounds
   instead of assuming the 1.5 MiB Kubernetes object size (`524,287` items) and emits one aggregated
   warning listing the defaulted fields. Author-declared bounds are never overwritten.
 - **Release admission webhooks (`ComponentRelease`, `ResourceRelease`, and `EndpointRelease`):** Developer parameter
   payloads (`spec.componentProfile.parameters`, trait `parameters`, `ResourceRelease.spec.parameters`, and `EndpointRelease.spec.parameters`)
   are validated against the same effective JSON Schema. Any developer input exceeding the injected
   platform defaults is rejected at admission.
-- **`openchoreo-api` schema endpoints:** Serve the same effective schema with injected defaults so
-  UI and CLI clients display the active bounds before developers submit parameters.
+- **`openchoreo-api` schema endpoints (8 matching services):** Only the 8 release-enforced template
+  services (`ComponentType`, `ClusterComponentType`, `Trait`, `ClusterTrait`, `ResourceType`,
+  `ClusterResourceType`, `EndpointType`, `ClusterEndpointType`) serve schemas with injected defaults
+  so UI and CLI clients display the exact bounds enforced at admission.
+- **Excluded from `schemaDefaults` (never injected, even when `schemaDefaults.enabled=true`):**
+  - **`Workflow` and `ClusterWorkflow` (webhooks and API):** No `WorkflowRun` admission webhook
+    enforces platform default bounds on `WorkflowRun` parameters, so `Workflow` and
+    `ClusterWorkflow` webhooks and API schema services keep `schemaDefaults` disabled. Authors must
+    declare explicit bounds in `spec.parameters.openAPIV3Schema`.
+  - **`ProjectType` and `ClusterProjectType` (API):** No `ProjectType` or `ProjectRelease`
+    admission webhook enforces `schemaDefaults`, so their API schema services keep defaults
+    disabled.
+  - **`environmentConfigs` (all template webhooks and `Component` API service):** Release webhooks
+    do not validate `environmentConfigs` against `schemaDefaults`, so `environmentConfigs` schemas
+    stay unbounded unless the template author declares explicit bounds.
 - **Render pipelines (reconciliation):** Intentionally do not apply `schemaDefaults` during
   background reconciliation so enabling `schemaDefaults.enabled=true` never retroactively breaks
   already-admitted resources; runtime CEL `CostBudget` and `forEach`/`patch` caps remain active.
@@ -399,7 +414,7 @@ To adopt admission cost enforcement and optional `schemaDefaults` on an existing
 To make a new `*Type` CRD (for example, `ProjectType` / `ClusterProjectType`) compliant with static admission cost enforcement and runtime guards:
 
 1. **Build a schema-aware CEL environment:** Extract platform context fields from the pipeline's context struct with `decltype.ExtractFields` (`internal/validation/decltype/extract.go`) and build the env via `schemautil.BuildCELEnv` (`internal/validation/schemautil/cel_env.go`) using `template.BaseCELExtensions(...)` plus `cost.EnvOptions()`.
-2. **Implement a domain estimator (`Estimate(spec, paramSchema, envSchema, opts ...cost.Option)`):** Construct `cost.NewSpecEstimator(roots, opts...)`, register every validation rule (`AddValidation`), resource template (`component.AddResourceTemplate` or `Resource().AddWhen`/`SetLoop`/`AddTemplate`), and templated string (`AddTemplatedString`), and return `est.Result()`.
+2. **Implement a domain estimator (`Estimate(spec, paramSchema, envSchema, opts ...cost.Option)`):** Construct `cost.NewSpecEstimator(roots, opts...)`, register every validation rule (`AddValidation`), resource template (`component.AddResourceTemplate` or `Resource().AddWhen`/`SetForEach`/`AddTemplate`), and templated string (`AddTemplatedString`), and return `est.Result()`.
 3. **Wire the validating admission webhook (`internal/webhook/<kind>/webhook.go`):**
    - Accept `opts ...cost.Option` in `Setup*WebhookWithManager` and `NewValidator`, storing `cost.NewWebhookCostChecker(opts...)`.
    - In `ValidateCreate`, run structural and CEL syntax validation first, then call `v.costChecker.CheckCreate(...)`.
@@ -407,7 +422,7 @@ To make a new `*Type` CRD (for example, `ProjectType` / `ClusterProjectType`) co
 4. **Register in `cmd/main.go`:** Wrap `Setup*WebhookWithManager` with `withCost(...)`.
 5. **Wire runtime guards:** Pass `template.WithLimits(p.celLimits)` when constructing the pipeline's `template.Engine`, attach `template.WithForEachBudget` in `Render` if the kind supports `forEach`, and attach `template.WithReconcileBudget` in the reconciler.
 6. **Add guardrail test coverage:** Register the new kind in `TestAllDomainCostEstimators_Contract` (`internal/validation/cost/domain_contract_test.go`) and `TestAllTemplateWebhooks_CostWiringGuardrail` (`internal/webhook/cost_wiring_test.go`).
-7. **Wire `schemaDefaults` across all three surfaces:** Pass `v.costChecker.SchemaDefaults()` into `ExtractAndValidateSchemas` and `ExtractSchemasStrict` (and return `append(boundWarnings, costWarnings...)`), wrap any paired `*Release` webhook with `withSchema(...)` in `cmd/main.go`, and pass `cfg.SchemaDefaults` into any `openchoreo-api` schema service serving the new kind.
+7. **Wire `schemaDefaults` across all three surfaces (only when a release webhook enforces them):** Pass `v.costChecker.SchemaDefaults()` into `ExtractAndValidateSchemas` and `ExtractSchemasStrict` (and return `append(boundWarnings, costWarnings...)`), wrap the paired `*Release` webhook with `withSchema(...)` in `cmd/main.go`, and pass `cfg.SchemaDefaults` into the `openchoreo-api` schema service serving the new kind. Do not inject `schemaDefaults` in the template webhook or API service unless a release webhook enforces those bounds at admission.
 
 ## Known limitations
 

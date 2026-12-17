@@ -150,25 +150,29 @@ func extractNodeMeta(s map[string]any) nodeMeta {
 func populateAllOfMeta(s map[string]any, m *nodeMeta) {
 	branches, _ := s["allOf"].([]any)
 	for _, b := range branches {
-		bm, ok := b.(map[string]any)
-		if !ok {
-			continue
+		if bm, ok := b.(map[string]any); ok {
+			mergeAllOfBranchMeta(bm, m)
 		}
-		bt, _ := bm["type"].(string)
-		_, bItems := bm["items"]
-		bProps, _ := bm["properties"].(map[string]any)
-		bAddProps, bHasAddKey := bm["additionalProperties"]
-		bOpenAdd := bHasAddKey && bAddProps != false
-		bEnum, _ := bm["enum"].([]any)
-		if bt == typeArray || bItems {
-			m.allOfArray = true
-		}
-		if bOpenAdd || (bt == typeObject && len(bProps) == 0 && !(bHasAddKey && bAddProps == false)) {
-			m.allOfMap = true
-		}
-		if bt == typeString && len(bEnum) == 0 && !isFixedLengthFormat(bm) {
-			m.allOfString = true
-		}
+	}
+}
+
+func mergeAllOfBranchMeta(bm map[string]any, m *nodeMeta) {
+	bt, _ := bm["type"].(string)
+	_, bItems := bm["items"]
+	bProps, _ := bm["properties"].(map[string]any)
+	bAddProps, bHasAddKey := bm["additionalProperties"]
+	bOpenAdd := bHasAddKey && bAddProps != false
+	bClosedAdd := bHasAddKey && bAddProps == false
+	bEnum, _ := bm["enum"].([]any)
+
+	if bt == typeArray || bItems {
+		m.allOfArray = true
+	}
+	if bOpenAdd || (bt == typeObject && len(bProps) == 0 && !bClosedAdd) {
+		m.allOfMap = true
+	}
+	if bt == typeString && len(bEnum) == 0 && !isFixedLengthFormat(bm) {
+		m.allOfString = true
 	}
 }
 
@@ -278,24 +282,45 @@ func injectChildrenBounds(
 	cfg limits.SchemaDefaults,
 	applied *[]AppliedDefaultBound,
 ) {
-	props, _ := s["properties"].(map[string]any)
+	injectPropertyBounds(s, path, cfg, applied)
+	injectItemBounds(s, path, cfg, applied)
+	if addPropsMap, ok := s["additionalProperties"].(map[string]any); ok {
+		injectBoundsRecursive(addPropsMap, joinSchemaPath(path, "additionalProperties"), cfg, applied)
+	}
+	injectCompositionBounds(s, path, cfg, applied)
+}
 
-	// Recurse into properties (e.g. object fields like properties.tags or nested properties.config.properties.endpoint).
-	// Keys are sorted so admission warnings are emitted in deterministic order.
-	if len(props) > 0 {
-		keys := make([]string, 0, len(props))
-		for k := range props {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		for _, k := range keys {
-			if propMap, ok := props[k].(map[string]any); ok {
-				injectBoundsRecursive(propMap, joinSchemaPath(path, "properties."+k), cfg, applied)
-			}
+// injectPropertyBounds recurses into object properties in sorted key order so
+// admission warnings are emitted deterministically.
+func injectPropertyBounds(
+	s map[string]any,
+	path string,
+	cfg limits.SchemaDefaults,
+	applied *[]AppliedDefaultBound,
+) {
+	props, _ := s["properties"].(map[string]any)
+	if len(props) == 0 {
+		return
+	}
+	keys := make([]string, 0, len(props))
+	for k := range props {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if propMap, ok := props[k].(map[string]any); ok {
+			injectBoundsRecursive(propMap, joinSchemaPath(path, "properties."+k), cfg, applied)
 		}
 	}
+}
 
-	// Recurse into items: single schema (items: {type: string}) or tuple array (items: [{...}, {...}]).
+// injectItemBounds recurses into single-schema items or tuple array items.
+func injectItemBounds(
+	s map[string]any,
+	path string,
+	cfg limits.SchemaDefaults,
+	applied *[]AppliedDefaultBound,
+) {
 	switch items := s["items"].(type) {
 	case map[string]any:
 		injectBoundsRecursive(items, joinSchemaPath(path, "items"), cfg, applied)
@@ -306,29 +331,28 @@ func injectChildrenBounds(
 			}
 		}
 	}
+}
 
-	// Recurse into additionalProperties (map/dictionary value schema, e.g. additionalProperties: {type: string}).
-	if addPropsMap, ok := s["additionalProperties"].(map[string]any); ok {
-		injectBoundsRecursive(addPropsMap, joinSchemaPath(path, "additionalProperties"), cfg, applied)
-	}
-
-	// Recurse into composition branches:
-	// - oneOf/anyOf have union (OR) semantics, so each branch must be bounded individually.
-	// - allOf has intersection (AND) semantics, so only inner children are bounded to avoid sibling narrowing.
+// injectCompositionBounds recurses into oneOf/anyOf (union: bound each branch)
+// and allOf (intersection: bound inner children only to avoid sibling narrowing).
+func injectCompositionBounds(
+	s map[string]any,
+	path string,
+	cfg limits.SchemaDefaults,
+	applied *[]AppliedDefaultBound,
+) {
 	for _, compKey := range []string{"oneOf", "anyOf"} {
-		if branches, ok := s[compKey].([]any); ok {
-			for i, b := range branches {
-				if branchMap, ok := b.(map[string]any); ok {
-					injectBoundsRecursive(branchMap, joinSchemaPath(path, fmt.Sprintf("%s[%d]", compKey, i)), cfg, applied)
-				}
+		branches, _ := s[compKey].([]any)
+		for i, b := range branches {
+			if branchMap, ok := b.(map[string]any); ok {
+				injectBoundsRecursive(branchMap, joinSchemaPath(path, fmt.Sprintf("%s[%d]", compKey, i)), cfg, applied)
 			}
 		}
 	}
-	if branches, ok := s["allOf"].([]any); ok {
-		for i, b := range branches {
-			if branchMap, ok := b.(map[string]any); ok {
-				injectChildrenBounds(branchMap, joinSchemaPath(path, fmt.Sprintf("allOf[%d]", i)), cfg, applied)
-			}
+	allOfBranches, _ := s["allOf"].([]any)
+	for i, b := range allOfBranches {
+		if branchMap, ok := b.(map[string]any); ok {
+			injectChildrenBounds(branchMap, joinSchemaPath(path, fmt.Sprintf("allOf[%d]", i)), cfg, applied)
 		}
 	}
 }

@@ -13,6 +13,7 @@ import (
 
 	"github.com/openchoreo/openchoreo/api/v1alpha1"
 	"github.com/openchoreo/openchoreo/internal/limits"
+	"github.com/openchoreo/openchoreo/internal/schema"
 	componentvalidation "github.com/openchoreo/openchoreo/internal/validation/component"
 	"github.com/openchoreo/openchoreo/internal/validation/schemautil"
 )
@@ -96,7 +97,7 @@ func ValidateValuesField(section *v1alpha1.SchemaSection, raw *runtime.RawExtens
 	if err != nil {
 		detail := fmt.Sprintf("does not match %s schema: %v", schemaOwner, err)
 		if applied {
-			detail += " (includes platform default bounds where omitted in the template schema)"
+			detail += schema.DefaultBoundsRejectionSuffix
 		}
 		return field.ErrorList{field.Invalid(path, field.OmitValueType{}, detail)}
 	}

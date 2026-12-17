@@ -344,7 +344,7 @@ func (v *Validator) validateParamsAgainstSchema(
 	if err := schema.ValidateWithJSONSchema(params, jsonSchema); err != nil {
 		detail := fmt.Sprintf("parameters do not match %s schema: %v", schemaOwner, err)
 		if len(eff.Applied()) > 0 {
-			detail += " (includes platform default bounds where omitted in the template schema)"
+			detail += schema.DefaultBoundsRejectionSuffix
 		}
 		allErrs = append(allErrs, field.Invalid(fieldPath, omitValue, detail))
 	}

@@ -20,9 +20,8 @@ import (
 
 // clusterWorkflowService handles cluster workflow business logic without authorization checks.
 type clusterWorkflowService struct {
-	k8sClient      client.Client
-	logger         *slog.Logger
-	schemaDefaults limits.SchemaDefaults
+	k8sClient client.Client
+	logger    *slog.Logger
 }
 
 var _ Service = (*clusterWorkflowService)(nil)
@@ -33,15 +32,10 @@ var clusterWorkflowTypeMeta = metav1.TypeMeta{
 }
 
 // NewService creates a new cluster workflow service without authorization.
-func NewService(k8sClient client.Client, logger *slog.Logger, sd ...limits.SchemaDefaults) Service {
-	defaults := limits.DefaultSchemaDefaults()
-	if len(sd) > 0 {
-		defaults = sd[0]
-	}
+func NewService(k8sClient client.Client, logger *slog.Logger) Service {
 	return &clusterWorkflowService{
-		k8sClient:      k8sClient,
-		logger:         logger,
-		schemaDefaults: defaults,
+		k8sClient: k8sClient,
+		logger:    logger,
 	}
 }
 
@@ -190,7 +184,7 @@ func (s *clusterWorkflowService) GetClusterWorkflowSchema(ctx context.Context, c
 	}
 
 	// Convert to raw JSON Schema map, preserving vendor extensions (x-*) for frontend consumers
-	rawSchema, err := schema.SectionToRawJSONSchema(cwf.Spec.Parameters, s.schemaDefaults)
+	rawSchema, err := schema.SectionToRawJSONSchema(cwf.Spec.Parameters, limits.DefaultSchemaDefaults())
 	if err != nil {
 		return nil, fmt.Errorf("failed to convert to JSON schema: %w", err)
 	}

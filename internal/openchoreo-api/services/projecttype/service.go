@@ -20,9 +20,8 @@ import (
 
 // projectTypeService handles project type business logic without authorization checks.
 type projectTypeService struct {
-	k8sClient      client.Client
-	logger         *slog.Logger
-	schemaDefaults limits.SchemaDefaults
+	k8sClient client.Client
+	logger    *slog.Logger
 }
 
 var projectTypeTypeMeta = metav1.TypeMeta{
@@ -33,15 +32,10 @@ var projectTypeTypeMeta = metav1.TypeMeta{
 var _ Service = (*projectTypeService)(nil)
 
 // NewService creates a new project type service without authorization.
-func NewService(k8sClient client.Client, logger *slog.Logger, sd ...limits.SchemaDefaults) Service {
-	defaults := limits.DefaultSchemaDefaults()
-	if len(sd) > 0 {
-		defaults = sd[0]
-	}
+func NewService(k8sClient client.Client, logger *slog.Logger) Service {
 	return &projectTypeService{
-		k8sClient:      k8sClient,
-		logger:         logger,
-		schemaDefaults: defaults,
+		k8sClient: k8sClient,
+		logger:    logger,
 	}
 }
 
@@ -197,7 +191,7 @@ func (s *projectTypeService) GetProjectTypeSchema(ctx context.Context, namespace
 		return nil, err
 	}
 
-	rawSchema, err := schema.SectionToRawJSONSchema(pt.Spec.Parameters, s.schemaDefaults)
+	rawSchema, err := schema.SectionToRawJSONSchema(pt.Spec.Parameters, limits.DefaultSchemaDefaults())
 	if err != nil {
 		return nil, fmt.Errorf("failed to convert to JSON schema: %w", err)
 	}
