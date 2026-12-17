@@ -726,6 +726,31 @@ func TestEstimateSize_EdgeCaseFixes(t *testing.T) {
 	require.NotEmpty(t, res.Violations)
 	require.NotEmpty(t, res.Violations[0].MissingBounds, "forEach body must record MissingBounds for unbounded inner schema fields")
 	assert.Equal(t, "spec.parameters.openAPIV3Schema.properties.svcs.items.properties.ports", res.Violations[0].MissingBounds[0].YAMLPath)
+
+	// 5. Map forEach binds a synthetic MapEntry{key, value} wrapper; MissingBounds must strip "value"
+	// so the YAML path points into additionalProperties (not .properties.value).
+	mapEntryType := apiservercel.NewObjectType("MapEntry", map[string]*apiservercel.DeclField{
+		"key":   apiservercel.NewDeclField("key", apiservercel.StringType, true, nil, nil),
+		"value": apiservercel.NewDeclField("value", svcType, true, nil, nil),
+	})
+	mapParamType := apiservercel.NewObjectType("parameters", map[string]*apiservercel.DeclField{
+		"labels": apiservercel.NewDeclField("labels", apiservercel.NewMapType(apiservercel.StringType, svcType, 5), false, nil, nil),
+	})
+	mapLoopEnv, err := baseEnv.Extend(
+		cel.Variable("parameters", cel.DynType),
+		cel.Variable("item", cel.DynType),
+	)
+	require.NoError(t, err)
+	mapEst := NewSpecEstimator(map[string]*apiservercel.DeclType{"parameters": mapParamType})
+	mapScope := mapEst.Resource("deploy")
+	mapScope.SetForEach(mapLoopEnv, "resources[deploy].forEach", "${parameters.labels}", "item", mapEntryType)
+	mapScope.AddExpr(mapLoopEnv, "resources[deploy].template.ports", "${item.value.ports.map(p, p)}")
+	mapRes := mapEst.Result()
+	require.Equal(t, VerdictOverBudget, mapRes.Verdict)
+	require.NotEmpty(t, mapRes.Violations)
+	require.NotEmpty(t, mapRes.Violations[0].MissingBounds)
+	assert.Equal(t, "parameters.labels[].ports", mapRes.Violations[0].MissingBounds[0].FieldPath)
+	assert.Equal(t, "spec.parameters.openAPIV3Schema.properties.labels.additionalProperties.properties.ports", mapRes.Violations[0].MissingBounds[0].YAMLPath)
 }
 
 func mustBaseEnv(t *testing.T) *cel.Env {

@@ -143,13 +143,26 @@ func (e *declTypeCostEstimator) resolveNodePath(node checker.AstNode) []string {
 }
 
 func (e *declTypeCostEstimator) resolveSchemaRecordPath(root string, path []string, rootType *apiservercel.DeclType) (string, []string, *apiservercel.DeclType) {
-	if prefix := e.schemaRootPaths[root]; len(prefix) > 0 {
-		full := make([]string, 0, len(prefix)+len(path)-1)
-		full = append(full, prefix...)
-		full = append(full, path[1:]...)
-		return full[0], full, e.rootTypes[full[0]]
+	prefix := e.schemaRootPaths[root]
+	if len(prefix) == 0 {
+		return root, path, rootType
 	}
-	return root, path, rootType
+	suffix := path[1:]
+	// Map forEach binds the loop variable to a synthetic MapEntry{key, value} wrapper
+	// (internal/validation/component/foreach_types.go). Strip the wrapper's "value" segment
+	// so the recorded OpenAPI path lands under additionalProperties; skip "key" (no schema path).
+	if prefix[len(prefix)-1] == pathSegValues && len(suffix) > 0 {
+		switch suffix[0] {
+		case "key":
+			return "", nil, nil
+		case "value":
+			suffix = suffix[1:]
+		}
+	}
+	full := make([]string, 0, len(prefix)+len(suffix))
+	full = append(full, prefix...)
+	full = append(full, suffix...)
+	return full[0], full, e.rootTypes[full[0]]
 }
 
 // EstimateSize returns the worst-case size (element count or character length) of the AST node,
@@ -203,8 +216,9 @@ func (e *declTypeCostEstimator) EstimateSize(element checker.AstNode) *checker.S
 	schemaRoot := e.isSchemaRoot(root)
 	size := estimateDeclTypeNodeSize(schemaRoot, targetNode, element.Type())
 	if e.recorder != nil && size != nil && schemaRoot {
-		recRoot, recPath, recRootType := e.resolveSchemaRecordPath(root, path, rootType)
-		recordMissingBounds(e.recorder, recRoot, recPath, recRootType, targetNode, size.Max)
+		if recRoot, recPath, recRootType := e.resolveSchemaRecordPath(root, path, rootType); len(recPath) > 0 {
+			recordMissingBounds(e.recorder, recRoot, recPath, recRootType, targetNode, size.Max)
+		}
 	}
 	return size
 }

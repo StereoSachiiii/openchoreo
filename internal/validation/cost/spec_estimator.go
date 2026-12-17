@@ -420,8 +420,9 @@ func (e *SpecEstimator) resolveForEachSource(env *cel.Env, rawExpr string) (*api
 		if node.IsMap() {
 			elemSeg = pathSegValues
 		}
-		_, fullPath, _ := e.coster.resolveSchemaRecordPath(path[0], path, root)
-		elemSchemaPath = append(append([]string(nil), fullPath...), elemSeg)
+		if _, fullPath, _ := e.coster.resolveSchemaRecordPath(path[0], path, root); len(fullPath) > 0 {
+			elemSchemaPath = append(append([]string(nil), fullPath...), elemSeg)
+		}
 	}
 	return node.ElemType, elemSchemaPath
 }
