@@ -708,12 +708,16 @@ func (e *declTypeCostEstimator) listArgStringBytes(arg checker.AstNode) uint64 {
 		return sum
 	}
 
-	elemCount := uint64(1)
+	var elemCount uint64
 	if sz := arg.ComputedSize(); sz != nil {
 		elemCount = sz.Max
+	} else if sz := e.EstimateSize(arg); sz != nil {
+		elemCount = sz.Max
+	} else {
+		return math.MaxUint64
 	}
 	elemBytes := defaultStringArgBytes
-	if path := arg.Path(); len(path) > 0 {
+	if path := e.resolveNodePath(arg); len(path) > 0 {
 		itemPath := append(append([]string(nil), path...), pathSegItems)
 		if sz := e.EstimateSize(pathAstNode{pathParts: itemPath, nodeType: types.StringType}); sz != nil {
 			elemBytes = sz.Max

@@ -6,10 +6,13 @@ package cost
 import (
 	"context"
 	"math"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/cel-go/cel"
+	"github.com/google/cel-go/common/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -375,4 +378,53 @@ func TestRegressions_SaturatedTemplateBlocksNewWork(t *testing.T) {
 	regs = addedUnbounded.Regressions(prev)
 	require.Len(t, regs, 1)
 	assert.Equal(t, ViolationKindTotalBudget, regs[0].Current.Kind)
+}
+
+func TestCostBugFixes_Layer1(t *testing.T) {
+	// 1. listArgStringBytes fails closed to MaxUint64 on an unbounded list arg.
+	coster := newDeclTypeCostEstimator(map[string]*apiservercel.DeclType{})
+	unboundedListArg := pathAstNode{pathParts: []string{"unknownList"}, nodeType: types.NewListType(types.StringType)}
+	assert.Equal(t, uint64(math.MaxUint64), coster.listArgStringBytes(unboundedListArg))
+
+	// 2. bindLoopVar preserves inner list MaxElements when caller passes an unbounded list DeclType.
+	innerList := apiservercel.NewListType(apiservercel.StringType, 7)
+	paramType := apiservercel.NewObjectType("parameters", map[string]*apiservercel.DeclField{
+		"matrix": apiservercel.NewDeclField("matrix", apiservercel.NewListType(innerList, 5), false, nil, nil),
+	})
+	env, err := cel.NewEnv(append(
+		template.BaseCELExtensions(limits.CELExecutionLimits{}),
+		EnvOptions(),
+		cel.Variable("parameters", cel.DynType),
+		cel.Variable("row", cel.ListType(cel.StringType)),
+	)...)
+	require.NoError(t, err)
+	est := NewSpecEstimator(map[string]*apiservercel.DeclType{"parameters": paramType})
+	scope := est.Resource("deploy")
+	scope.SetForEach(env, "resources[deploy].forEach", "${parameters.matrix}", "row", apiservercel.NewListType(apiservercel.StringType, 0))
+	scope.AddExpr(env, "resources[deploy].template.when", "${row.map(x, x)}")
+	res := est.Result()
+	assert.Equal(t, VerdictWithinBudget, res.Verdict, "bindLoopVar must preserve inner list MaxElements=7")
+
+	// 3. Body expression ending in ".when" is still multiplied by LoopBound (Unlooped=false).
+	require.Len(t, res.Resources, 1)
+	var bodyWhen ExpressionEstimate
+	for _, e := range res.Resources[0].Expressions {
+		if e.FieldPath == "resources[deploy].template.when" {
+			bodyWhen = e
+		}
+	}
+	assert.False(t, bodyWhen.Unlooped)
+	assert.GreaterOrEqual(t, res.BoundedTotalCost, bodyWhen.Cost*5, "body field ending in .when must be multiplied by LoopBound")
+
+	// 4. truncateUTF8 never splits multi-byte runes (e.g. '•', '×').
+	multiByte := strings.Repeat("•×", 100)
+	trunc := truncateUTF8(multiByte, maxAdmissionWarningLineBytes)
+	assert.LessOrEqual(t, len(trunc), maxAdmissionWarningLineBytes)
+	assert.True(t, utf8.ValidString(trunc), "truncated warning must remain valid UTF-8")
+
+	// 5. hasSchemaRootRef recognizes optional select, bracket index, and dyn() wrapper.
+	assert.True(t, hasSchemaRootRef(`parameters.?items`))
+	assert.True(t, hasSchemaRootRef(`parameters["items"]`))
+	assert.True(t, hasSchemaRootRef(`dyn(parameters).items`))
+	assert.False(t, hasSchemaRootRef(`metadata.annotations.map(k, k)`))
 }

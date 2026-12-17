@@ -146,6 +146,9 @@ type ExpressionEstimate struct {
 	Cost          uint64
 	Verdict       Verdict
 	MissingBounds []MissingBound
+	// Unlooped is true for expressions evaluated once per resource (forEach, includeWhen, when)
+	// rather than once per loop iteration.
+	Unlooped bool
 }
 
 // ResourceEstimate contains the aggregated cost estimate for a single ResourceTemplate.

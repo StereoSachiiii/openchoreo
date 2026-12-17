@@ -83,7 +83,7 @@ func collectExpressionViolations(
 				msg += fmt.Sprintf(" across %s", contributors)
 			}
 			hint := "reduce maxItems/maxProperties in openAPIV3Schema across template resources"
-			if v.Actual == math.MaxUint64 && !hasSchemaRootRef(v.Expression) {
+			if v.Actual == math.MaxUint64 && len(v.MissingBounds) == 0 && !hasSchemaRootRef(v.Expression) {
 				hint = "platform field has no static size bound; avoid iterating it in forEach or comprehensions"
 			}
 			details = append(details, msg+"; "+hint)
@@ -96,7 +96,7 @@ func collectExpressionViolations(
 			details = append(details, fmt.Sprintf(
 				"  * Resource %q (%s): expression %q cost %s / limit %s: %s",
 				v.ResourceID, v.FieldPath, v.Expression, formatUint(v.Actual), formatUint(v.Limit),
-				formatOverBudgetHint(v.Expression, v.Actual == math.MaxUint64)))
+				formatOverBudgetHint(v.Expression, v.Actual == math.MaxUint64, len(v.MissingBounds) > 0)))
 		}
 		for _, mb := range v.MissingBounds {
 			key := mb.FieldPath + ":" + mb.MissingLimit
@@ -136,11 +136,18 @@ func suppressRedundantChildBounds(bounds []MissingBound) []MissingBound {
 }
 
 func hasSchemaRootRef(expr string) bool {
-	return strings.Contains(expr, "parameters.") || strings.Contains(expr, "environmentConfigs.")
+	for _, root := range []string{rootParameters, rootEnvironmentConfigs} {
+		if strings.Contains(expr, root+".") ||
+			strings.Contains(expr, root+"[") ||
+			strings.Contains(expr, root+")") {
+			return true
+		}
+	}
+	return false
 }
 
-func formatOverBudgetHint(expr string, unbounded bool) string {
-	if unbounded && !hasSchemaRootRef(expr) {
+func formatOverBudgetHint(expr string, unbounded, hasMissingBounds bool) string {
+	if unbounded && !hasMissingBounds && !hasSchemaRootRef(expr) {
 		return "platform field has no static size bound; avoid iterating it in forEach or comprehensions"
 	}
 	return "exceeds single-expression limit; reduce collection bounds (maxItems/maxProperties) in openAPIV3Schema or simplify the expression"
@@ -187,12 +194,6 @@ type exprCostContribution struct {
 	totalCost uint64
 }
 
-func isUnloopedFieldPath(fieldPath string) bool {
-	return strings.HasSuffix(fieldPath, ".forEach") ||
-		strings.HasSuffix(fieldPath, ".includeWhen") ||
-		strings.HasSuffix(fieldPath, ".when")
-}
-
 // formatCumulativeContributors formats top-N expressions that contribute to a cumulative template budget breach.
 func formatCumulativeContributors(estimate TemplateEstimate, topN int) []string {
 	var contribs []exprCostContribution
@@ -202,8 +203,11 @@ func formatCumulativeContributors(estimate TemplateEstimate, topN int) []string 
 				continue
 			}
 			mult := uint64(1)
-			if res.LoopBound > 1 && !isUnloopedFieldPath(expr.FieldPath) {
+			if res.HasLoop && !expr.Unlooped {
 				mult = res.LoopBound
+			}
+			if mult == 0 {
+				continue
 			}
 			contribs = append(contribs, exprCostContribution{
 				resID:     res.ID,

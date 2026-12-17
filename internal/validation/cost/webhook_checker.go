@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/prometheus/client_golang/prometheus"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -72,7 +73,7 @@ func splitAdmissionWarnings(msg string) admission.Warnings {
 			continue
 		}
 		if len(line) > maxAdmissionWarningLineBytes {
-			line = line[:maxAdmissionWarningLineBytes-3] + "..."
+			line = truncateUTF8(line, maxAdmissionWarningLineBytes)
 		}
 		if totalBytes+len(line) > maxAdmissionWarningTotalBytes {
 			warnings = append(warnings, truncatedAdmissionWarningLine)
@@ -82,6 +83,17 @@ func splitAdmissionWarnings(msg string) admission.Warnings {
 		totalBytes += len(line)
 	}
 	return warnings
+}
+
+func truncateUTF8(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	n := maxBytes - 3
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n] + "..."
 }
 
 // Prometheus metrics for admission CEL cost evaluation.
@@ -250,7 +262,7 @@ func (c *WebhookCostChecker) handleRunFailure(kind string, start time.Time, err 
 	if c.mode == ModeEnforce {
 		return nil, err
 	}
-	return admission.Warnings{fmt.Sprintf("CEL cost analysis skipped: %v", err)}, nil
+	return splitAdmissionWarnings(fmt.Sprintf("CEL cost analysis skipped: %v", err)), nil
 }
 
 func (c *WebhookCostChecker) logAdmissionWarning(kind, name, outcome string, warnings admission.Warnings) {
@@ -370,7 +382,7 @@ func (c *WebhookCostChecker) CheckUpdate(
 
 	regs := newEst.Regressions(oldEst)
 	if len(regs) == 0 {
-		warnings := admission.Warnings{formatRatchetWarning(kind, name, oldEst, newEst)}
+		warnings := splitAdmissionWarnings(formatRatchetWarning(kind, name, oldEst, newEst))
 		recordValidation(kind, c.mode, "ratcheted", time.Since(start))
 		c.logAdmissionWarning(kind, name, "ratcheted", warnings)
 		return warnings, nil

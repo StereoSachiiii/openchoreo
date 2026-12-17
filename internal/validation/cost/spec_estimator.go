@@ -302,9 +302,7 @@ func summarizeBoundedAndUnbounded(resources []ResourceEstimate) (boundedCost, un
 				continue
 			}
 			mul := loopMul
-			if strings.HasSuffix(expr.FieldPath, ".forEach") ||
-				strings.HasSuffix(expr.FieldPath, ".includeWhen") ||
-				strings.HasSuffix(expr.FieldPath, ".when") {
+			if expr.Unlooped {
 				mul = 1
 			}
 			boundedCost = satAdd(boundedCost, satMul(expr.Cost, mul))
@@ -483,6 +481,7 @@ func (r *ResourceScope) SetForEach(
 	}
 	inner := UnwrapCEL(rawExpr)
 	forEst := r.est.estimateExpr(env, r.est.coster, fieldPath, inner)
+	forEst.Unlooped = true
 	bound, sizeMissing := r.est.estimateCollectionSize(env, inner)
 	if len(sizeMissing) > 0 {
 		forEst.MissingBounds = append(forEst.MissingBounds, sizeMissing...)
@@ -496,10 +495,11 @@ func (r *ResourceScope) SetForEach(
 
 func (r *ResourceScope) bindLoopVar(env *cel.Env, inner, varName string, varType *apiservercel.DeclType) {
 	// Preserve schema element bounds (e.g. list<string> maxLength, list<list<T>> maxItems)
-	// when the caller's inferred type fell back to an unbounded scalar/nil DeclType.
+	// when the caller's inferred type is nil or an unbounded DeclType of the same kind
+	// (without overwriting a MapEntry struct wrapper on map forEach).
 	elemDT, elemSchemaPath := r.est.resolveForEachSource(env, inner)
 	if elemDT != nil {
-		if varType == nil || (varType == apiservercel.StringType && elemDT.MaxElements > 0) {
+		if varType == nil || (varType.MaxElements == 0 && elemDT.MaxElements > 0 && sameCELKind(varType, elemDT)) {
 			varType = elemDT
 		}
 	}
@@ -512,12 +512,18 @@ func (r *ResourceScope) bindLoopVar(env *cel.Env, inner, varName string, varType
 	r.coster = r.est.coster.withRootType(varName, varType, elemSchemaPath)
 }
 
+func sameCELKind(a, b *apiservercel.DeclType) bool {
+	ac, bc := a.CelType(), b.CelType()
+	return ac != nil && bc != nil && ac.Kind() == bc.Kind()
+}
+
 // AddWhen adds an unlooped precondition (includeWhen / when).
 func (r *ResourceScope) AddWhen(env *cel.Env, fieldPath, rawExpr string) {
 	if rawExpr == "" {
 		return
 	}
 	est := r.est.estimateExpr(env, r.est.coster, fieldPath, rawExpr)
+	est.Unlooped = true
 	r.whenExprs = append(r.whenExprs, est)
 }
 
