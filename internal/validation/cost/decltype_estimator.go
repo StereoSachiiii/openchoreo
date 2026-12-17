@@ -527,17 +527,8 @@ func formatRemediation(yamlPath, limitName string) string {
 	}
 }
 
-// Assumptions for call argument sizes when the schema or AST cannot give us a bound.
-const (
-	// defaultStringArgBytes is the size assumed for an oc_* string argument of unknown size.
-	defaultStringArgBytes uint64 = 1024
-
-	// defaultMergeArgSize is the worst-case entry count assumed for an oc_merge argument
-	// of unknown size (e.g. metadata.annotations): Kubernetes's 256 KiB annotation cap divided
-	// by the smallest JSON entry (`"":"",` = 5 bytes) = 52,428 entries. Single pass-through
-	// merges stay well under the 2M budget, while looped merges (40+) exceed the expression limit.
-	defaultMergeArgSize uint64 = uint64((limits.MaxAnnotationValueLength - 2) / 5)
-)
+// defaultStringArgBytes is the size assumed for an oc_* string argument of unknown size.
+const defaultStringArgBytes uint64 = 1024
 
 // cel-go's own pricing constant, mirrored so custom function estimates stay consistent.
 const stringTraversalCostFactor = 0.1 // cost units per byte of string traversed
@@ -630,26 +621,15 @@ func estimateOrValue(target *checker.AstNode, args []checker.AstNode) *checker.C
 
 // estimateMerge prices `oc_merge(a, b)` (variadic calls expand into nested binary calls).
 // At runtime, oc_merge copies every key from both maps, costing 1 + len(a) + len(b).
-//
-// When both operands have known sizes, we return both the merge cost and ResultSize = a + b.
-// When either operand has unknown size (e.g. metadata.annotations, where MaxElements = 0):
-//   - We price the merge call itself using defaultMergeArgSize (52,428 = worst-case entries in
-//     Kubernetes's 256 KiB annotation cap), so a single pass-through `oc_merge(metadata.annotations, {...})`
-//     costs ~52k (2.6% of the 2M budget -> admitted), while calling it inside a 40+ item loop
-//     exceeds 2M (-> rejected).
-//   - We leave ResultSize as nil so iterating the merged map (e.g. `oc_merge(metadata.annotations, {}).map(...)`)
-//     still fails closed to math.MaxUint64.
+// If either operand has unknown size (nil), we explicitly charge math.MaxUint64 (and leave
+// ResultSize nil) so cel-go fails closed instead of falling back to its O(1) custom-call default.
 func estimateMerge(args []checker.AstNode) *checker.CallEstimate {
-	aKnown := len(args) > 0 && args[0].ComputedSize() != nil
-	bKnown := len(args) > 1 && args[1].ComputedSize() != nil
-	a := argSizeMax(args, 0, defaultMergeArgSize)
-	b := argSizeMax(args, 1, defaultMergeArgSize)
-	sum := satAdd(a, b)
-	if !aKnown || !bKnown {
+	if len(args) < 2 || args[0].ComputedSize() == nil || args[1].ComputedSize() == nil {
 		return &checker.CallEstimate{
-			CostEstimate: checker.CostEstimate{Min: 1, Max: satAdd(1, sum)},
+			CostEstimate: checker.CostEstimate{Min: 1, Max: math.MaxUint64},
 		}
 	}
+	sum := satAdd(args[0].ComputedSize().Max, args[1].ComputedSize().Max)
 	return callEstimate(satAdd(1, sum), 0, sum)
 }
 

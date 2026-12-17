@@ -299,9 +299,13 @@ func TestPlatformCollections_BoundsAndDiagnostics(t *testing.T) {
 	require.NotNil(t, labelsEst)
 	assert.Equal(t, uint64(limits.MaxMetadataLabels), labelsEst.Max)
 
-	// ObjectMeta-backed annotations maps stay unbounded (MaxElements = 0 -> nil size estimate).
-	assert.Nil(t, coster.EstimateSize(newPathAstNode("metadata", "annotations")))
-	assert.Nil(t, coster.EstimateSize(newPathAstNode("dataplane", "annotations")))
+	// ObjectMeta-backed annotations maps use Kubernetes's 256 KiB entry cap (MaxAnnotationEntries = 52,428).
+	metaAnnEst := coster.EstimateSize(newPathAstNode("metadata", "annotations"))
+	require.NotNil(t, metaAnnEst)
+	assert.Equal(t, uint64(limits.MaxAnnotationEntries), metaAnnEst.Max)
+	dpAnnEst := coster.EstimateSize(newPathAstNode("dataplane", "annotations"))
+	require.NotNil(t, dpAnnEst)
+	assert.Equal(t, uint64(limits.MaxAnnotationEntries), dpAnnEst.Max)
 
 	// Platform collections have static bounds derived from CRD bounds
 	bounds := []struct {
@@ -579,7 +583,8 @@ func TestAnnotationValueUses256KiBBound(t *testing.T) {
 	annValType.MaxElements = limits.MaxAnnotationValueLength
 
 	metaType := apiservercel.NewObjectType("MetadataContext", map[string]*apiservercel.DeclField{
-		"annotations": {Type: apiservercel.NewMapType(apiservercel.StringType, annValType, 0)},
+		"annotations": {Type: apiservercel.NewMapType(apiservercel.StringType, annValType, limits.MaxAnnotationEntries)},
+		"labels":      {Type: apiservercel.NewMapType(apiservercel.StringType, apiservercel.StringType, 0)},
 	})
 	roots := map[string]*apiservercel.DeclType{"metadata": metaType}
 	provider := apiservercel.NewDeclTypeProvider(metaType)
@@ -601,12 +606,12 @@ func TestAnnotationValueUses256KiBBound(t *testing.T) {
 	require.NoError(t, err)
 	assert.Greater(t, est.Max, uint64(25_000), "annotation value traversal must reflect 256 KiB bound, not 253 bytes")
 
-	// Single oc_merge(metadata.annotations, {...}) stays well within budget (~52,430 << 2,000,000).
+	// Single oc_merge(metadata.annotations, {...}) uses MaxAnnotationEntries (~52,430 << 2,000,000).
 	ast, issues = env.Compile(`oc_merge(metadata.annotations, {"managed-by": "openchoreo"})`)
 	require.NoError(t, issues.Err())
 	singleMerge, err := env.EstimateCost(ast, coster)
 	require.NoError(t, err)
-	assert.GreaterOrEqual(t, singleMerge.Max, defaultMergeArgSize)
+	assert.GreaterOrEqual(t, singleMerge.Max, uint64(limits.MaxAnnotationEntries))
 	assert.Less(t, singleMerge.Max, DefaultCELExpressionLimit)
 
 	// Looped oc_merge(metadata.annotations, {...}) over 50 items exceeds the 2M expression limit.
@@ -614,7 +619,14 @@ func TestAnnotationValueUses256KiBBound(t *testing.T) {
 	require.NoError(t, issues.Err())
 	loopedMerge, err := env.EstimateCost(ast, coster)
 	require.NoError(t, err)
-	assert.Greater(t, loopedMerge.Max, DefaultCELExpressionLimit, "looped oc_merge over unbounded annotations must exceed expression limit")
+	assert.Greater(t, loopedMerge.Max, DefaultCELExpressionLimit, "looped oc_merge over annotations must exceed expression limit")
+
+	// oc_merge over a truly unbounded map (MaxElements = 0, e.g. Workflow metadata.labels) fails closed.
+	ast, issues = env.Compile(`oc_merge(metadata.labels, {"a": "b"})`)
+	require.NoError(t, issues.Err())
+	unboundedMerge, err := env.EstimateCost(ast, coster)
+	require.NoError(t, err)
+	assert.Equal(t, uint64(math.MaxUint64), unboundedMerge.Max, "oc_merge over unknown-size map must fail closed")
 }
 
 func TestExtractExprPath_ChainedOptionalAndIndex(t *testing.T) {

@@ -480,7 +480,3 @@ To make a new `*Type` CRD (for example, `ProjectType` / `ClusterProjectType`) co
   existing validation order and run schema/CEL validation before the `DeepEqual(old.Spec,
   new.Spec)` cost short-circuit; metadata-only updates (labels, annotations, finalizers) on
   already-stored invalid templates therefore continue returning `422 Invalid`.
-- **`oc_merge` over unbounded platform maps:** Top-level `oc_merge(metadata.annotations, {...})`
-  passes because the merge call prices unknown-size map arguments at `52,428` entries (derived
-  from Kubernetes's 256 KiB annotation cap, costing ~52k per call). The merged output still has
-  `ResultSize = nil`, so iterating the merged map fails closed as unbounded.

@@ -386,7 +386,7 @@ func TestFromGoType_AnnotationValueBounds(t *testing.T) {
 			dt := FromGoType(typ)
 			ann := dt.Fields["annotations"].Type
 			require.True(t, ann.IsMap())
-			assert.Equal(t, int64(0), ann.MaxElements, "annotations map entry count must stay unbounded")
+			assert.Equal(t, limits.MaxAnnotationEntries, ann.MaxElements, "annotations map entry count must use Kubernetes 256 KiB entry cap")
 			require.NotNil(t, ann.ElemType)
 			assert.Equal(t, limits.MaxAnnotationValueLength, ann.ElemType.MaxElements)
 		})
