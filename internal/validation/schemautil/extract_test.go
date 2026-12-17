@@ -180,3 +180,53 @@ func TestAggregateBoundWarnings(t *testing.T) {
 		t.Fatalf("unexpected truncated warning: %v", got)
 	}
 }
+
+func TestExtractSchemasStrict_MatchesExtractAndValidateSchemasDeclType(t *testing.T) {
+	params := &v1alpha1.SchemaSection{
+		OpenAPIV3Schema: &runtime.RawExtension{
+			Raw: []byte(`{"type":"object","properties":{"hosts":{"type":"array","maxItems":25,"items":{"type":"string","maxLength":128}},"labels":{"type":"object","additionalProperties":{"type":"string"}}}}`),
+		},
+	}
+	envCfg := &v1alpha1.SchemaSection{
+		OpenAPIV3Schema: &runtime.RawExtension{
+			Raw: []byte(`{"type":"object","properties":{"replicas":{"type":"integer"}}}`),
+		},
+	}
+
+	enabledSD := limits.DefaultSchemaDefaults()
+	enabledSD.Enabled = true
+	for _, cfg := range []limits.SchemaDefaults{limits.DefaultSchemaDefaults(), enabledSD} {
+		valParam, valEnv, _, errs := ExtractAndValidateSchemas(params, envCfg, field.NewPath("spec"), cfg)
+		if len(errs) > 0 {
+			t.Fatalf("unexpected validation errors (enabled=%v): %v", cfg.Enabled, errs)
+		}
+		strictParam, strictEnv, err := ExtractSchemasStrict(params, envCfg, cfg)
+		if err != nil {
+			t.Fatalf("unexpected strict extraction error (enabled=%v): %v", cfg.Enabled, err)
+		}
+
+		dtValParam := SchemaToDeclType(valParam, "parameters")
+		dtStrictParam := SchemaToDeclType(strictParam, "parameters")
+		if dtValParam == nil || dtStrictParam == nil {
+			t.Fatalf("expected non-nil parameter DeclTypes")
+		}
+		if dtValParam.Fields["hosts"].Type.MaxElements != dtStrictParam.Fields["hosts"].Type.MaxElements {
+			t.Fatalf("hosts MaxElements mismatch: validate=%d strict=%d",
+				dtValParam.Fields["hosts"].Type.MaxElements, dtStrictParam.Fields["hosts"].Type.MaxElements)
+		}
+		if dtValParam.Fields["hosts"].Type.ElemType.MaxElements != dtStrictParam.Fields["hosts"].Type.ElemType.MaxElements {
+			t.Fatalf("hosts[] MaxElements mismatch: validate=%d strict=%d",
+				dtValParam.Fields["hosts"].Type.ElemType.MaxElements, dtStrictParam.Fields["hosts"].Type.ElemType.MaxElements)
+		}
+		if dtValParam.Fields["labels"].Type.MaxElements != dtStrictParam.Fields["labels"].Type.MaxElements {
+			t.Fatalf("labels MaxElements mismatch: validate=%d strict=%d",
+				dtValParam.Fields["labels"].Type.MaxElements, dtStrictParam.Fields["labels"].Type.MaxElements)
+		}
+
+		dtValEnv := SchemaToDeclType(valEnv, "environmentConfigs")
+		dtStrictEnv := SchemaToDeclType(strictEnv, "environmentConfigs")
+		if (dtValEnv == nil) != (dtStrictEnv == nil) || len(dtValEnv.Fields) != len(dtStrictEnv.Fields) {
+			t.Fatalf("environmentConfigs DeclType mismatch: validate=%+v strict=%+v", dtValEnv, dtStrictEnv)
+		}
+	}
+}

@@ -118,11 +118,17 @@ or worsened ($\text{Actual}_{\text{new}} \le \text{Actual}_{\text{old}}$ across 
 violation kinds; moving from unbounded `math.MaxUint64` to any finite cost counts as progress):
 
 - **No new or regressing `EXPR_OVER_BUDGET` paths:** Every expression exceeding the `2,000,000`
-  per-expression limit must have existed at the same field path in the old template with
+  per-expression limit is matched in 3 passes — exact `(Key, Expression)`, shifted identical
+  expression within the same resource/section (1-to-1), then exact `Key` — and admitted only if
   $\text{Cost}_{\text{new}} \le \text{Cost}_{\text{old}}$.
 - **No cumulative budget regression (`TOTAL_BUDGET`):** If cumulative template cost exceeds
   the `2,000,000` render budget, the update is admitted only if
-  $\text{TotalCost}_{\text{new}} \le \text{TotalCost}_{\text{old}}$.
+  $\text{TotalCost}_{\text{new}} \le \text{TotalCost}_{\text{old}}$. When both old and new
+  totals are saturated (`math.MaxUint64`), `(UnboundedCount, BoundedTotalCost)` is compared
+  lexicographically so fixing one of several unbounded expressions or loops is always allowed
+  even as `BoundedTotalCost` increases. Because `TOTAL_BUDGET` is strict (no per-edit
+  tolerance), audit and bound legacy over-budget templates during `warn` mode before enabling
+  `enforce`.
 - **No `forEach` expansion cap regression (`RENDER_CAP`):** If worst-case `forEach` expansions
   exceed the `10,000` render cap, the update is admitted only if
   $\text{Expansions}_{\text{new}} \le \text{Expansions}_{\text{old}}$.

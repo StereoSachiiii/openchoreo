@@ -615,4 +615,59 @@ func TestRegressions_ThreePassShiftMatching(t *testing.T) {
 		require.NotNil(t, regs[0].Previous)
 		assert.Equal(t, uint64(100), regs[0].Previous.Actual)
 	})
+
+	t.Run("monotonicity: fixing 1 of 2 unbounded expressions or forEach loops is allowed even as BoundedTotalCost grows", func(t *testing.T) {
+		budgetViol := Violation{Key: "template:budget", Kind: ViolationKindTotalBudget, Actual: math.MaxUint64, Limit: DefaultCELRenderBudget}
+		oldTwoUnbounded := TemplateEstimate{
+			Verdict:          VerdictOverBudget,
+			TotalCost:        math.MaxUint64,
+			BoundedTotalCost: 10,
+			UnboundedCount:   2,
+			Violations: []Violation{
+				mkExpr("res", "res.a", "expr1", math.MaxUint64),
+				mkExpr("res", "res.b", "expr2", math.MaxUint64),
+				budgetViol,
+			},
+		}
+		// Author bounds expr1 so it moves from MaxUint64 into BoundedTotalCost (10 -> 510) while expr2 stays unbounded.
+		fixedOne := TemplateEstimate{
+			Verdict:          VerdictOverBudget,
+			TotalCost:        math.MaxUint64,
+			BoundedTotalCost: 510,
+			UnboundedCount:   1,
+			Violations: []Violation{
+				mkExpr("res", "res.b", "expr2", math.MaxUint64),
+				budgetViol,
+			},
+		}
+		assert.Empty(t, fixedOne.Regressions(oldTwoUnbounded), "reducing UnboundedCount must be strict progress even when BoundedTotalCost increases")
+	})
+
+	t.Run("reflexivity: JSON key reordering and whitespace changes in RawExtension produce zero regressions", func(t *testing.T) {
+		paramType := apiservercel.NewObjectType("parameters", map[string]*apiservercel.DeclField{
+			"tags": apiservercel.NewDeclField("tags", apiservercel.NewListType(apiservercel.StringType, 0), false, nil, nil),
+		})
+		env, err := cel.NewEnv(append(
+			template.BaseCELExtensions(limits.CELExecutionLimits{}),
+			EnvOptions(),
+			cel.Variable("parameters", cel.DynType),
+		)...)
+		require.NoError(t, err)
+		roots := map[string]*apiservercel.DeclType{"parameters": paramType}
+
+		rawA := &runtime.RawExtension{Raw: []byte(`{"a":"${parameters.tags.map(t, t)}","b":"${parameters.tags.size()}"}`)}
+		rawB := &runtime.RawExtension{Raw: []byte("{\n  \"b\": \"${parameters.tags.size()}\",\n  \"a\": \"${parameters.tags.map(t, t)}\"\n}")}
+
+		estA := NewSpecEstimator(roots)
+		estA.Resource("deploy").AddTemplate(env, "resources[deploy].template", rawA)
+		resA := estA.Result()
+		require.Equal(t, VerdictOverBudget, resA.Verdict)
+
+		estB := NewSpecEstimator(roots)
+		estB.Resource("deploy").AddTemplate(env, "resources[deploy].template", rawB)
+		resB := estB.Result()
+
+		assert.Empty(t, resB.Regressions(resA), "reordered JSON keys / whitespace must be idempotent under ratchet")
+		assert.Empty(t, resA.Regressions(resB))
+	})
 }

@@ -220,13 +220,17 @@ func (e TemplateEstimate) Regressions(prev TemplateEstimate) []Regression {
 	}
 
 	// When both old and new totals are saturated at math.MaxUint64, per-key Actual comparisons
-	// cannot detect additional unbounded items or newly added finite work. Compare UnboundedCount
-	// and BoundedTotalCost directly so saturated legacy templates cannot grow unchecked.
+	// cannot detect additional unbounded items or newly added finite work. Compare
+	// (UnboundedCount, BoundedTotalCost) lexicographically: reducing UnboundedCount is always
+	// strict progress even when BoundedTotalCost grows (because the newly bounded expression
+	// or forEach loop moves from the unbounded bucket into the bounded bucket).
 	if len(regs) == 0 && e.TotalCost == math.MaxUint64 && prev.TotalCost == math.MaxUint64 {
-		if e.UnboundedCount > prev.UnboundedCount || e.BoundedTotalCost > prev.BoundedTotalCost {
+		unboundedGrew := e.UnboundedCount > prev.UnboundedCount
+		boundedGrewAtSameUnbounded := e.UnboundedCount == prev.UnboundedCount && e.BoundedTotalCost > prev.BoundedTotalCost
+		if unboundedGrew || boundedGrewAtSameUnbounded {
 			if curBudget, ok := findViolation(e.Violations, "template:budget"); ok {
 				prevBudget, hadPrev := findViolation(prev.Violations, "template:budget")
-				if e.BoundedTotalCost > prev.BoundedTotalCost {
+				if boundedGrewAtSameUnbounded {
 					curBudget.Actual = e.BoundedTotalCost
 					prevBudget.Actual = prev.BoundedTotalCost
 				}
