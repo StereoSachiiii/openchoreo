@@ -25,17 +25,7 @@ import (
 // A nil or empty section accepts any values: the type declares no schema, and
 // the values are then unused by its templates.
 func ValidateValues(section *v1alpha1.SchemaSection, raw *runtime.RawExtension) error {
-	return ValidateValuesWithDefaults(section, raw, limits.DefaultSchemaDefaults())
-}
-
-// ValidateValuesWithDefaults behaves like ValidateValues but applies cfg (platform default
-// bounds) before validating, appending schema.DefaultBoundsRejectionSuffix on failure when
-// defaults were injected.
-func ValidateValuesWithDefaults(section *v1alpha1.SchemaSection, raw *runtime.RawExtension, cfg limits.SchemaDefaults) error {
-	applied, err := validateValues(section, raw, cfg)
-	if err != nil && applied {
-		return fmt.Errorf("%w%s", err, schema.DefaultBoundsRejectionSuffix)
-	}
+	_, err := validateValues(section, raw, limits.DefaultSchemaDefaults())
 	return err
 }
 

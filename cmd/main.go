@@ -131,7 +131,6 @@ func setupControlPlaneControllers(
 	clusterGatewayURL string,
 	gwTLS gatewayClient.TLSConfig,
 	celLimits limits.CELExecutionLimits,
-	sdDefaults limits.SchemaDefaults,
 	renderTimeout time.Duration,
 	secretRemoteKeys observabilityalertsnotificationchannel.RemoteKeyFormat,
 	referencedConfigRollout bool,
@@ -232,7 +231,7 @@ func setupControlPlaneControllers(
 		// then instance, immutable release snapshot, per-env binding.
 		&clusterendpointtype.Reconciler{Client: c, Scheme: s},
 		&endpointtype.Reconciler{Client: c, Scheme: s},
-		&endpoint.Reconciler{Client: c, Scheme: s, SchemaDefaults: sdDefaults},
+		&endpoint.Reconciler{Client: c, Scheme: s},
 		&endpointrelease.Reconciler{Client: c, Scheme: s},
 		&endpointreleasebinding.Reconciler{
 			Client:        c,
@@ -577,7 +576,7 @@ func main() {
 			ClientCertFile:     clusterGatewayClientCert,
 			ClientKeyFile:      clusterGatewayClientKey,
 			InsecureSkipVerify: clusterGatewayInsecure,
-		}, celLimits, sdDefaults, renderTimeout, observabilityalertsnotificationchannel.RemoteKeyFormat{
+		}, celLimits, renderTimeout, observabilityalertsnotificationchannel.RemoteKeyFormat{
 			Prefix:    secretRemoteKeyPrefix,
 			Separator: secretRemoteKeySeparator,
 		}, referencedConfigRollout, rrIntervals)

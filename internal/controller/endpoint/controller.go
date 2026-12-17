@@ -23,15 +23,13 @@ import (
 
 	openchoreov1alpha1 "github.com/openchoreo/openchoreo/api/v1alpha1"
 	"github.com/openchoreo/openchoreo/internal/controller"
-	"github.com/openchoreo/openchoreo/internal/limits"
 	endpointvalidation "github.com/openchoreo/openchoreo/internal/validation/endpoint"
 )
 
 // Reconciler reconciles an Endpoint object
 type Reconciler struct {
 	client.Client
-	Scheme         *runtime.Scheme
-	SchemaDefaults limits.SchemaDefaults
+	Scheme *runtime.Scheme
 }
 
 // +kubebuilder:rbac:groups=openchoreo.dev,resources=endpoints,verbs=get;list;watch;create;update;patch;delete
@@ -104,7 +102,7 @@ func (r *Reconciler) reconcile(ctx context.Context, old, ep *openchoreov1alpha1.
 		return ctrl.Result{}, err
 	}
 
-	if err := endpointvalidation.ValidateValuesWithDefaults(snapshot.Spec.Parameters, ep.Spec.Parameters, r.SchemaDefaults); err != nil {
+	if err := endpointvalidation.ValidateValues(snapshot.Spec.Parameters, ep.Spec.Parameters); err != nil {
 		msg := fmt.Sprintf("spec.parameters do not match %s %q: %v", snapshot.Kind, snapshot.Name, err)
 		controller.MarkFalseCondition(ep, ConditionReady, ReasonInvalidParameters, msg)
 		return ctrl.Result{}, nil
