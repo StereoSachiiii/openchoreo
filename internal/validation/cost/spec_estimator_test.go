@@ -525,4 +525,94 @@ func TestRegressions_ThreePassShiftMatching(t *testing.T) {
 		)
 		assert.Empty(t, newEst.Regressions(oldEst), "3M must not steal MaxUint64 baseline from the other copy")
 	})
+
+	t.Run("singleton template:renderCap matches in pass 3 even when blamed expression changes", func(t *testing.T) {
+		oldEst := mkEst(Violation{
+			Key: "template:renderCap", Kind: ViolationKindRenderCap,
+			Expression: "parameters.a", Actual: 15_000, Limit: DefaultCELForEachLimit,
+		})
+		improved := mkEst(Violation{
+			Key: "template:renderCap", Kind: ViolationKindRenderCap,
+			Expression: "parameters.b", Actual: 12_000, Limit: DefaultCELForEachLimit,
+		})
+		assert.Empty(t, improved.Regressions(oldEst), "lower renderCap with different blamed expression must be allowed")
+
+		worsened := mkEst(Violation{
+			Key: "template:renderCap", Kind: ViolationKindRenderCap,
+			Expression: "parameters.b", Actual: 16_000, Limit: DefaultCELForEachLimit,
+		})
+		regs := worsened.Regressions(oldEst)
+		require.Len(t, regs, 1)
+		require.NotNil(t, regs[0].Previous)
+		assert.Equal(t, uint64(15_000), regs[0].Previous.Actual)
+	})
+
+	t.Run("empty expressions never cross-match in pass 2", func(t *testing.T) {
+		oldEst := mkEst(mkExpr("validations", "validations[0].rule", "", 5_000_000))
+		newEst := mkEst(mkExpr("validations", "validations[1].rule", "", 5_000_000))
+		regs := newEst.Regressions(oldEst)
+		require.Len(t, regs, 1)
+		assert.Nil(t, regs[0].Previous)
+	})
+
+	t.Run("resourceGroup only strips trailing numeric indices", func(t *testing.T) {
+		assert.Equal(t, "patches", resourceGroup("patches[0]"))
+		assert.Equal(t, "patches", resourceGroup("patches[12]"))
+		assert.Equal(t, "patches[]", resourceGroup("patches[]"))
+		assert.Equal(t, "patches[abc]", resourceGroup("patches[abc]"))
+		assert.Equal(t, "[0]", resourceGroup("[0]"))
+		assert.Equal(t, "deploy", resourceGroup("deploy"))
+	})
+
+	t.Run("end-to-end SpecEstimator shift in preRenderValidations produces zero regressions", func(t *testing.T) {
+		paramType := apiservercel.NewObjectType("parameters", map[string]*apiservercel.DeclField{
+			"a": apiservercel.NewDeclField("a", apiservercel.NewListType(apiservercel.StringType, 0), false, nil, nil),
+			"b": apiservercel.NewDeclField("b", apiservercel.NewListType(apiservercel.StringType, 0), false, nil, nil),
+		})
+		env, err := cel.NewEnv(append(
+			template.BaseCELExtensions(limits.CELExecutionLimits{}),
+			EnvOptions(),
+			cel.Variable("parameters", cel.DynType),
+		)...)
+		require.NoError(t, err)
+
+		roots := map[string]*apiservercel.DeclType{"parameters": paramType}
+		oldSpec := NewSpecEstimator(roots)
+		oldSpec.AddValidation(env, "preRenderValidations[0].rule", "${parameters.a.all(x, x != '')}")
+		oldSpec.AddValidation(env, "preRenderValidations[1].rule", "${parameters.b.all(x, x != '')}")
+		oldEst := oldSpec.Result()
+		require.Equal(t, VerdictOverBudget, oldEst.Verdict)
+
+		// Insert a cheap rule at [0], shifting both legacy over-budget rules down to [1] and [2].
+		newSpec := NewSpecEstimator(roots)
+		newSpec.AddValidation(env, "preRenderValidations[0].rule", "${true}")
+		newSpec.AddValidation(env, "preRenderValidations[1].rule", "${parameters.a.all(x, x != '')}")
+		newSpec.AddValidation(env, "preRenderValidations[2].rule", "${parameters.b.all(x, x != '')}")
+		newEst := newSpec.Result()
+		assert.Empty(t, newEst.Regressions(oldEst), "real SpecEstimator shift must produce zero false regressions")
+	})
+
+	t.Run("saturated baseline with shifted unbounded expr and added finite work flags budget regression only", func(t *testing.T) {
+		budgetViol := Violation{Key: "template:budget", Kind: ViolationKindTotalBudget, Actual: math.MaxUint64, Limit: DefaultCELRenderBudget}
+		oldEst := TemplateEstimate{
+			Verdict:          VerdictOverBudget,
+			TotalCost:        math.MaxUint64,
+			BoundedTotalCost: 100,
+			UnboundedCount:   1,
+			Violations:       []Violation{mkExpr("validations", "validations[0].rule", "metadata.annotations.all(k, k != '')", math.MaxUint64), budgetViol},
+		}
+		newEst := TemplateEstimate{
+			Verdict:          VerdictOverBudget,
+			TotalCost:        math.MaxUint64,
+			BoundedTotalCost: 600,
+			UnboundedCount:   1,
+			Violations:       []Violation{mkExpr("validations", "validations[1].rule", "metadata.annotations.all(k, k != '')", math.MaxUint64), budgetViol},
+		}
+		regs := newEst.Regressions(oldEst)
+		require.Len(t, regs, 1)
+		assert.Equal(t, ViolationKindTotalBudget, regs[0].Current.Kind)
+		assert.Equal(t, uint64(600), regs[0].Current.Actual)
+		require.NotNil(t, regs[0].Previous)
+		assert.Equal(t, uint64(100), regs[0].Previous.Actual)
+	})
 }

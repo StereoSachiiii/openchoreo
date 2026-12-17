@@ -450,6 +450,102 @@ func TestWebhookCostChecker(t *testing.T) {
 		require.NoError(t, traitErr, "other webhook kinds must not be starved by one saturated kind")
 	})
 
+	t.Run("failed global semaphore acquisition releases localSem without leaking slots", func(t *testing.T) {
+		// Global cap 2; traitChecker fills both global slots so ctChecker fails on globalSem.
+		sharedSem := make(chan struct{}, 2)
+		traitChecker := cost.NewWebhookCostChecker(cost.WithMode(cost.ModeEnforce), cost.WithTimeout(time.Second), cost.WithSemaphore(sharedSem))
+		ctChecker := cost.NewWebhookCostChecker(cost.WithMode(cost.ModeEnforce), cost.WithTimeout(time.Second), cost.WithSemaphore(sharedSem))
+
+		release := make(chan struct{})
+		started := make(chan struct{}, 2)
+		var blocking cost.EstimateFunc = func(...cost.Option) (cost.TemplateEstimate, error) {
+			started <- struct{}{}
+			<-release
+			return cost.TemplateEstimate{Verdict: cost.VerdictWithinBudget}, nil
+		}
+
+		var wg sync.WaitGroup
+		for range 2 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				_, _ = traitChecker.CheckCreate(ctx, "Trait", "busy", blocking)
+			}()
+			<-started
+		}
+
+		// Two ctChecker attempts fail on globalSem; neither may leak ctChecker.localSem.
+		for range 2 {
+			_, err := ctChecker.CheckCreate(ctx, "ComponentType", "blocked-global", blocking)
+			require.Error(t, err)
+			assert.True(t, apierrors.IsTooManyRequests(err))
+		}
+		close(release)
+		wg.Wait()
+
+		// Now globalSem is empty: 2 concurrent ctChecker calls must both succeed (proving 0 leaked localSem slots).
+		release2 := make(chan struct{})
+		started2 := make(chan struct{}, 2)
+		var blocking2 cost.EstimateFunc = func(...cost.Option) (cost.TemplateEstimate, error) {
+			started2 <- struct{}{}
+			<-release2
+			return cost.TemplateEstimate{Verdict: cost.VerdictWithinBudget}, nil
+		}
+		errs := make(chan error, 2)
+		for range 2 {
+			go func() {
+				_, err := ctChecker.CheckCreate(ctx, "ComponentType", "after-release", blocking2)
+				errs <- err
+			}()
+		}
+		<-started2
+		<-started2
+		close(release2)
+		assert.NoError(t, <-errs)
+		assert.NoError(t, <-errs)
+	})
+
+	t.Run("unbuffered WithSemaphore does not deadlock", func(t *testing.T) {
+		unbuffered := make(chan struct{})
+		checker := cost.NewWebhookCostChecker(cost.WithMode(cost.ModeEnforce), cost.WithTimeout(time.Second), cost.WithSemaphore(unbuffered))
+		_, err := checker.CheckCreate(ctx, "ComponentType", "ok", func(...cost.Option) (cost.TemplateEstimate, error) {
+			return cost.TemplateEstimate{Verdict: cost.VerdictWithinBudget}, nil
+		})
+		require.NoError(t, err)
+	})
+
+	t.Run("saturated regression messages never print finite cost below budget or unbounded vs unbounded", func(t *testing.T) {
+		checker := cost.NewWebhookCostChecker(cost.WithMode(cost.ModeEnforce))
+		budgetViol := cost.Violation{Key: "template:budget", Kind: cost.ViolationKindTotalBudget, Actual: math.MaxUint64, Limit: cost.DefaultCELRenderBudget}
+
+		oldSat := func(...cost.Option) (cost.TemplateEstimate, error) {
+			return cost.TemplateEstimate{
+				Verdict: cost.VerdictOverBudget, TotalCost: math.MaxUint64,
+				BoundedTotalCost: 400, UnboundedCount: 1, Violations: []cost.Violation{budgetViol},
+			}, nil
+		}
+		newFiniteGrowth := func(...cost.Option) (cost.TemplateEstimate, error) {
+			return cost.TemplateEstimate{
+				Verdict: cost.VerdictOverBudget, TotalCost: math.MaxUint64,
+				BoundedTotalCost: 500, UnboundedCount: 1, Violations: []cost.Violation{budgetViol},
+			}, nil
+		}
+		_, err := checker.CheckUpdate(ctx, "ComponentType", "sat-finite", oldSat, newFiniteGrowth)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "bounded cost regressed from 400 to 500 while template is already over budget")
+		assert.NotContains(t, err.Error(), "exceeded budget 2,000,000")
+
+		newUnboundedGrowth := func(...cost.Option) (cost.TemplateEstimate, error) {
+			return cost.TemplateEstimate{
+				Verdict: cost.VerdictOverBudget, TotalCost: math.MaxUint64,
+				BoundedTotalCost: 400, UnboundedCount: 2, Violations: []cost.Violation{budgetViol},
+			}, nil
+		}
+		_, err = checker.CheckUpdate(ctx, "ComponentType", "sat-unbounded", oldSat, newUnboundedGrowth)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "template added new unbounded expressions while already over budget")
+	})
+
 	t.Run("CheckUpdate shares one deadline across new and old estimates", func(t *testing.T) {
 		checker := cost.NewWebhookCostChecker(cost.WithMode(cost.ModeEnforce), cost.WithTimeout(120*time.Millisecond))
 		overEst := cost.TemplateEstimate{

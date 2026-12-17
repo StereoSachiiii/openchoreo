@@ -4,6 +4,7 @@
 package cost
 
 import (
+	"fmt"
 	"math"
 	"reflect"
 	"strings"
@@ -752,6 +753,59 @@ func TestEstimateSize_EdgeCaseFixes(t *testing.T) {
 	require.NotEmpty(t, mapRes.Violations[0].MissingBounds)
 	assert.Equal(t, "parameters.labels[].ports", mapRes.Violations[0].MissingBounds[0].FieldPath)
 	assert.Equal(t, "spec.parameters.openAPIV3Schema.properties.labels.additionalProperties.properties.ports", mapRes.Violations[0].MissingBounds[0].YAMLPath)
+
+	// 6. Map forEach accessing item.key alongside item.value.ports must not emit a bogus MissingBounds for key.
+	mapKeyEst := NewSpecEstimator(map[string]*apiservercel.DeclType{"parameters": mapParamType})
+	mapKeyScope := mapKeyEst.Resource("deploy")
+	mapKeyScope.SetForEach(mapLoopEnv, "resources[deploy].forEach", "${parameters.labels}", "item", mapEntryType)
+	mapKeyScope.AddExpr(mapLoopEnv, "resources[deploy].template.out", "${item.key + string(size(item.value.ports.map(p, p)))}")
+	mapKeyRes := mapKeyEst.Result()
+	require.Equal(t, VerdictOverBudget, mapKeyRes.Verdict)
+	for _, v := range mapKeyRes.Violations {
+		for _, mb := range v.MissingBounds {
+			assert.NotContains(t, mb.YAMLPath, ".key", "map forEach key must not emit a schema YAMLPath")
+		}
+	}
+
+	// 7. distinctCostOption fails closed (MaxUint64) on unknown-size lists even when celCostLimit is raised to 50M
+	// (proving the old 2,500 fallback (~12.5M) is gone).
+	unboundedMapEnv, err := baseEnv.Extend(cel.Variable("metadata", cel.DynType))
+	require.NoError(t, err)
+	metaUnbounded := apiservercel.NewObjectType("metadata", map[string]*apiservercel.DeclField{
+		"annotations": apiservercel.NewDeclField("annotations", apiservercel.NewMapType(apiservercel.StringType, apiservercel.StringType, 0), false, nil, nil),
+	})
+	highLimitEst := NewSpecEstimator(
+		map[string]*apiservercel.DeclType{"metadata": metaUnbounded},
+		WithLimits(limits.CELExecutionLimits{ExpressionLimit: 50_000_000, BudgetFactor: 1}),
+	)
+	highLimitEst.Resource("r").AddExpr(unboundedMapEnv, "r.keys", "${oc_merge(metadata.annotations, {}).map(k, k).distinct()}")
+	highRes := highLimitEst.Result()
+	assert.Equal(t, VerdictOverBudget, highRes.Verdict, "distinct() on unknown-size list must fail closed even at 50M limit")
+	assert.Equal(t, uint64(math.MaxUint64), highRes.TotalCost)
+
+	// 8. cel.bind exponential string-doubling bomb from a tiny 1 KB input must be caught (unclamped concat size).
+	smallStrParam := apiservercel.NewObjectType("parameters", map[string]*apiservercel.DeclField{
+		"s": apiservercel.NewDeclField("s", decltype.StringTypeWithLimit(1000), false, nil, nil),
+	})
+	bindEnv, err := baseEnv.Extend(cel.Variable("parameters", cel.DynType))
+	require.NoError(t, err)
+	bomb := "parameters.s"
+	for i := 1; i <= 15; i++ {
+		prev := bomb
+		if i > 1 {
+			prev = fmt.Sprintf("s%d", i-1)
+		}
+		if i == 1 {
+			bomb = fmt.Sprintf("cel.bind(s1, %s + %s, %%s)", prev, prev)
+		} else {
+			bomb = fmt.Sprintf(bomb, fmt.Sprintf("cel.bind(s%d, %s + %s, %%s)", i, prev, prev))
+		}
+	}
+	bomb = fmt.Sprintf(bomb, "s15")
+	bombEst := NewSpecEstimator(map[string]*apiservercel.DeclType{"parameters": smallStrParam})
+	bombEst.Resource("r").AddExpr(bindEnv, "r.data", "${"+bomb+"}")
+	bombRes := bombEst.Result()
+	assert.Equal(t, VerdictOverBudget, bombRes.Verdict, "15x cel.bind string doubling from 1KB input must exceed 2M budget")
 }
 
 func mustBaseEnv(t *testing.T) *cel.Env {
