@@ -400,7 +400,7 @@ func TestWebhookCostChecker(t *testing.T) {
 
 		require.Error(t, err)
 		assert.True(t, apierrors.IsTooManyRequests(err), "expected 429 TooManyRequests, got: %v", err)
-		assert.Less(t, elapsed, time.Second, "must fail fast on acquire timeout rather than waiting full 2s watchdog")
+		assert.Less(t, elapsed, time.Second, "must fail fast on acquire timeout rather than waiting full 1s watchdog")
 	})
 
 	t.Run("default checker matches nil checker SchemaDefaults", func(t *testing.T) {

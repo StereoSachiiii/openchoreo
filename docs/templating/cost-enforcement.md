@@ -132,7 +132,7 @@ violation kinds; moving from unbounded `math.MaxUint64` to any finite cost count
 
 ### Admission watchdog timeout
 
-Static cost estimation runs inside a `2s` watchdog (`DefaultCostTimeout` in
+Static cost estimation runs inside a `1s` watchdog (`DefaultCostTimeout` in
 `internal/validation/cost/webhook_checker.go`) with panic recovery so an adversarial or
 pathological schema cannot stall the webhook server. On timeout or internal error, `warn`
 mode fails open with a `"CEL cost analysis skipped: ..."` warning, while `enforce` mode

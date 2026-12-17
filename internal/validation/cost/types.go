@@ -32,7 +32,7 @@ func WithMode(mode Mode) Option {
 }
 
 // WithTimeout sets the watchdog execution deadline for webhook cost evaluation.
-// Zero means DefaultCostTimeout (2s).
+// Zero means DefaultCostTimeout (1s).
 func WithTimeout(timeout time.Duration) Option {
 	return func(c *budgetConfig) { c.timeout = timeout }
 }

@@ -47,7 +47,7 @@ func ParseMode(raw string) (Mode, error) {
 }
 
 // DefaultCostTimeout is the internal execution deadline for admission cost evaluation.
-const DefaultCostTimeout = 2 * time.Second
+const DefaultCostTimeout = 1 * time.Second
 
 // defaultMaxConcurrentEstimations caps simultaneous static cost goroutines per checker
 // so repeated watchdog timeouts cannot accumulate unbounded background work.
