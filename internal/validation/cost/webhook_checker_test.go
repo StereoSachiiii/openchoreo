@@ -412,6 +412,44 @@ func TestWebhookCostChecker(t *testing.T) {
 		assert.True(t, apierrors.IsTooManyRequests(err), "second checker sharing semaphore must receive 429")
 	})
 
+	t.Run("per-webhook cap prevents one kind from starving other kinds on shared semaphore", func(t *testing.T) {
+		sharedSem := make(chan struct{}, cost.DefaultMaxConcurrentEstimations)
+		ctChecker := cost.NewWebhookCostChecker(cost.WithMode(cost.ModeEnforce), cost.WithTimeout(time.Second), cost.WithSemaphore(sharedSem))
+		traitChecker := cost.NewWebhookCostChecker(cost.WithMode(cost.ModeEnforce), cost.WithTimeout(time.Second), cost.WithSemaphore(sharedSem))
+
+		release := make(chan struct{})
+		started := make(chan struct{}, cost.DefaultMaxConcurrentPerWebhook)
+		var blocking cost.EstimateFunc = func(...cost.Option) (cost.TemplateEstimate, error) {
+			started <- struct{}{}
+			<-release
+			return cost.TemplateEstimate{Verdict: cost.VerdictWithinBudget}, nil
+		}
+		var fast cost.EstimateFunc = func(...cost.Option) (cost.TemplateEstimate, error) {
+			return cost.TemplateEstimate{Verdict: cost.VerdictWithinBudget}, nil
+		}
+
+		var wg sync.WaitGroup
+		for range cost.DefaultMaxConcurrentPerWebhook {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				_, _ = ctChecker.CheckCreate(ctx, "ComponentType", "slow", blocking)
+			}()
+			<-started
+		}
+
+		// 3rd ComponentType hits the per-webhook cap (2) and fails fast with 429.
+		_, ctErr := ctChecker.CheckCreate(ctx, "ComponentType", "overflow", fast)
+		require.Error(t, ctErr)
+		assert.True(t, apierrors.IsTooManyRequests(ctErr), "3rd request on same webhook must hit per-webhook cap")
+
+		// Trait still has 2 free global slots and must succeed immediately.
+		_, traitErr := traitChecker.CheckCreate(ctx, "Trait", "ok", fast)
+		close(release)
+		wg.Wait()
+		require.NoError(t, traitErr, "other webhook kinds must not be starved by one saturated kind")
+	})
+
 	t.Run("CheckUpdate shares one deadline across new and old estimates", func(t *testing.T) {
 		checker := cost.NewWebhookCostChecker(cost.WithMode(cost.ModeEnforce), cost.WithTimeout(120*time.Millisecond))
 		overEst := cost.TemplateEstimate{

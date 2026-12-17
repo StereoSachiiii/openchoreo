@@ -50,11 +50,12 @@ func ParseMode(raw string) (Mode, error) {
 // DefaultCostTimeout is the internal execution deadline for admission cost evaluation.
 const DefaultCostTimeout = 1 * time.Second
 
-// DefaultMaxConcurrentEstimations caps simultaneous static cost goroutines.
-// Share one channel of this capacity via WithSemaphore across all webhooks in a manager
-// pod so total concurrent CPU-bound evaluations stay bounded pod-wide.
+// DefaultMaxConcurrentEstimations caps simultaneous static cost goroutines pod-wide
+// when shared via WithSemaphore. DefaultMaxConcurrentPerWebhook caps any single webhook
+// kind inside that pod-wide pool so one noisy CRD cannot starve all other webhooks.
 const (
 	DefaultMaxConcurrentEstimations = 4
+	DefaultMaxConcurrentPerWebhook  = 2
 	defaultAcquireTimeout           = 200 * time.Millisecond
 )
 
@@ -153,7 +154,8 @@ type WebhookCostChecker struct {
 	timeout        time.Duration
 	limits         limits.CELExecutionLimits
 	budget         uint64
-	sem            chan struct{}
+	localSem       chan struct{}
+	globalSem      chan struct{}
 	schemaDefaults limits.SchemaDefaults
 }
 
@@ -170,16 +172,20 @@ func NewWebhookCostChecker(opts ...Option) *WebhookCostChecker {
 	if timeout <= 0 {
 		timeout = DefaultCostTimeout
 	}
-	sem := cfg.sem
-	if sem == nil {
-		sem = make(chan struct{}, DefaultMaxConcurrentEstimations)
+	var localSem, globalSem chan struct{}
+	if cfg.sem != nil && cap(cfg.sem) > 0 {
+		globalSem = cfg.sem
+		localSem = make(chan struct{}, min(DefaultMaxConcurrentPerWebhook, cap(cfg.sem)))
+	} else {
+		localSem = make(chan struct{}, DefaultMaxConcurrentEstimations)
 	}
 	return &WebhookCostChecker{
 		mode:           mode,
 		timeout:        timeout,
 		limits:         cfg.limits,
 		budget:         cfg.budget,
-		sem:            sem,
+		localSem:       localSem,
+		globalSem:      globalSem,
 		schemaDefaults: cfg.schemaDefaults,
 	}
 }
@@ -223,14 +229,21 @@ func acquireSemaphore(ctx context.Context, sem chan struct{}, timeout time.Durat
 	}
 }
 
-// runWithTimeout executes fn in a goroutine guarded by a concurrency semaphore,
-// context cancellation, watchdog timeout, and panic recovery.
-func runWithTimeout(ctx context.Context, timeout time.Duration, sem chan struct{}, fn func() error) error {
+// runWithTimeout executes fn in a goroutine guarded by per-webhook and optional pod-wide
+// concurrency semaphores, context cancellation, watchdog timeout, and panic recovery.
+// Slots are always acquired local-first, global-second and released by the worker goroutine.
+func runWithTimeout(ctx context.Context, timeout time.Duration, localSem, globalSem chan struct{}, fn func() error) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("CEL cost analysis cancelled: %w", err)
 	}
 
-	if err := acquireSemaphore(ctx, sem, timeout); err != nil {
+	if err := acquireSemaphore(ctx, localSem, timeout); err != nil {
+		return err
+	}
+	if err := acquireSemaphore(ctx, globalSem, timeout); err != nil {
+		if localSem != nil {
+			<-localSem
+		}
 		return err
 	}
 
@@ -239,9 +252,14 @@ func runWithTimeout(ctx context.Context, timeout time.Duration, sem chan struct{
 
 	done := make(chan error, 1)
 	go func() {
-		if sem != nil {
-			defer func() { <-sem }()
-		}
+		defer func() {
+			if globalSem != nil {
+				<-globalSem
+			}
+			if localSem != nil {
+				<-localSem
+			}
+		}()
 		defer func() {
 			if r := recover(); r != nil {
 				done <- fmt.Errorf("panic during cost analysis: %v", r)
@@ -302,7 +320,7 @@ func (c *WebhookCostChecker) CheckCreate(
 	estOpts := c.estOptions()
 
 	var est TemplateEstimate
-	if err := runWithTimeout(ctx, c.timeout, c.sem, func() error {
+	if err := runWithTimeout(ctx, c.timeout, c.localSem, c.globalSem, func() error {
 		var err error
 		est, err = estimate(estOpts...)
 		return err
@@ -365,7 +383,7 @@ func (c *WebhookCostChecker) CheckUpdate(
 	estOpts := c.estOptions()
 
 	var oldEst, newEst TemplateEstimate
-	if err := runWithTimeout(ctx, c.timeout, c.sem, func() error {
+	if err := runWithTimeout(ctx, c.timeout, c.localSem, c.globalSem, func() error {
 		var err error
 		newEst, err = estimateNew(estOpts...)
 		if err != nil || newEst.Verdict == VerdictWithinBudget {

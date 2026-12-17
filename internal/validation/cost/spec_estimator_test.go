@@ -276,7 +276,7 @@ func TestSpecEstimator_EdgeCasesAndTimeoutOutcome(t *testing.T) {
 	assert.Equal(t, VerdictWithinBudget, mapEst.Expressions[1].Verdict)
 
 	// runWithTimeout deadline must classify as "timeout", not "error".
-	err = runWithTimeout(context.Background(), 5*time.Millisecond, nil, func() error {
+	err = runWithTimeout(context.Background(), 5*time.Millisecond, nil, nil, func() error {
 		time.Sleep(50 * time.Millisecond)
 		return nil
 	})
@@ -287,7 +287,7 @@ func TestSpecEstimator_EdgeCasesAndTimeoutOutcome(t *testing.T) {
 	fullSem := make(chan struct{}, 1)
 	fullSem <- struct{}{}
 	ran := false
-	err = runWithTimeout(context.Background(), 5*time.Millisecond, fullSem, func() error {
+	err = runWithTimeout(context.Background(), 5*time.Millisecond, fullSem, nil, func() error {
 		ran = true
 		return nil
 	})

@@ -130,13 +130,21 @@ violation kinds; moving from unbounded `math.MaxUint64` to any finite cost count
   exceed the `10,000` patch cap, the update is admitted only if
   $\text{PatchOps}_{\text{new}} \le \text{PatchOps}_{\text{old}}$.
 
-### Admission watchdog timeout
+### Admission watchdog timeout and concurrency limits
 
 Static cost estimation runs inside a `1s` watchdog (`DefaultCostTimeout` in
 `internal/validation/cost/webhook_checker.go`) with panic recovery so an adversarial or
-pathological schema cannot stall the webhook server. On timeout or internal error, `warn`
-mode fails open with a `"CEL cost analysis skipped: ..."` warning, while `enforce` mode
-fails closed and rejects the request.
+pathological schema cannot stall the webhook server. On `UPDATE`, `estimateNew` and lazy
+`estimateOld` share one `1s` watchdog and one semaphore slot.
+
+Concurrency is bounded by a two-tier semaphore: a pod-wide pool of `4` slots shared across all
+10 template webhooks (`DefaultMaxConcurrentEstimations`, wired via `cost.WithSemaphore` in
+`cmd/main.go`), with a per-webhook cap of `2` slots (`DefaultMaxConcurrentPerWebhook`) in front
+of it so a burst of slow requests on one template kind cannot starve the other kinds. Slot
+acquisition waits up to `200ms` before failing with `429 TooManyRequests` (`outcome="throttled"`).
+On timeout, throttling, or internal error, `warn` mode fails open with a
+`"CEL cost analysis skipped: ..."` warning, while `enforce` mode fails closed and rejects the
+request.
 
 ### Admission observability metrics
 
@@ -144,10 +152,10 @@ fails closed and rejects the request.
 
 | Metric | Type | Labels / Buckets |
 |---|---|---|
-| `openchoreo_cel_cost_validation_total` | Counter | `kind`, `mode` (`warn`, `enforce`), `outcome` (`within_budget`, `over_budget`, `ratcheted`, `timeout`, `error`) |
+| `openchoreo_cel_cost_validation_total` | Counter | `kind`, `mode` (`warn`, `enforce`), `outcome` (`within_budget`, `over_budget`, `ratcheted`, `throttled`, `timeout`, `error`) |
 | `openchoreo_cel_cost_validation_duration_seconds` | Histogram | `kind`; buckets `0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0` s |
 
-Alert on `outcome=~"over_budget|timeout|error"` while running in `warn` mode before switching to `enforce`.
+Alert on `outcome=~"over_budget|throttled|timeout|error"` while running in `warn` mode before switching to `enforce`.
 
 ### Fixing common admission rejections
 
@@ -446,3 +454,25 @@ To make a new `*Type` CRD (for example, `ProjectType` / `ClusterProjectType`) co
   (`${parameters.foo}`) charge `O(1)` in CEL cost metering because no comprehension loop is
   executed; payload size is bounded instead by the Kubernetes API server's 1.5 MiB request
   limit and structural OpenAPI validation at `ComponentRelease` creation.
+- **Non-cancellable `cel-go` evaluations:** `cel-go`'s `Compile` and `EstimateCost` do not
+  accept `context.Context`, so a timed-out evaluation keeps running and holding its semaphore
+  slot until completion. The per-webhook cap (`2` slots inside the `4`-slot pod pool) prevents
+  one saturated template kind from starving other kinds.
+- **UPDATE ratchet list-index shifts:** Per-expression `Violation.Key` values include list
+  indices (for example, `preRenderValidations[0].rule`). Inserting or reordering items ahead of
+  an existing over-budget expression shifts its key and causes the ratchet to treat it as a new
+  violation.
+- **Cumulative render budget equals single-expression limit (`budgetFactor = 1`):** Defaulting
+  `DefaultCELBudgetFactor = 1` keeps the cumulative render budget aligned with the `2,000,000`
+  runtime budget, which means a template with many moderate expressions (for example, 15 × 150k)
+  can breach `TOTAL_BUDGET` even though no single expression exceeds `2,000,000`. Operators can
+  raise `celBudgetFactor` / `CEL_BUDGET_FACTOR` if warn-mode telemetry shows legitimate
+  multi-resource templates hitting it.
+- **Metadata-only updates on legacy invalid CRs:** Template `ValidateUpdate` webhooks preserve
+  existing validation order and run schema/CEL validation before the `DeepEqual(old.Spec,
+  new.Spec)` cost short-circuit; metadata-only updates (labels, annotations, finalizers) on
+  already-stored invalid templates therefore continue returning `422 Invalid`.
+- **`oc_merge` over unbounded platform maps:** Top-level `oc_merge(metadata.annotations, {...})`
+  passes because the merge call prices unknown-size map arguments at `52,428` entries (derived
+  from Kubernetes's 256 KiB annotation cap, costing ~52k per call). The merged output still has
+  `ResultSize = nil`, so iterating the merged map fails closed as unbounded.
