@@ -332,9 +332,9 @@ func TestResolveElemDeclType_PreservingChains(t *testing.T) {
 		`${parameters.hosts.filter(h, h.startsWith("https://")).distinct().sort()}`,
 		`${parameters.hosts.sortBy(h, h).reverse()}`,
 	} {
-		elem, fromSchema := est.resolveForEachSource(env, expr)
+		elem, schemaPath := est.resolveForEachSource(env, expr)
 		require.NotNil(t, elem, "expected ElemType for %s", expr)
-		assert.True(t, fromSchema, "expected fromSchema=true for %s", expr)
+		assert.NotEmpty(t, schemaPath, "expected schemaPath for %s", expr)
 		assert.Equal(t, int64(50), elem.MaxElements, "expected preserved maxLength for %s", expr)
 	}
 

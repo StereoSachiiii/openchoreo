@@ -386,15 +386,25 @@ func TestCollectionSizeIsCappedByObjectSize(t *testing.T) {
 }
 
 func TestFormatPathsAndLimit_SpecialSegments(t *testing.T) {
-	_, yamlPath, limitName := formatPathsAndLimit("parameters", []string{"parameters", "labels", "@values"}, apiservercel.StringType)
+	_, yamlPath, limitName := formatPathsAndLimit("parameters", []string{"parameters", "labels", "@values"}, nil, apiservercel.StringType)
 	assert.Equal(t, "spec.parameters.openAPIV3Schema.properties.labels.additionalProperties", yamlPath)
 	assert.Equal(t, "maxLength", limitName)
 
-	_, _, keyLimit := formatPathsAndLimit("parameters", []string{"parameters", "labels", "@keys"}, apiservercel.StringType)
+	_, _, keyLimit := formatPathsAndLimit("parameters", []string{"parameters", "labels", "@keys"}, nil, apiservercel.StringType)
 	assert.Empty(t, keyLimit, "synthetic @keys segment must not emit a bogus YAML path")
 
-	_, _, idxLimit := formatPathsAndLimit("parameters", []string{"parameters", "items", "@indices"}, apiservercel.IntType)
+	_, _, idxLimit := formatPathsAndLimit("parameters", []string{"parameters", "items", "@indices"}, nil, apiservercel.IntType)
 	assert.Empty(t, idxLimit, "synthetic @indices segment must not emit a bogus YAML path")
+
+	// Literal key lookup into a map must emit .additionalProperties, not .properties.<key>.
+	mapElem := apiservercel.NewListType(apiservercel.StringType, 0)
+	rootType := apiservercel.NewObjectType("parameters", map[string]*apiservercel.DeclField{
+		"buckets": apiservercel.NewDeclField("buckets", apiservercel.NewMapType(apiservercel.StringType, mapElem, 10), false, nil, nil),
+	})
+	fieldPath, mapYAML, mapLimit := formatPathsAndLimit("parameters", []string{"parameters", "buckets", "primary"}, rootType, mapElem)
+	assert.Equal(t, "parameters.buckets[]", fieldPath)
+	assert.Equal(t, "spec.parameters.openAPIV3Schema.properties.buckets.additionalProperties", mapYAML)
+	assert.Equal(t, "maxItems", mapLimit)
 }
 
 func TestResourceAndDynamicPlatformNodeSize(t *testing.T) {
@@ -658,6 +668,64 @@ func TestExtractExprPath_ChainedOptionalAndIndex(t *testing.T) {
 	nameEst, err := env.EstimateCost(ast, newDeclTypeCostEstimator(roots))
 	require.NoError(t, err)
 	assert.Greater(t, nameEst.Max, uint64(10_000), "oc_generate_name on indexed list element must use element maxLength")
+
+	// dyn() followed by select and optional select recovers the full path in estimateOptionalSelect.
+	ast, issues = env.Compile(`dyn(parameters).nested.?bounded.orValue([]).map(x, x)`)
+	require.NoError(t, issues.Err())
+	dynOptEst, err := env.EstimateCost(ast, newDeclTypeCostEstimator(roots))
+	require.NoError(t, err)
+	assert.Less(t, dynOptEst.Max, uint64(500), "dyn(parameters).nested.?bounded must recover bounded path")
+}
+
+func TestEstimateSize_EdgeCaseFixes(t *testing.T) {
+	baseEnv := mustBaseEnv(t)
+
+	// 1. has(a.b) (IsTestOnly) must return nil from extractExprPath.
+	parsed, issues := baseEnv.Parse(`has(parameters.hosts)`)
+	require.NoError(t, issues.Err())
+	assert.Nil(t, extractExprPath(parsed.NativeRep().Expr()), "has() test-only select must not return a field path")
+
+	// 2. Map key literal colliding with "@keys" must step into ElemType, not KeyType.
+	parsed, issues = baseEnv.Parse(`parameters.labels["@keys"]`)
+	require.NoError(t, issues.Err())
+	assert.Equal(t, []string{"parameters", "labels", pathSegItems}, extractExprPath(parsed.NativeRep().Expr()))
+
+	// 3. Untyped schema string (DynType) uses 1.5 MiB DefaultMaxLength instead of 253 bytes;
+	// unknown roots return nil (fail closed).
+	roots := map[string]*apiservercel.DeclType{
+		"parameters": apiservercel.NewObjectType("parameters", map[string]*apiservercel.DeclField{
+			"extra": apiservercel.NewDeclField("extra", apiservercel.DynType, false, nil, nil),
+		}),
+	}
+	coster := newDeclTypeCostEstimator(roots)
+	dynStr := coster.EstimateSize(pathAstNode{pathParts: []string{"parameters", "extra", "blob"}, nodeType: types.StringType})
+	require.NotNil(t, dynStr)
+	assert.Equal(t, DefaultMaxLength, dynStr.Max, "untyped schema string must not undercount to 253 bytes")
+
+	unknownList := coster.EstimateSize(pathAstNode{pathParts: []string{"unknownVar", "items"}, nodeType: types.NewListType(types.StringType)})
+	assert.Nil(t, unknownList, "unknown root collection must fail closed to nil")
+
+	// 4. Unbounded inner field inside a forEach body must record MissingBounds with full openAPIV3Schema path.
+	svcType := apiservercel.NewObjectType("svc", map[string]*apiservercel.DeclField{
+		"ports": apiservercel.NewDeclField("ports", apiservercel.NewListType(apiservercel.IntType, 0), false, nil, nil),
+	})
+	paramType := apiservercel.NewObjectType("parameters", map[string]*apiservercel.DeclField{
+		"svcs": apiservercel.NewDeclField("svcs", apiservercel.NewListType(svcType, 5), false, nil, nil),
+	})
+	loopEnv, err := baseEnv.Extend(
+		cel.Variable("parameters", cel.DynType),
+		cel.Variable("svc", cel.DynType),
+	)
+	require.NoError(t, err)
+	est := NewSpecEstimator(map[string]*apiservercel.DeclType{"parameters": paramType})
+	scope := est.Resource("deploy")
+	scope.SetForEach(loopEnv, "resources[deploy].forEach", "${parameters.svcs}", "svc", svcType)
+	scope.AddExpr(loopEnv, "resources[deploy].template.ports", "${svc.ports.map(p, p)}")
+	res := est.Result()
+	require.Equal(t, VerdictOverBudget, res.Verdict)
+	require.NotEmpty(t, res.Violations)
+	require.NotEmpty(t, res.Violations[0].MissingBounds, "forEach body must record MissingBounds for unbounded inner schema fields")
+	assert.Equal(t, "spec.parameters.openAPIV3Schema.properties.svcs.items.properties.ports", res.Violations[0].MissingBounds[0].YAMLPath)
 }
 
 func mustBaseEnv(t *testing.T) *cel.Env {

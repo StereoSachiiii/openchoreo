@@ -392,29 +392,38 @@ type ResourceScope struct {
 
 // resolveForEachSource parses rawExpr, unwraps element-preserving calls/macros (.filter(),
 // .distinct(), .sort(), .sortBy(), .reverse(), and .orValue()), and walks rootTypes via
-// extractExprPath to return the collection's ElemType and whether it originates from a schema root.
-func (e *SpecEstimator) resolveForEachSource(env *cel.Env, rawExpr string) (*apiservercel.DeclType, bool) {
+// extractExprPath to return the collection's ElemType and its originating schema element path
+// (nil if not rooted in parameters or environmentConfigs).
+func (e *SpecEstimator) resolveForEachSource(env *cel.Env, rawExpr string) (*apiservercel.DeclType, []string) {
 	if e == nil || e.coster == nil || env == nil {
-		return nil, false
+		return nil, nil
 	}
 	parsed, issues := env.Parse(UnwrapCEL(rawExpr))
 	if issues != nil && issues.Err() != nil {
-		return nil, false
+		return nil, nil
 	}
 	path := extractExprPath(unwrapElementPreserving(parsed.NativeRep().Expr()))
 	if len(path) == 0 {
-		return nil, false
+		return nil, nil
 	}
-	fromSchema := e.coster.isSchemaRoot(path[0])
 	root := e.coster.rootTypes[path[0]]
 	if root == nil {
-		return nil, fromSchema
+		return nil, nil
 	}
 	node := walkDeclType(root, path[1:])
 	if node == nil || (!node.IsList() && !node.IsMap()) {
-		return nil, fromSchema
+		return nil, nil
 	}
-	return node.ElemType, fromSchema
+	var elemSchemaPath []string
+	if e.coster.isSchemaRoot(path[0]) {
+		elemSeg := pathSegItems
+		if node.IsMap() {
+			elemSeg = pathSegValues
+		}
+		_, fullPath, _ := e.coster.resolveSchemaRecordPath(path[0], path, root)
+		elemSchemaPath = append(append([]string(nil), fullPath...), elemSeg)
+	}
+	return node.ElemType, elemSchemaPath
 }
 
 func unwrapElementPreserving(expr celast.Expr) celast.Expr {
@@ -487,7 +496,7 @@ func (r *ResourceScope) SetForEach(
 func (r *ResourceScope) bindLoopVar(env *cel.Env, inner, varName string, varType *apiservercel.DeclType) {
 	// Preserve schema element bounds (e.g. list<string> maxLength, list<list<T>> maxItems)
 	// when the caller's inferred type fell back to an unbounded scalar/nil DeclType.
-	elemDT, fromSchema := r.est.resolveForEachSource(env, inner)
+	elemDT, elemSchemaPath := r.est.resolveForEachSource(env, inner)
 	if elemDT != nil {
 		if varType == nil || (varType == apiservercel.StringType && elemDT.MaxElements > 0) {
 			varType = elemDT
@@ -499,7 +508,7 @@ func (r *ResourceScope) bindLoopVar(env *cel.Env, inner, varName string, varType
 	if varName == "" {
 		varName = "item"
 	}
-	r.coster = r.est.coster.withRootType(varName, varType, fromSchema)
+	r.coster = r.est.coster.withRootType(varName, varType, elemSchemaPath)
 }
 
 // AddWhen adds an unlooped precondition (includeWhen / when).

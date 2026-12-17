@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strings"
 
 	"github.com/google/cel-go/cel"
 	"github.com/google/cel-go/checker"
@@ -43,9 +44,11 @@ import (
 type declTypeCostEstimator struct {
 	// rootTypes maps each CEL variable (parameters, environmentConfigs, ...) to its type tree.
 	rootTypes map[string]*apiservercel.DeclType
-	// schemaRoots tracks loop variables derived from parameters/environmentConfigs so unbounded
-	// fields inside forEach bodies still use schema physical fallback instead of 253-byte platform strings.
-	schemaRoots map[string]bool
+	// schemaRootPaths maps forEach loop variables derived from parameters/environmentConfigs
+	// to their originating schema path (e.g. "svc" -> ["parameters", "svcs", "@items"]) so
+	// unbounded fields inside forEach bodies both use the 1.5 MiB schema fallback and report
+	// accurate openAPIV3Schema MissingBounds paths.
+	schemaRootPaths map[string][]string
 	// recorder optionally captures missing schema bounds encountered during size estimation.
 	recorder *missingBoundsRecorder
 }
@@ -79,7 +82,10 @@ const (
 
 	dnsLabelMaxLength uint64 = uint64(limits.MaxDNSLabelLength)
 
-	pathSegItems = "@items"
+	pathSegItems           = "@items"
+	pathSegValues          = "@values"
+	rootResource           = "resource"
+	yamlSegAdditionalProps = ".additionalProperties"
 )
 
 // newDeclTypeCostEstimator creates a size and cost estimator backed by the registered DeclTypes.
@@ -88,40 +94,62 @@ func newDeclTypeCostEstimator(roots map[string]*apiservercel.DeclType) *declType
 }
 
 // withRootType returns a copy of the estimator with one extra (or overridden) root type.
-// It is used to bind a forEach loop variable.
-func (e *declTypeCostEstimator) withRootType(name string, t *apiservercel.DeclType, fromSchema bool) *declTypeCostEstimator {
+// It is used to bind a forEach loop variable; when schemaPath is non-empty, the variable
+// is treated as a schema root anchored at that path for MissingBounds reporting.
+func (e *declTypeCostEstimator) withRootType(name string, t *apiservercel.DeclType, schemaPath []string) *declTypeCostEstimator {
 	roots := make(map[string]*apiservercel.DeclType, len(e.rootTypes)+1)
 	for k, v := range e.rootTypes {
 		roots[k] = v
 	}
 	roots[name] = t
 
-	var sRoots map[string]bool
-	if fromSchema || len(e.schemaRoots) > 0 {
-		sRoots = make(map[string]bool, len(e.schemaRoots)+1)
-		for k, v := range e.schemaRoots {
-			sRoots[k] = v
+	var sPaths map[string][]string
+	if len(schemaPath) > 0 || len(e.schemaRootPaths) > 0 {
+		sPaths = make(map[string][]string, len(e.schemaRootPaths)+1)
+		for k, v := range e.schemaRootPaths {
+			sPaths[k] = v
 		}
-		if fromSchema {
-			sRoots[name] = true
+		if len(schemaPath) > 0 {
+			sPaths[name] = slices.Clone(schemaPath)
 		}
 	}
-	return &declTypeCostEstimator{rootTypes: roots, schemaRoots: sRoots, recorder: e.recorder}
+	return &declTypeCostEstimator{rootTypes: roots, schemaRootPaths: sPaths, recorder: e.recorder}
 }
 
 // withRecorder returns a copy of the estimator with a fresh missing bounds recorder.
 func (e *declTypeCostEstimator) withRecorder() (*declTypeCostEstimator, *missingBoundsRecorder) {
 	rec := &missingBoundsRecorder{seen: make(map[string]bool)}
 	est := &declTypeCostEstimator{
-		rootTypes:   e.rootTypes,
-		schemaRoots: e.schemaRoots,
-		recorder:    rec,
+		rootTypes:       e.rootTypes,
+		schemaRootPaths: e.schemaRootPaths,
+		recorder:        rec,
 	}
 	return est, rec
 }
 
 func (e *declTypeCostEstimator) isSchemaRoot(root string) bool {
-	return root == rootParameters || root == rootEnvironmentConfigs || e.schemaRoots[root]
+	return root == rootParameters || root == rootEnvironmentConfigs || len(e.schemaRootPaths[root]) > 0
+}
+
+func (e *declTypeCostEstimator) resolveNodePath(node checker.AstNode) []string {
+	path := node.Path()
+	if len(path) == 0 || (path[0] != rootResource && e.rootTypes[path[0]] == nil) {
+		if recovered := extractExprPath(node.Expr()); len(recovered) > 0 &&
+			(recovered[0] == rootResource || e.rootTypes[recovered[0]] != nil) {
+			return recovered
+		}
+	}
+	return path
+}
+
+func (e *declTypeCostEstimator) resolveSchemaRecordPath(root string, path []string, rootType *apiservercel.DeclType) (string, []string, *apiservercel.DeclType) {
+	if prefix := e.schemaRootPaths[root]; len(prefix) > 0 {
+		full := make([]string, 0, len(prefix)+len(path)-1)
+		full = append(full, prefix...)
+		full = append(full, path[1:]...)
+		return full[0], full, e.rootTypes[full[0]]
+	}
+	return root, path, rootType
 }
 
 // EstimateSize returns the worst-case size (element count or character length) of the AST node,
@@ -148,12 +176,7 @@ func (e *declTypeCostEstimator) EstimateSize(element checker.AstNode) *checker.S
 	}
 
 	// Step 1: recover the full path when cel-go dropped or truncated it (e.g. dyn(parameters).hosts).
-	path := element.Path()
-	if len(path) == 0 || (path[0] != "resource" && e.rootTypes[path[0]] == nil) {
-		if recovered := extractExprPath(element.Expr()); len(recovered) > 0 {
-			path = recovered
-		}
-	}
+	path := e.resolveNodePath(element)
 	// Step 2: no variable path at all (intermediate comprehension or function call result).
 	if len(path) == 0 {
 		return estimateUnpathedNodeSize(element)
@@ -161,7 +184,7 @@ func (e *declTypeCostEstimator) EstimateSize(element checker.AstNode) *checker.S
 
 	// Step 3: post-render resource.* inspects rendered manifests, not input schemas.
 	root := path[0]
-	if root == "resource" {
+	if root == rootResource {
 		return estimateResourceNodeSize(element.Type())
 	}
 
@@ -179,8 +202,9 @@ func (e *declTypeCostEstimator) EstimateSize(element checker.AstNode) *checker.S
 	// Step 5: common path for parameters.*, environmentConfigs.*, workload.*, metadata.*, dataplane.*.
 	schemaRoot := e.isSchemaRoot(root)
 	size := estimateDeclTypeNodeSize(schemaRoot, targetNode, element.Type())
-	if e.recorder != nil && size != nil && (root == rootParameters || root == rootEnvironmentConfigs) {
-		recordMissingBounds(e.recorder, root, path, targetNode, size.Max)
+	if e.recorder != nil && size != nil && schemaRoot {
+		recRoot, recPath, recRootType := e.resolveSchemaRecordPath(root, path, rootType)
+		recordMissingBounds(e.recorder, recRoot, recPath, recRootType, targetNode, size.Max)
 	}
 	return size
 }
@@ -236,7 +260,8 @@ func isDynDeclType(node *apiservercel.DeclType) bool {
 //     name length); maps and lists return nil (unbounded -> math.MaxUint64 on iteration, e.g.
 //     metadata.annotations or Workflow metadata.labels).
 //  3. Schema root that is DynType (untyped {} or additionalProperties: true): if the CEL
-//     expression typed the access as string, assume 253 chars; otherwise return nil (fail closed).
+//     expression typed the access as string, assume the 1.5 MiB string ceiling (DefaultMaxLength)
+//     instead of shrinking to 253 bytes; otherwise return nil (fail closed).
 //  4. Schema root with omitted bound (MaxElements == 0): assume the worst-case number of
 //     elements/characters that can physically fit inside a 1.5 MiB etcd object (MaxObjectSizeBytes).
 func estimateDeclTypeNodeSize(isSchemaRoot bool, node *apiservercel.DeclType, elemType *types.Type) *checker.SizeEstimate {
@@ -253,10 +278,8 @@ func estimateDeclTypeNodeSize(isSchemaRoot bool, node *apiservercel.DeclType, el
 		return estimatePlatformNodeSize(node)
 	}
 
-	if isDynDeclType(node) {
-		if size := stringSizeOrNil(elemType); size != nil {
-			return size
-		}
+	if isDynDeclType(node) && elemType == types.StringType {
+		return sizeUpTo(DefaultMaxLength)
 	}
 
 	if ceiling, hasCeiling := physicalMax(node, MaxObjectSizeBytes); hasCeiling {
@@ -307,7 +330,7 @@ func stepDeclType(node *apiservercel.DeclType, segment string) *apiservercel.Dec
 		return node
 	}
 	switch segment {
-	case pathSegItems, "@values":
+	case pathSegItems, pathSegValues:
 		return node.ElemType
 	case "@keys", "@indices":
 		return node.KeyType
@@ -394,13 +417,14 @@ func recordMissingBounds(
 	rec *missingBoundsRecorder,
 	root string,
 	path []string,
+	rootType *apiservercel.DeclType,
 	node *apiservercel.DeclType,
 	assumed uint64,
 ) {
 	if node == nil || node.MaxElements > 0 {
 		return
 	}
-	fieldPath, yamlPath, limitName := formatPathsAndLimit(root, path, node)
+	fieldPath, yamlPath, limitName := formatPathsAndLimit(root, path, rootType, node)
 	if limitName == "" {
 		return
 	}
@@ -424,38 +448,55 @@ const (
 	limitMaxLength     = "maxLength"
 )
 
-func formatPathsAndLimit(root string, path []string, node *apiservercel.DeclType) (string, string, string) {
+func formatPathsAndLimit(root string, path []string, rootType, node *apiservercel.DeclType) (string, string, string) {
 	fieldPath := root
 	yamlPath := fmt.Sprintf("spec.%s.openAPIV3Schema", root)
+	cur := rootType
 	for _, seg := range path[1:] {
-		switch seg {
-		case pathSegItems:
-			fieldPath += "[]"
-			yamlPath += ".items"
-		case "@values":
-			fieldPath += "[]"
-			yamlPath += ".additionalProperties"
-		case "@keys", "@indices":
-			// Synthetic map-key / list-index segments have no corresponding OpenAPI schema path.
+		var ok bool
+		fieldPath, yamlPath, ok = appendSchemaPathSegment(cur, seg, fieldPath, yamlPath)
+		if !ok {
 			return "", "", ""
-		default:
-			fieldPath += "." + seg
-			yamlPath += ".properties." + seg
 		}
+		cur = stepDeclType(cur, seg)
 	}
+	return fieldPath, yamlPath, limitNameForDeclType(node)
+}
+
+func appendSchemaPathSegment(cur *apiservercel.DeclType, seg, fieldPath, yamlPath string) (string, string, bool) {
+	switch seg {
+	case pathSegItems:
+		if cur != nil && cur.IsMap() {
+			return fieldPath + "[]", yamlPath + yamlSegAdditionalProps, true
+		}
+		return fieldPath + "[]", yamlPath + ".items", true
+	case pathSegValues:
+		return fieldPath + "[]", yamlPath + yamlSegAdditionalProps, true
+	case "@keys", "@indices":
+		// Synthetic map-key / list-index segments have no corresponding OpenAPI schema path.
+		return "", "", false
+	default:
+		if cur != nil && cur.IsMap() {
+			return fieldPath + "[]", yamlPath + yamlSegAdditionalProps, true
+		}
+		return fieldPath + "." + seg, yamlPath + ".properties." + seg, true
+	}
+}
+
+func limitNameForDeclType(node *apiservercel.DeclType) string {
 	celType := node.CelType()
 	if celType == nil {
-		return fieldPath, yamlPath, ""
+		return ""
 	}
 	switch celType.Kind() {
 	case types.ListKind:
-		return fieldPath, yamlPath, limitMaxItems
+		return limitMaxItems
 	case types.MapKind:
-		return fieldPath, yamlPath, limitMaxProperties
+		return limitMaxProperties
 	case types.StringKind:
-		return fieldPath, yamlPath, limitMaxLength
+		return limitMaxLength
 	default:
-		return fieldPath, yamlPath, ""
+		return ""
 	}
 }
 
@@ -542,10 +583,7 @@ func (e *declTypeCostEstimator) estimateOptionalSelect(args []checker.AstNode) *
 	if !ok || fieldName == "" {
 		return nil
 	}
-	basePath := args[0].Path()
-	if len(basePath) == 0 {
-		basePath = extractExprPath(args[0].Expr())
-	}
+	basePath := e.resolveNodePath(args[0])
 	if len(basePath) == 0 {
 		return nil
 	}
@@ -714,6 +752,9 @@ func extractExprPath(expr celast.Expr) []string {
 			return rev
 		case celast.SelectKind:
 			sel := expr.AsSelect()
+			if sel.IsTestOnly() {
+				return nil
+			}
 			rev = append(rev, sel.FieldName())
 			expr = sel.Operand()
 		case celast.CallKind:
@@ -732,7 +773,7 @@ func extractExprPath(expr celast.Expr) []string {
 			case (fn == operators.Index || fn == operators.OptIndex) && len(args) == 2:
 				seg := pathSegItems
 				if args[1].Kind() == celast.LiteralKind {
-					if key, ok := args[1].AsLiteral().Value().(string); ok && key != "" {
+					if key, ok := args[1].AsLiteral().Value().(string); ok && key != "" && !strings.HasPrefix(key, "@") {
 						seg = key
 					}
 				}
