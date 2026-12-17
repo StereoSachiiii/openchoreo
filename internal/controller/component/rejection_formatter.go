@@ -14,6 +14,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	openchoreov1alpha1 "github.com/openchoreo/openchoreo/api/v1alpha1"
+	"github.com/openchoreo/openchoreo/internal/schema"
 )
 
 // traitIndexRegex matches webhook trait field path index: spec.componentProfile.traits[<index>].
@@ -135,7 +136,7 @@ func classifyAutoDeployCauses(causes []metav1.StatusCause, comp *openchoreov1alp
 }
 
 func isPlatformLimitCause(msg string) bool {
-	return strings.Contains(msg, "includes platform default bounds") ||
+	return strings.Contains(msg, schema.DefaultBoundsRejectionSuffix) ||
 		strings.Contains(msg, "maximum allowable nesting depth") ||
 		strings.Contains(msg, "platform-wide limit") ||
 		strings.Contains(msg, "exceeds maximum allowed payload size")
