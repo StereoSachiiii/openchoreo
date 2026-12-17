@@ -362,13 +362,16 @@ func (c *WebhookCostChecker) CheckUpdate(
 	}
 
 	start := time.Now()
-	deadline := start.Add(c.timeout)
 	estOpts := c.estOptions()
 
 	var oldEst, newEst TemplateEstimate
 	if err := runWithTimeout(ctx, c.timeout, c.sem, func() error {
 		var err error
 		newEst, err = estimateNew(estOpts...)
+		if err != nil || newEst.Verdict == VerdictWithinBudget {
+			return err
+		}
+		oldEst, err = estimateOld(estOpts...)
 		return err
 	}); err != nil {
 		return c.handleRunFailure(kind, start, err)
@@ -377,18 +380,6 @@ func (c *WebhookCostChecker) CheckUpdate(
 	if newEst.Verdict == VerdictWithinBudget {
 		recordValidation(kind, c.mode, "within_budget", time.Since(start))
 		return nil, nil
-	}
-
-	remaining := time.Until(deadline)
-	if remaining <= 0 {
-		return c.handleRunFailure(kind, start, fmt.Errorf("CEL cost analysis failed: evaluation deadline of %v exceeded: %w", c.timeout, context.DeadlineExceeded))
-	}
-	if err := runWithTimeout(ctx, remaining, c.sem, func() error {
-		var err error
-		oldEst, err = estimateOld(estOpts...)
-		return err
-	}); err != nil {
-		return c.handleRunFailure(kind, start, err)
 	}
 
 	regs := newEst.Regressions(oldEst)
