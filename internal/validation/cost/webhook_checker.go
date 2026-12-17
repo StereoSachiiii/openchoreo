@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -49,10 +50,11 @@ func ParseMode(raw string) (Mode, error) {
 // DefaultCostTimeout is the internal execution deadline for admission cost evaluation.
 const DefaultCostTimeout = 1 * time.Second
 
-// defaultMaxConcurrentEstimations caps simultaneous static cost goroutines per checker
-// so repeated watchdog timeouts cannot accumulate unbounded background work.
+// DefaultMaxConcurrentEstimations caps simultaneous static cost goroutines.
+// Share one channel of this capacity via WithSemaphore across all webhooks in a manager
+// pod so total concurrent CPU-bound evaluations stay bounded pod-wide.
 const (
-	defaultMaxConcurrentEstimations = 4
+	DefaultMaxConcurrentEstimations = 4
 	defaultAcquireTimeout           = 200 * time.Millisecond
 )
 
@@ -168,12 +170,16 @@ func NewWebhookCostChecker(opts ...Option) *WebhookCostChecker {
 	if timeout <= 0 {
 		timeout = DefaultCostTimeout
 	}
+	sem := cfg.sem
+	if sem == nil {
+		sem = make(chan struct{}, DefaultMaxConcurrentEstimations)
+	}
 	return &WebhookCostChecker{
 		mode:           mode,
 		timeout:        timeout,
 		limits:         cfg.limits,
 		budget:         cfg.budget,
-		sem:            make(chan struct{}, defaultMaxConcurrentEstimations),
+		sem:            sem,
 		schemaDefaults: cfg.schemaDefaults,
 	}
 }
@@ -356,6 +362,7 @@ func (c *WebhookCostChecker) CheckUpdate(
 	}
 
 	start := time.Now()
+	deadline := start.Add(c.timeout)
 	estOpts := c.estOptions()
 
 	var oldEst, newEst TemplateEstimate
@@ -372,7 +379,11 @@ func (c *WebhookCostChecker) CheckUpdate(
 		return nil, nil
 	}
 
-	if err := runWithTimeout(ctx, c.timeout, c.sem, func() error {
+	remaining := time.Until(deadline)
+	if remaining <= 0 {
+		return c.handleRunFailure(kind, start, fmt.Errorf("CEL cost analysis failed: evaluation deadline of %v exceeded: %w", c.timeout, context.DeadlineExceeded))
+	}
+	if err := runWithTimeout(ctx, remaining, c.sem, func() error {
 		var err error
 		oldEst, err = estimateOld(estOpts...)
 		return err
@@ -391,7 +402,12 @@ func (c *WebhookCostChecker) CheckUpdate(
 	violMsg := fmt.Sprintf("%s %q CEL cost ratchet violated: %s", kind, name, formatRegressionReason(regs[0]))
 	outcome := outcomeForVerdict(newEst.Verdict)
 	recordValidation(kind, c.mode, outcome, time.Since(start))
-	if diag := formatCostDiagnostics(newEst); diag != "" {
+	regEst := newEst
+	regEst.Violations = make([]Violation, len(regs))
+	for i, r := range regs {
+		regEst.Violations[i] = r.Current
+	}
+	if diag := formatCostDiagnostics(regEst); diag != "" {
 		violMsg = fmt.Sprintf("%s\n%s", violMsg, diag)
 	}
 	if newEst.Verdict == VerdictOverBudget && newEst.TotalCost <= c.budget {
@@ -428,6 +444,13 @@ func formatRegressionReason(reg Regression) string {
 		return fmt.Sprintf("worst-case patch operations %s exceeded patch limit %s (old baseline: %s)",
 			formatUint(v.Actual), formatUint(v.Limit), formatUint(previousActual(prev)))
 	case ViolationKindTotalBudget:
+		if v.Actual == math.MaxUint64 && prev != nil && prev.Actual == math.MaxUint64 {
+			return "template added new unbounded expressions while already over budget"
+		}
+		if v.Actual < v.Limit {
+			return fmt.Sprintf("bounded cost regressed from %s to %s while template is already over budget",
+				formatUint(previousActual(prev)), formatUint(v.Actual))
+		}
 		return fmt.Sprintf("estimated cost %s exceeded budget %s (old baseline: %s)",
 			formatUint(v.Actual), formatUint(v.Limit), formatUint(previousActual(prev)))
 	default:

@@ -604,9 +604,11 @@ func main() {
 	// -----------------------------------------------------------------------------
 
 	if os.Getenv("ENABLE_WEBHOOKS") != "false" {
+		costSem := make(chan struct{}, cost.DefaultMaxConcurrentEstimations)
 		costOpts := []cost.Option{
 			cost.WithLimits(celLimits),
 			cost.WithMode(parsedCostMode),
+			cost.WithSemaphore(costSem),
 			cost.WithSchemaDefaults(sdDefaults),
 		}
 		withCost := func(fn func(ctrl.Manager, ...cost.Option) error) func(ctrl.Manager) error {

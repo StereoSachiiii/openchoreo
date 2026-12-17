@@ -37,6 +37,13 @@ func WithTimeout(timeout time.Duration) Option {
 	return func(c *budgetConfig) { c.timeout = timeout }
 }
 
+// WithSemaphore shares a concurrency-limiting semaphore channel across multiple
+// WebhookCostChecker instances (e.g. manager-wide across all template webhooks).
+// When nil, each checker allocates its own DefaultMaxConcurrentEstimations semaphore.
+func WithSemaphore(sem chan struct{}) Option {
+	return func(c *budgetConfig) { c.sem = sem }
+}
+
 // WithSchemaDefaults sets the platform schema defaults used by admission webhooks.
 func WithSchemaDefaults(cfg limits.SchemaDefaults) Option {
 	return func(c *budgetConfig) { c.schemaDefaults = cfg }
@@ -48,6 +55,7 @@ type budgetConfig struct {
 	budget         uint64
 	mode           Mode
 	timeout        time.Duration
+	sem            chan struct{}
 	schemaDefaults limits.SchemaDefaults
 }
 

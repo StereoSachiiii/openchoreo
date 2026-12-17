@@ -837,8 +837,9 @@ func EnvOptions() cel.EnvOption {
 	return cel.CostEstimatorOptions(distinctCostOption())
 }
 
-// distinctCostOption overrides ext.Lists's list_distinct estimator so intermediate/unpathed lists
-// (e.g. [a, b].filter(...).map(...).distinct()) do not saturate to MaxUint64 due to empty node path.
+// distinctCostOption overrides ext.Lists's list_distinct estimator so bounded intermediate lists
+// (e.g. [a, b].filter(...).map(...).distinct()) use their propagated ComputedSize instead of
+// saturating to MaxUint64; unknown-size lists return nil to fail closed.
 func distinctCostOption() checker.CostOption {
 	return checker.OverloadCostEstimate("list_distinct", func(estimator checker.CostEstimator, target *checker.AstNode, _ []checker.AstNode) *checker.CallEstimate {
 		if target == nil {
@@ -848,10 +849,10 @@ func distinctCostOption() checker.CostOption {
 		if sz == nil {
 			sz = estimator.EstimateSize(*target)
 		}
-		n := uint64(limits.DefaultDeclTypeMaxItems)
-		if sz != nil {
-			n = sz.Max
+		if sz == nil {
+			return nil
 		}
+		n := sz.Max
 		cost := satAdd(11, satMul(satMul(n, n), 2))
 		return &checker.CallEstimate{
 			CostEstimate: checker.FixedCostEstimate(cost),

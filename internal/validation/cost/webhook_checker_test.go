@@ -4,6 +4,7 @@
 package cost_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"math"
@@ -343,32 +344,6 @@ func TestWebhookCostChecker(t *testing.T) {
 		assert.Contains(t, warnings[0], `Trait "heavy-patch" retained cost verdict OVER BUDGET (cost 200; allowed by ratchet)`)
 	})
 
-	t.Run("CheckUpdate gives new and old estimates separate timeout windows", func(t *testing.T) {
-		checker := cost.NewWebhookCostChecker(
-			cost.WithMode(cost.ModeEnforce),
-			cost.WithTimeout(60*time.Millisecond),
-		)
-		slowOverBudget := func(...cost.Option) (cost.TemplateEstimate, error) {
-			time.Sleep(40 * time.Millisecond)
-			return cost.TemplateEstimate{
-				TotalCost: 6_000_000,
-				Verdict:   cost.VerdictOverBudget,
-				Violations: []cost.Violation{{
-					Key:    "template:budget",
-					Kind:   cost.ViolationKindTotalBudget,
-					Actual: 6_000_000,
-					Limit:  5_000_000,
-				}},
-			}, nil
-		}
-
-		// 40ms + 40ms = 80ms > 60ms single window, but each side is < 60ms so ratchet must succeed.
-		warnings, err := checker.CheckUpdate(ctx, "ComponentType", "slow-ct", slowOverBudget, slowOverBudget)
-		require.NoError(t, err)
-		require.Len(t, warnings, 1)
-		assert.Contains(t, warnings[0], "allowed by ratchet")
-	})
-
 	t.Run("semaphore exhaustion fails fast with TooManyRequests in enforce mode", func(t *testing.T) {
 		checker := cost.NewWebhookCostChecker(
 			cost.WithMode(cost.ModeEnforce),
@@ -406,5 +381,91 @@ func TestWebhookCostChecker(t *testing.T) {
 	t.Run("default checker matches nil checker SchemaDefaults", func(t *testing.T) {
 		var nilChecker *cost.WebhookCostChecker
 		assert.Equal(t, nilChecker.SchemaDefaults(), cost.NewWebhookCostChecker().SchemaDefaults())
+	})
+
+	t.Run("shared semaphore throttles across separate checkers", func(t *testing.T) {
+		sharedSem := make(chan struct{}, 1)
+		c1 := cost.NewWebhookCostChecker(cost.WithMode(cost.ModeEnforce), cost.WithTimeout(time.Second), cost.WithSemaphore(sharedSem))
+		c2 := cost.NewWebhookCostChecker(cost.WithMode(cost.ModeEnforce), cost.WithTimeout(time.Second), cost.WithSemaphore(sharedSem))
+
+		release := make(chan struct{})
+		started := make(chan struct{}, 1)
+		var blocking cost.EstimateFunc = func(...cost.Option) (cost.TemplateEstimate, error) {
+			started <- struct{}{}
+			<-release
+			return cost.TemplateEstimate{Verdict: cost.VerdictWithinBudget}, nil
+		}
+
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, _ = c1.CheckCreate(ctx, "ComponentType", "a", blocking)
+		}()
+		<-started
+
+		_, err := c2.CheckCreate(ctx, "Trait", "b", blocking)
+		close(release)
+		wg.Wait()
+
+		require.Error(t, err)
+		assert.True(t, apierrors.IsTooManyRequests(err), "second checker sharing semaphore must receive 429")
+	})
+
+	t.Run("CheckUpdate shares one deadline across new and old estimates", func(t *testing.T) {
+		checker := cost.NewWebhookCostChecker(cost.WithMode(cost.ModeEnforce), cost.WithTimeout(120*time.Millisecond))
+		overEst := cost.TemplateEstimate{
+			TotalCost: cost.DefaultCELRenderBudget + 1,
+			Verdict:   cost.VerdictOverBudget,
+		}
+		slow := func(d time.Duration) cost.EstimateFunc {
+			return func(...cost.Option) (cost.TemplateEstimate, error) {
+				time.Sleep(d)
+				return overEst, nil
+			}
+		}
+		_, err := checker.CheckUpdate(ctx, "ComponentType", "shared-deadline", slow(80*time.Millisecond), slow(80*time.Millisecond))
+		require.Error(t, err)
+		assert.ErrorIs(t, err, context.DeadlineExceeded, "combined 160ms must exceed shared 120ms deadline")
+	})
+
+	t.Run("CheckUpdate filters diagnostics to regressions and formats saturated regressions cleanly", func(t *testing.T) {
+		checker := cost.NewWebhookCostChecker(cost.WithMode(cost.ModeEnforce))
+		legacy := cost.Violation{
+			Key:        "expr:old:spec.legacy",
+			Kind:       cost.ViolationKindExprOverBudget,
+			ResourceID: "old",
+			FieldPath:  "spec.legacy",
+			Expression: "parameters.legacy",
+			Actual:     cost.DefaultCELExpressionLimit + 10,
+			Limit:      cost.DefaultCELExpressionLimit,
+		}
+		newViol := cost.Violation{
+			Key:        "expr:new:spec.regressed",
+			Kind:       cost.ViolationKindExprOverBudget,
+			ResourceID: "new",
+			FieldPath:  "spec.regressed",
+			Expression: "parameters.regressed",
+			Actual:     cost.DefaultCELExpressionLimit + 50,
+			Limit:      cost.DefaultCELExpressionLimit,
+		}
+		oldFn := func(...cost.Option) (cost.TemplateEstimate, error) {
+			return cost.TemplateEstimate{
+				Verdict:    cost.VerdictOverBudget,
+				TotalCost:  cost.DefaultCELExpressionLimit + 10,
+				Violations: []cost.Violation{legacy},
+			}, nil
+		}
+		newFn := func(...cost.Option) (cost.TemplateEstimate, error) {
+			return cost.TemplateEstimate{
+				Verdict:    cost.VerdictOverBudget,
+				TotalCost:  cost.DefaultCELExpressionLimit + 50,
+				Violations: []cost.Violation{legacy, newViol},
+			}, nil
+		}
+		_, err := checker.CheckUpdate(ctx, "ComponentType", "filtered", oldFn, newFn)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "spec.regressed")
+		assert.NotContains(t, err.Error(), "spec.legacy", "pre-existing ratcheted violations must be excluded from regression diagnostics")
 	})
 }
