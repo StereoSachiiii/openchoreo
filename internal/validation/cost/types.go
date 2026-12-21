@@ -5,8 +5,9 @@
 package cost
 
 import (
+	"cmp"
 	"math"
-	"strings"
+	"slices"
 	"time"
 
 	"github.com/openchoreo/openchoreo/internal/limits"
@@ -184,13 +185,15 @@ type Regression struct {
 // Regressions compares this estimate against a previous baseline (the UPDATE ratchet)
 // and returns only violations that are newly introduced or worsened:
 //   - If the new estimate is already WITHIN BUDGET, returns nil (never blocks valid updates).
-//   - Matches new violations against prev.Violations in 3 passes so inserting/reordering
-//     items in unnamed lists (validations, patches, template arrays) does not trigger false
-//     regressions while in-place edits and duplicates are still caught:
-//     1. Exact (Key, Expression) — unchanged expression at the exact same path (plus singletons).
-//     2. Same (resourceGroup(ResourceID), Expression) for EXPR_OVER_BUDGET (1-to-1, preferring
-//     exact Actual match first so identical expressions with different costs don't swap baselines).
-//     3. Exact Key — expression edited in place at the same path.
+//   - Matches new violations against prev.Violations so list shifts, reorders, simultaneous
+//     shift + edit, and resource renames never trigger false regressions while regressions
+//     and newly introduced violations keep accurate blame:
+//     1. Exact (Key, Expression, Actual) — untouched violations and unchanged singletons.
+//     2. Exact (Expression, Actual) for EXPR_OVER_BUDGET — shifted untouched expressions.
+//     3. Exact Key for singleton caps (template:budget, template:renderCap, template:patchCap).
+//     4. Sorted-descending cost dominance on remaining EXPR_OVER_BUDGET items: admitted when
+//     len(cur) <= len(prev) and every cur[k].Actual <= prev[k].Actual. When a regression
+//     exists, sameKey runs first before descending fallback so in-place edits keep exact blame.
 //   - Flags any violation that is unmatched (newly introduced) or has Actual > prev.Actual
 //     (moving from math.MaxUint64 unbounded to any finite cost is progress and allowed).
 //
@@ -240,10 +243,10 @@ func matchViolations(cur, prev []Violation) []*Violation {
 	matched := make([]*Violation, len(cur))
 	usedOld := make([]bool, len(prev))
 
-	matchPass(cur, prev, matched, usedOld, sameKeyAndExpr)
-	matchPass(cur, prev, matched, usedOld, sameGroupExprAndActual)
-	matchPass(cur, prev, matched, usedOld, sameGroupAndExpr)
-	matchPass(cur, prev, matched, usedOld, sameKey)
+	matchPass(cur, prev, matched, usedOld, sameKeyExprAndActual)
+	matchPass(cur, prev, matched, usedOld, sameExprAndActual)
+	matchPass(cur, prev, matched, usedOld, sameSingletonKey)
+	matchRemainingExprViolations(cur, prev, matched, usedOld)
 	return matched
 }
 
@@ -265,43 +268,81 @@ func matchPass(cur, prev []Violation, matched []*Violation, usedOld []bool, pred
 	}
 }
 
-func sameKeyAndExpr(a, b Violation) bool {
-	return a.Key == b.Key && a.Expression == b.Expression
+func sameKeyExprAndActual(a, b Violation) bool {
+	return a.Key == b.Key && a.Expression == b.Expression && a.Actual == b.Actual
 }
 
-func sameGroupExprAndActual(a, b Violation) bool {
-	return sameGroupAndExpr(a, b) && a.Actual == b.Actual
-}
-
-func sameGroupAndExpr(a, b Violation) bool {
+func sameExprAndActual(a, b Violation) bool {
 	return a.Kind == ViolationKindExprOverBudget &&
 		b.Kind == ViolationKindExprOverBudget &&
 		a.Expression != "" &&
 		a.Expression == b.Expression &&
-		resourceGroup(a.ResourceID) == resourceGroup(b.ResourceID)
+		a.Actual == b.Actual
+}
+
+func sameSingletonKey(a, b Violation) bool {
+	return a.Kind != ViolationKindExprOverBudget && a.Key == b.Key
 }
 
 func sameKey(a, b Violation) bool {
 	return a.Key == b.Key
 }
 
-// resourceGroup strips a trailing numeric index (e.g. "patches[0]" -> "patches",
-// "postRenderValidations[1]" -> "postRenderValidations") so shifted unnamed scopes
-// match in Pass 2 while distinct named resources ("deploy" vs "svc") never cross-match.
-func resourceGroup(id string) string {
-	if len(id) < 4 || id[len(id)-1] != ']' {
-		return id
+func matchRemainingExprViolations(cur, prev []Violation, matched []*Violation, usedOld []bool) {
+	curIdx := unmatchedExprIndices(cur, func(i int) bool { return matched[i] != nil })
+	prevIdx := unmatchedExprIndices(prev, func(j int) bool { return usedOld[j] })
+	if len(curIdx) == 0 {
+		return
 	}
-	open := strings.LastIndexByte(id, '[')
-	if open <= 0 || open == len(id)-2 {
-		return id
+	sortIndicesDescByActual(cur, curIdx)
+	sortIndicesDescByActual(prev, prevIdx)
+	if exprDominates(cur, prev, curIdx, prevIdx) {
+		pairIndices(prev, matched, usedOld, curIdx, prevIdx)
+		return
 	}
-	for i := open + 1; i < len(id)-1; i++ {
-		if id[i] < '0' || id[i] > '9' {
-			return id
+	// A regression exists; match in-place keys first so opposite-direction edits keep accurate blame.
+	matchPass(cur, prev, matched, usedOld, sameKey)
+	curIdx = unmatchedExprIndices(cur, func(i int) bool { return matched[i] != nil })
+	prevIdx = unmatchedExprIndices(prev, func(j int) bool { return usedOld[j] })
+	sortIndicesDescByActual(cur, curIdx)
+	sortIndicesDescByActual(prev, prevIdx)
+	pairIndices(prev, matched, usedOld, curIdx, prevIdx)
+}
+
+func unmatchedExprIndices(vs []Violation, isUsed func(int) bool) []int {
+	var idx []int
+	for i, v := range vs {
+		if !isUsed(i) && v.Kind == ViolationKindExprOverBudget {
+			idx = append(idx, i)
 		}
 	}
-	return id[:open]
+	return idx
+}
+
+func sortIndicesDescByActual(vs []Violation, idx []int) {
+	slices.SortStableFunc(idx, func(a, b int) int {
+		return cmp.Compare(vs[b].Actual, vs[a].Actual)
+	})
+}
+
+func exprDominates(cur, prev []Violation, curIdx, prevIdx []int) bool {
+	if len(curIdx) > len(prevIdx) {
+		return false
+	}
+	for k, ci := range curIdx {
+		if cur[ci].Actual > prev[prevIdx[k]].Actual {
+			return false
+		}
+	}
+	return true
+}
+
+func pairIndices(prev []Violation, matched []*Violation, usedOld []bool, curIdx, prevIdx []int) {
+	n := min(len(curIdx), len(prevIdx))
+	for k := range n {
+		usedOld[prevIdx[k]] = true
+		matched[curIdx[k]] = &prev[prevIdx[k]]
+	}
 }
 
 func findViolation(violations []Violation, key string) (Violation, bool) {

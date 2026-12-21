@@ -169,10 +169,10 @@ flowchart TD
 `TemplateEstimate.Regressions(prev)` (`internal/validation/cost/types.go`) covers all four
 violation kinds (`EXPR_OVER_BUDGET`, `RENDER_CAP`, `PATCH_CAP`, `TOTAL_BUDGET`):
 
-1. **Pass 1:** Exact `(Key, Expression)`.
-2. **Pass 2:** Same `(resourceGroup(ResourceID), Expression)` with equal `Actual` (`EXPR_OVER_BUDGET`).
-3. **Pass 3:** Same `(resourceGroup(ResourceID), Expression)` for remaining `EXPR_OVER_BUDGET` items (prevents false regressions when inserting or reordering list items).
-4. **Pass 4:** Exact `Key` (expressions edited in place).
+1. **Pass 1:** Exact `(Key, Expression, Actual)` (untouched violations and unchanged singletons).
+2. **Pass 2:** Exact `(Expression, Actual)` for `EXPR_OVER_BUDGET` (shifted untouched expressions).
+3. **Pass 3:** Exact `Key` for singleton caps (`template:budget`, `template:renderCap`, `template:patchCap`).
+4. **Pass 4:** Sorted-descending cost dominance on remaining `EXPR_OVER_BUDGET` items (`len(cur) <= len(prev)` and `cur[k].Actual <= prev[k].Actual` for all `k`), so list shifts, reorders, simultaneous shift + edit, and resource renames never cause false regressions. When a regression exists, exact `Key` matching runs first before descending fallback so in-place edits keep accurate blame.
 
 Any unmatched violation or violation with `Actual > prev.Actual` is a regression. Moving
 from `math.MaxUint64` (`"unbounded"`) to any finite cost counts as progress. When both old
@@ -463,7 +463,6 @@ To add static admission cost enforcement and runtime guards for a new `*Type` CR
 - **Authorization CEL runtime (`internal/authz`):** Separate from template rendering and not covered here.
 - **Whole-collection copy-through:** `${parameters.foo}` charges `O(1)` in CEL; payload size is bounded by Kubernetes's 1.5 MiB request limit and release OpenAPI validation.
 - **Non-cancellable `cel-go` evaluations:** `cel-go`'s `Compile` and `EstimateCost` do not accept `context.Context`; timed-out work holds its slot until completion, contained by the `2`-per-webhook cap inside the `4`-slot pod pool.
-- **UPDATE ratchet simultaneous shift + edit:** Reordering/inserting items ahead of unchanged violations succeeds, but simultaneously shifting a list index *and* rewriting the expression text is treated as a new violation.
 - **Default `budgetFactor = 1`:** Templates with many moderate expressions can breach `TOTAL_BUDGET` (`2,000,000`) even if no single expression exceeds `2,000,000`; raise `celBudgetFactor` if needed.
 - **OpenAPI map key length (`253` B static assumption):** Kubernetes `extv1.JSONSchemaProps` has no `propertyNames.maxLength` keyword, so OpenAPI v3 schemas cannot bound map key lengths. Static estimation assumes `253` bytes (`limits.MaxKubernetesNameLength`) for schema map keys and map `forEach` `item.key` so legitimate templates using `oc_generate_name(..., item.key)` or string concatenation remain usable; runtime `cel.CostLimit` and `CostBudget` (`2,000,000`) remain the backstop against adversarial megabyte keys.
 - **Non-terminating metadata edits on legacy invalid CRs:** Structural validation runs before the `DeepEqual(old.Spec, new.Spec)` cost bypass, so non-terminating metadata edits on already-invalid legacy CRs still return `422 Invalid` (terminating metadata-only updates bypass validation so finalizer removal never stalls).

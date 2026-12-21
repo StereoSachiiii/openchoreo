@@ -511,15 +511,76 @@ func TestRegressions_ThreePassShiftMatching(t *testing.T) {
 		assert.Nil(t, regs[0].Previous)
 	})
 
-	t.Run("indexed ResourceIDs (patches[i], postRenderValidations[i]) match across shifts but distinct named resources do not", func(t *testing.T) {
+	t.Run("indexed ResourceIDs (patches[i]) and resource renames match without false regressions", func(t *testing.T) {
 		oldPatch := mkEst(mkExpr("patches[0]", "patches[0].operations[0].value", "exprP", 4_000_000))
 		newPatch := mkEst(mkExpr("patches[1]", "patches[1].operations[0].value", "exprP", 4_000_000))
 		assert.Empty(t, newPatch.Regressions(oldPatch))
 
 		oldNamed := mkEst(mkExpr("deploy", "resources[deploy].template.a", "exprX", 4_000_000))
-		newOtherNamed := mkEst(mkExpr("svc", "resources[svc].template.a", "exprX", 4_000_000))
-		regs := newOtherNamed.Regressions(oldNamed)
-		require.Len(t, regs, 1, "must not cross-match identical expressions across different named resources")
+		renamedSame := mkEst(mkExpr("svc", "resources[svc].template.a", "exprX", 4_000_000))
+		assert.Empty(t, renamedSame.Regressions(oldNamed), "renaming resource without worsening cost must be allowed")
+
+		renamedWorse := mkEst(mkExpr("svc", "resources[svc].template.a", "exprX_worse", 5_000_000))
+		regs := renamedWorse.Regressions(oldNamed)
+		require.Len(t, regs, 1)
+		assert.Equal(t, uint64(5_000_000), regs[0].Current.Actual)
+	})
+
+	t.Run("simultaneous list shift and expression edit succeeds when non-increasing", func(t *testing.T) {
+		oldEst := mkEst(
+			mkExpr("patches[0]", "patches[0].operations[0].value", "exprA", 5_000_000),
+			mkExpr("patches[1]", "patches[1].operations[0].value", "exprB", 10_000_000),
+		)
+		shiftedAndEdited := mkEst(
+			mkExpr("patches[1]", "patches[1].operations[0].value", "exprA_better", 4_000_000),
+			mkExpr("patches[2]", "patches[2].operations[0].value", "exprB_better", 9_000_000),
+		)
+		assert.Empty(t, shiftedAndEdited.Regressions(oldEst))
+
+		reorderedAndEdited := mkEst(
+			mkExpr("patches[1]", "patches[1].operations[0].value", "exprX", 4_000_000),
+			mkExpr("patches[2]", "patches[2].operations[0].value", "exprY", 8_000_000),
+		)
+		assert.Empty(t, reorderedAndEdited.Regressions(oldEst))
+
+		shiftedAndWorsened := mkEst(
+			mkExpr("patches[1]", "patches[1].operations[0].value", "exprA_worse", 6_000_000),
+			mkExpr("patches[2]", "patches[2].operations[0].value", "exprB", 10_000_000),
+		)
+		regs := shiftedAndWorsened.Regressions(oldEst)
+		require.Len(t, regs, 1)
+		assert.Equal(t, "exprA_worse", regs[0].Current.Expression)
+		require.NotNil(t, regs[0].Previous)
+		assert.Equal(t, uint64(5_000_000), regs[0].Previous.Actual)
+	})
+
+	t.Run("opposite-direction in-place edits blame the regressed resource accurately", func(t *testing.T) {
+		oldEst := mkEst(
+			mkExpr("deploy", "resources[deploy].a", "exprA", 10_000_000),
+			mkExpr("svc", "resources[svc].b", "exprB", 5_000_000),
+		)
+		newEst := mkEst(
+			mkExpr("deploy", "resources[deploy].a", "exprA_better", 7_000_000),
+			mkExpr("svc", "resources[svc].b", "exprB_worse", 8_000_000),
+		)
+		regs := newEst.Regressions(oldEst)
+		require.Len(t, regs, 1)
+		assert.Equal(t, "svc", regs[0].Current.ResourceID)
+		assert.Equal(t, uint64(8_000_000), regs[0].Current.Actual)
+		require.NotNil(t, regs[0].Previous)
+		assert.Equal(t, uint64(5_000_000), regs[0].Previous.Actual)
+	})
+
+	t.Run("splitting one legacy violation into two cheaper violations is rejected", func(t *testing.T) {
+		oldEst := mkEst(mkExpr("deploy", "resources[deploy].a", "exprA", 10_000_000))
+		newEst := mkEst(
+			mkExpr("deploy", "resources[deploy].a", "exprA_better", 5_000_000),
+			mkExpr("svc", "resources[svc].b", "exprB_new", 4_000_000),
+		)
+		regs := newEst.Regressions(oldEst)
+		require.Len(t, regs, 1)
+		assert.Equal(t, "svc", regs[0].Current.ResourceID)
+		assert.Nil(t, regs[0].Previous)
 	})
 
 	t.Run("swapped identical expressions with different costs preserve exact baselines", func(t *testing.T) {
@@ -555,21 +616,16 @@ func TestRegressions_ThreePassShiftMatching(t *testing.T) {
 		assert.Equal(t, uint64(15_000), regs[0].Previous.Actual)
 	})
 
-	t.Run("empty expressions never cross-match in pass 2", func(t *testing.T) {
-		oldEst := mkEst(mkExpr("validations", "validations[0].rule", "", 5_000_000))
-		newEst := mkEst(mkExpr("validations", "validations[1].rule", "", 5_000_000))
-		regs := newEst.Regressions(oldEst)
-		require.Len(t, regs, 1)
-		assert.Nil(t, regs[0].Previous)
-	})
-
-	t.Run("resourceGroup only strips trailing numeric indices", func(t *testing.T) {
-		assert.Equal(t, "patches", resourceGroup("patches[0]"))
-		assert.Equal(t, "patches", resourceGroup("patches[12]"))
-		assert.Equal(t, "patches[]", resourceGroup("patches[]"))
-		assert.Equal(t, "patches[abc]", resourceGroup("patches[abc]"))
-		assert.Equal(t, "[0]", resourceGroup("[0]"))
-		assert.Equal(t, "deploy", resourceGroup("deploy"))
+	t.Run("shifted identical expressions with different loop costs do not steal baselines", func(t *testing.T) {
+		oldEst := mkEst(
+			mkExpr("patches[0]", "patches[0].value", "exprSame", 5_000_000),
+			mkExpr("patches[1]", "patches[1].value", "exprSame", 10_000_000),
+		)
+		newEst := mkEst(
+			mkExpr("patches[1]", "patches[1].value", "exprSame", 5_000_000),
+			mkExpr("patches[2]", "patches[2].value", "exprSame", 10_000_000),
+		)
+		assert.Empty(t, newEst.Regressions(oldEst))
 	})
 
 	t.Run("end-to-end SpecEstimator shift in preRenderValidations produces zero regressions", func(t *testing.T) {
