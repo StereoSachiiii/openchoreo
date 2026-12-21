@@ -4,6 +4,8 @@
 package schema
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 
 	extv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
@@ -97,6 +99,28 @@ func (e *BoundedSchema) JSONSchema() (*extv1.JSONSchemaProps, error) {
 	sortRequiredFields(v1Schema)
 	e.jsonSchema = v1Schema
 	return e.jsonSchema, nil
+}
+
+// ValidateStrictFields checks that the resolved schema contains no unknown JSONSchemaProps
+// fields after stripping vendor extensions (x-*). Reuses the already-resolved map so callers
+// do not re-unmarshal or re-run ResolveRefs.
+func (e *BoundedSchema) ValidateStrictFields() error {
+	if e == nil || e.raw == nil {
+		return nil
+	}
+	stripped := StripVendorExtensions(e.raw)
+	data, err := json.Marshal(stripped)
+	if err != nil {
+		return fmt.Errorf("failed to marshal schema for field validation: %w", err)
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+
+	var props extv1.JSONSchemaProps
+	if err := decoder.Decode(&props); err != nil {
+		return err
+	}
+	return nil
 }
 
 // Structural returns the Kubernetes *apiextschema.Structural representation, lazily built from the resolved map.

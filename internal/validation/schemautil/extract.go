@@ -5,13 +5,10 @@
 package schemautil
 
 import (
-	"bytes"
-	"encoding/json"
 	"fmt"
 	"strings"
 	"unicode/utf8"
 
-	extv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apiextschema "k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
@@ -87,8 +84,6 @@ func ExtractAndValidateSchemas(
 
 	appliedMsgs = append(appliedMsgs, envMsgs...)
 	allErrs = append(allErrs, envErrs...)
-	allErrs = append(allErrs, ValidateOpenAPIV3SchemaFields(parameters, basePath.Child("parameters"))...)
-	allErrs = append(allErrs, ValidateOpenAPIV3SchemaFields(environmentConfigs, basePath.Child("environmentConfigs"))...)
 
 	return paramStructural, envStructural, aggregateBoundWarnings(appliedMsgs), allErrs
 }
@@ -113,8 +108,12 @@ func extractBoundedSection(
 	st, err := eff.Structural()
 	var errs field.ErrorList
 	if err != nil {
-		errs = field.ErrorList{field.Invalid(
-			sectionPath, omitValue, fmt.Sprintf("failed to parse %s schema: %v", label, err))}
+		errs = append(errs, field.Invalid(
+			sectionPath, omitValue, fmt.Sprintf("failed to parse %s schema: %v", label, err)))
+	}
+	if err := eff.ValidateStrictFields(); err != nil {
+		errs = append(errs, field.Invalid(
+			sectionPath, omitValue, fmt.Sprintf("openAPIV3Schema contains unknown or invalid fields: %v", err)))
 	}
 	secStr := sectionPath.String()
 	applied := eff.Applied()
@@ -167,41 +166,23 @@ func truncateWarningUTF8(s string, maxBytes int) string {
 }
 
 // ValidateOpenAPIV3SchemaFields performs strict field validation on an openAPIV3Schema.
-// It rejects unknown fields (e.g., "types" instead of "type") by resolving $ref/$defs,
-// stripping vendor extensions (x-*), and then strict-decoding into JSONSchemaProps.
+// It rejects unknown fields (e.g., "types" instead of "type") and fails closed on
+// unmarshal, $ref resolution, or marshal errors.
 func ValidateOpenAPIV3SchemaFields(section *v1alpha1.SchemaSection, fieldPath *field.Path) field.ErrorList {
 	if section == nil || section.OpenAPIV3Schema == nil || len(section.OpenAPIV3Schema.Raw) == 0 {
 		return nil
 	}
-
-	var rawSchema map[string]any
-	if err := json.Unmarshal(section.OpenAPIV3Schema.Raw, &rawSchema); err != nil {
-		return nil
-	}
-
-	resolved, err := schema.ResolveRefs(rawSchema)
+	eff, err := schema.NewBoundedSection(section, limits.DefaultSchemaDefaults())
 	if err != nil {
-		return nil
-	}
-
-	stripped := schema.StripVendorExtensions(resolved)
-
-	data, err := json.Marshal(stripped)
-	if err != nil {
-		return nil
-	}
-
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-
-	var props extv1.JSONSchemaProps
-	if err := decoder.Decode(&props); err != nil {
 		return field.ErrorList{field.Invalid(
-			fieldPath,
-			omitValue,
-			fmt.Sprintf("openAPIV3Schema contains unknown or invalid fields: %v", err),
-		)}
+			fieldPath, omitValue, fmt.Sprintf("failed to parse schema: %v", err))}
 	}
-
+	if eff == nil {
+		return nil
+	}
+	if err := eff.ValidateStrictFields(); err != nil {
+		return field.ErrorList{field.Invalid(
+			fieldPath, omitValue, fmt.Sprintf("openAPIV3Schema contains unknown or invalid fields: %v", err))}
+	}
 	return nil
 }
