@@ -629,4 +629,35 @@ func TestWebhookCostChecker(t *testing.T) {
 		assert.Contains(t, err.Error(), "bounded cost regressed")
 		assert.NotContains(t, err.Error(), "exceeded budget")
 	})
+
+	t.Run("splitAdmissionWarnings stays within total byte limit when truncated", func(t *testing.T) {
+		checker := cost.NewWebhookCostChecker(cost.WithMode(cost.ModeWarn))
+		var viols []cost.Violation
+		for i := range 40 {
+			viols = append(viols, cost.Violation{
+				Key:        "expr:r:f",
+				Kind:       cost.ViolationKindExprOverBudget,
+				ResourceID: "res",
+				FieldPath:  strings.Repeat("a", 120) + string(rune('0'+i%10)),
+				Expression: "${" + strings.Repeat("x", 120) + "}",
+				Actual:     3_000_000,
+				Limit:      2_000_000,
+			})
+		}
+		fn := func(...cost.Option) (cost.TemplateEstimate, error) {
+			return cost.TemplateEstimate{
+				Verdict:    cost.VerdictOverBudget,
+				TotalCost:  120_000_000,
+				Violations: viols,
+			}, nil
+		}
+		warnings, err := checker.CheckCreate(ctx, "ComponentType", "huge-warn", fn)
+		require.NoError(t, err)
+		require.NotEmpty(t, warnings)
+		total := 0
+		for _, w := range warnings {
+			total += len(w)
+		}
+		assert.LessOrEqual(t, total, 3800, "total warning header bytes must stay within 3800 when truncated")
+	})
 }

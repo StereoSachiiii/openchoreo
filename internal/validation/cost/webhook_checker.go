@@ -70,6 +70,7 @@ const (
 func splitAdmissionWarnings(msg string) admission.Warnings {
 	var warnings admission.Warnings
 	totalBytes := 0
+	maxBodyBytes := maxAdmissionWarningTotalBytes - len(truncatedAdmissionWarningLine)
 	for raw := range strings.SplitSeq(msg, "\n") {
 		line := strings.TrimSpace(raw)
 		if line == "" {
@@ -78,7 +79,7 @@ func splitAdmissionWarnings(msg string) admission.Warnings {
 		if len(line) > maxAdmissionWarningLineBytes {
 			line = truncateUTF8(line, maxAdmissionWarningLineBytes)
 		}
-		if totalBytes+len(line) > maxAdmissionWarningTotalBytes {
+		if totalBytes+len(line) > maxBodyBytes {
 			warnings = append(warnings, truncatedAdmissionWarningLine)
 			break
 		}
