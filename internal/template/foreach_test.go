@@ -5,6 +5,7 @@ package template
 
 import (
 	"fmt"
+	"math"
 	"reflect"
 	"strings"
 	"testing"
@@ -211,5 +212,19 @@ func TestRenderForEach(t *testing.T) {
 	}
 	if contexts[0]["fruit"] != "apple" || contexts[1]["fruit"] != "banana" {
 		t.Errorf("unexpected contexts: %v", contexts)
+	}
+}
+
+func TestCheckForEachLimit_ExhaustionDoesNotWrapAtMaxInt(t *testing.T) {
+	ctx := WithForEachBudget(t.Context(), math.MaxInt)
+	if err := CheckForEachLimit(ctx, math.MaxInt); err != nil {
+		t.Fatalf("first expansion at MaxInt unexpectedly failed: %v", err)
+	}
+	if err := CheckForEachLimit(ctx, 1); err == nil {
+		t.Fatal("expected cumulative limit error after budget reached MaxInt")
+	}
+	// A subsequent check must stay exhausted rather than wrapping negative.
+	if err := CheckForEachLimit(ctx, 1); err == nil {
+		t.Fatal("expected exhausted budget to keep rejecting expansions")
 	}
 }

@@ -15,9 +15,10 @@ import (
 )
 
 type forEachBudget struct {
-	mu    sync.Mutex
-	spent int
-	limit int
+	mu        sync.Mutex
+	spent     int
+	limit     int
+	exhausted bool
 }
 
 type forEachBudgetKey struct{}
@@ -69,8 +70,8 @@ func CheckForEachLimit(ctx context.Context, n int) error {
 	}
 	budget.mu.Lock()
 	defer budget.mu.Unlock()
-	if budget.spent > limit-n {
-		budget.spent = limit + 1
+	if budget.exhausted || budget.spent > limit-n {
+		budget.exhausted = true
 		return fmt.Errorf("%w: forEach expansions would exceed the cumulative limit of %d items in one render",
 			ErrExpansionLimitExceeded, limit)
 	}
