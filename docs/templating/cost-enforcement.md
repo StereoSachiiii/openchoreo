@@ -96,11 +96,12 @@ traverses:
    - `gateway.ingress.backends` / `backendRefs`: `16` items
    - `metadata.podSelectors`: `8` entries
    - `metadata.labels` (Component/Trait/Endpoint/Resource): `16` entries (populated exclusively from fixed controller-built `standardLabels`, not user `ObjectMeta.Labels`, so iterating `metadata.labels` is permitted; if a controller ever copies arbitrary user `ObjectMeta.Labels` here, set this back to `0` in `internal/validation/decltype/reflect.go`)
-   - `metadata.annotations`, `dataplane.annotations`, and Workflow `metadata.labels`: unbounded (`MaxElements = 0`, because controllers copy them directly from user Kubernetes `ObjectMeta`; `O(1)` copy-through, key lookup, and `oc_merge` are permitted, while comprehension or `forEach` iteration is rejected as `OVER BUDGET` with `"unbounded"` cost)
+   - `metadata.annotations` and `dataplane.annotations`: bounded to Kubernetes's 256 KiB total annotation limit (`MaxAnnotationEntries = 52,428` entries, `MaxAnnotationValueLength = 256 KiB` per value), so `O(1)` copy-through, key lookup, `oc_merge`, and 1D `.map()` pass while `forEach` and nested $O(N^2)$ comprehensions exceed limits.
+   - Workflow `metadata.labels`: unbounded (`MaxElements = 0`, because the workflow controller copies `ObjectMeta.Labels` directly; `O(1)` copy-through and key lookup pass, while `oc_merge`, comprehensions, and `forEach` fail closed as `OVER BUDGET` with `"unbounded"` cost).
    - Non-schema fallback bounds (`internal/validation/cost/decltype_estimator.go`):
      - Post-render `resource.*` collections: `2,500` (`DefaultDeclTypeMaxItems`, so 1D checks pass while nested $O(N^2)$ comprehensions exceed `1,000,000`)
      - `externalRefs` and `applied` dynamic fields: `100` (`MaxAppliedResources`)
-     - Unpathed intermediate lists/maps (e.g. `.filter()` or `.distinct()` outputs): `2,500` (`DefaultDeclTypeMaxItems`)
+     - Unpathed intermediate lists/maps: `.filter()` and `.map()` use `cel-go`'s propagated `ComputedSize()`; unpathed collections without a computed size (including unknown-size `.distinct()`) return `nil` and fail closed to `math.MaxUint64`
      - Platform strings without an explicit `maxLength`: `253` characters (`MaxKubernetesNameLength`)
 4. **Multiplicative `forEach` scaling.**
    When a resource template or trait rule declares `forEach: ${...}`, the static cost of

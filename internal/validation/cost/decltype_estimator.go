@@ -634,10 +634,9 @@ func estimateMerge(args []checker.AstNode) *checker.CallEstimate {
 }
 
 // estimateStringConcat prices string concatenation `a + b` (overload `add_string`).
-// Unknown operands fall back to DefaultMaxLength (1.5 MiB - 2). Crucially, we accumulate
-// resSize = satAdd(a, b) WITHOUT clamping back to 1.5 MiB: if a template builds an exponential
-// doubling chain (s1 = s + s, s2 = s1 + s1, ...), resSize grows with every step so the cost
-// check catches the memory blowup.
+// Unknown operands fall back to DefaultMaxLength (1.5 MiB - 2). The result size
+// `resSize = satAdd(a, b)` is not clamped back to 1.5 MiB so exponential doubling chains
+// (s1 = s + s, s2 = s1 + s1, ...) keep growing and breach the expression cost limit.
 func estimateStringConcat(overloadID string, args []checker.AstNode) *checker.CallEstimate {
 	if overloadID != "add_string" {
 		return nil
