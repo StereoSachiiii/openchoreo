@@ -1,7 +1,7 @@
 // Copyright 2026 The OpenChoreo Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// Package cost implements static and runtime CEL cost evaluation, bounds checking, and ratchets.
+// Package cost evaluates static and runtime CEL cost, checks bounds, and enforces update ratchets.
 package cost
 
 import (
@@ -15,8 +15,8 @@ import (
 // Option configures a SpecEstimator or WebhookCostChecker.
 type Option func(*budgetConfig)
 
-// WithBudget sets the cumulative render budget. Zero means "derive from the expression limit"
-// (limits.ReconcileBudget).
+// WithBudget sets the cumulative render budget. Zero derives the budget from the expression
+// limit through limits.ReconcileBudget.
 func WithBudget(budget uint64) Option {
 	return func(c *budgetConfig) { c.budget = budget }
 }
