@@ -547,6 +547,9 @@ func (e *declTypeCostEstimator) EstimateCallCost(function, overloadID string, ta
 		bytes := argSizeMax(args, 0, defaultStringArgBytes)
 		return callEstimate(1+traversalCost(bytes), 8, 8)
 
+	case "join":
+		return e.estimateJoinCall(target, args)
+
 	case "oc_generate_name":
 		return e.nameCallEstimate(args, assumedStringLength)
 
@@ -659,6 +662,27 @@ func (e *declTypeCostEstimator) nameCallEstimate(args []checker.AstNode, maxResu
 	return callEstimate(satAdd(satAdd(1, bytes), traversalCost(bytes)), 0, min(bytes, maxResult))
 }
 
+// estimateJoinCall prices list.join(sep): joins list elements with sep, charging
+// 1 + traversalCost(resSize) and propagating resSize so downstream oc_hash(tags.join(","))
+// sees the worst-case joined string length.
+func (e *declTypeCostEstimator) estimateJoinCall(target *checker.AstNode, args []checker.AstNode) *checker.CallEstimate {
+	if target == nil {
+		return nil
+	}
+	bytes := e.listArgStringBytes(*target)
+	if len(args) == 1 && args[0].ComputedSize() != nil {
+		if elemCount := (*target).ComputedSize(); elemCount != nil {
+			sepTotal := satMul(elemCount.Max, args[0].ComputedSize().Max)
+			bytes = satAdd(bytes, sepTotal)
+		} else {
+			return &checker.CallEstimate{
+				CostEstimate: checker.CostEstimate{Min: 1, Max: math.MaxUint64},
+			}
+		}
+	}
+	return callEstimate(satAdd(1, traversalCost(bytes)), 0, bytes)
+}
+
 func (e *declTypeCostEstimator) nameInputBytes(args []checker.AstNode) uint64 {
 	var total uint64
 	for _, arg := range args {
@@ -676,14 +700,13 @@ func (e *declTypeCostEstimator) nameInputBytes(args []checker.AstNode) uint64 {
 }
 
 // listArgStringBytes computes the worst-case total string bytes across a list passed to
-// oc_generate_name / oc_dns_label:
+// oc_generate_name / oc_dns_label / join:
 //   - List literal (e.g. `[metadata.name, parameters.suffix]`, including variadic macro expansion):
 //     sums each element's exact string bound (literal length or schema/platform path bound).
 //   - List variable (e.g. `parameters.nameParts`): resolves the list's max element count from
 //     ComputedSize() or EstimateSize() (failing closed to math.MaxUint64 if neither is bounded)
 //     and multiplies by the element string bound at `<path>.@items` (falling back to
-//     defaultStringArgBytes = 1024 only for the per-element byte size of unpathed computed lists
-//     whose count is already bounded, such as `parameters.tags.map(...)`).
+//     DefaultMaxLength when the per-element byte size cannot be resolved).
 func (e *declTypeCostEstimator) listArgStringBytes(arg checker.AstNode) uint64 {
 	if expr := arg.Expr(); expr != nil && expr.Kind() == celast.ListKind {
 		var sum uint64
