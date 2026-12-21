@@ -53,19 +53,19 @@ func TestWorstCase_SingleExpressions(t *testing.T) {
 			name:       "Quadratic: 2-level nest N=1500 (O(N^2))",
 			expr:       `items.map(a, items.map(b, a + b)).size()`,
 			itemsCount: 1500,
-			expectTrip: true, // Spent ~33,787,517 >> 1,000,000 limit
+			expectTrip: true, // Spent ~33,787,517 >> 2,000,000 limit
 		},
 		{
-			name:       "Cubic: 3-level nest N=36 (O(N^3) within budget)",
+			name:       "Cubic: 3-level nest N=45 (O(N^3) within budget)",
 			expr:       `items.map(a, items.map(b, items.map(c, a + b + c))).size()`,
-			itemsCount: 36,
-			expectTrip: false, // 36^3 ~ 900,000 operations <= 1,000,000 limit (Admitted)
+			itemsCount: 45,
+			expectTrip: false, // 45^3 ~ 1,760,000 operations <= 2,000,000 limit (Admitted)
 		},
 		{
-			name:       "Cubic: 3-level nest N=38 (O(N^3) over budget)",
+			name:       "Cubic: 3-level nest N=48 (O(N^3) over budget)",
 			expr:       `items.map(a, items.map(b, items.map(c, a + b + c))).size()`,
-			itemsCount: 38,
-			expectTrip: true, // 38^3 ~ 1,060,000 operations > 1,000,000 limit (Rejected)
+			itemsCount: 48,
+			expectTrip: true, // 48^3 ~ 2,130,000 operations > 2,000,000 limit (Rejected)
 		},
 		{
 			name:       "Cubic: 3-level nest N=150 (O(N^3))",
@@ -113,7 +113,7 @@ func TestWorstCase_SingleExpressions(t *testing.T) {
 			}
 			inputMap := map[string]any{"items": slice}
 
-			// 1. Evaluate with Production Per-Expression Limit (DefaultCELExpressionLimit = 1,000,000)
+			// 1. Evaluate with Production Per-Expression Limit (DefaultCELExpressionLimit = 2,000,000)
 			prgProd, err := env.Program(ast, cel.CostLimit(limits.DefaultCELExpressionLimit))
 			if err != nil {
 				t.Fatalf("Program prod: %v", err)

@@ -399,7 +399,7 @@ func (c *WebhookCostChecker) CheckUpdate(
 		return warnings, nil
 	}
 
-	violMsg := fmt.Sprintf("%s %q CEL cost ratchet violated: %s", kind, name, formatRegressionReason(regs[0]))
+	violMsg := formatRatchetHeader(kind, name, regs)
 	outcome := outcomeForVerdict(newEst.Verdict)
 	recordValidation(kind, c.mode, outcome, time.Since(start))
 	regEst := newEst
@@ -419,6 +419,14 @@ func (c *WebhookCostChecker) CheckUpdate(
 	}
 	c.logAdmissionWarning(kind, name, outcome, admission.Warnings{violMsg})
 	return splitAdmissionWarnings(violMsg), nil
+}
+
+func formatRatchetHeader(kind, name string, regs []Regression) string {
+	header := fmt.Sprintf("%s %q CEL cost ratchet violated: %s", kind, name, formatRegressionReason(regs[0]))
+	if len(regs) > 1 {
+		return fmt.Sprintf("%s (+%d more)", header, len(regs)-1)
+	}
+	return header
 }
 
 func previousActual(prev *Violation) uint64 {

@@ -598,6 +598,35 @@ func TestWebhookCostChecker(t *testing.T) {
 		assert.NotContains(t, err.Error(), "spec.legacy", "pre-existing ratcheted violations must be excluded from regression diagnostics")
 	})
 
+	t.Run("CheckUpdate header indicates additional regressions when multiple exist", func(t *testing.T) {
+		checker := cost.NewWebhookCostChecker(cost.WithMode(cost.ModeEnforce))
+		reg1 := cost.Violation{
+			Key: "expr:r1:spec.a", Kind: cost.ViolationKindExprOverBudget,
+			ResourceID: "r1", FieldPath: "spec.a", Expression: "a",
+			Actual: cost.DefaultCELExpressionLimit + 10, Limit: cost.DefaultCELExpressionLimit,
+		}
+		reg2 := cost.Violation{
+			Key: "expr:r2:spec.b", Kind: cost.ViolationKindExprOverBudget,
+			ResourceID: "r2", FieldPath: "spec.b", Expression: "b",
+			Actual: cost.DefaultCELExpressionLimit + 20, Limit: cost.DefaultCELExpressionLimit,
+		}
+		oldFn := func(...cost.Option) (cost.TemplateEstimate, error) {
+			return cost.TemplateEstimate{Verdict: cost.VerdictWithinBudget, TotalCost: 10}, nil
+		}
+		newFn := func(...cost.Option) (cost.TemplateEstimate, error) {
+			return cost.TemplateEstimate{
+				Verdict:    cost.VerdictOverBudget,
+				TotalCost:  cost.DefaultCELExpressionLimit * 2,
+				Violations: []cost.Violation{reg1, reg2},
+			}, nil
+		}
+		_, err := checker.CheckUpdate(ctx, "ComponentType", "multi-reg", oldFn, newFn)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "(+1 more)")
+		assert.Contains(t, err.Error(), "spec.a")
+		assert.Contains(t, err.Error(), "spec.b")
+	})
+
 	t.Run("CheckUpdate saturated bounded cost equal to budget formats as bounded regression", func(t *testing.T) {
 		checker := cost.NewWebhookCostChecker(cost.WithMode(cost.ModeEnforce))
 		budgetViol := cost.Violation{
