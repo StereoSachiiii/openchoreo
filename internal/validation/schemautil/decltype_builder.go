@@ -121,9 +121,7 @@ func applyCompositionNodeBounds(s *apiextschema.Structural, dt *apiservercel.Dec
 			}
 		}
 	}
-	if maxBound > 0 {
-		dt.MaxElements = maxBound
-	}
+	dt.MaxElements = maxBound
 	if len(s.Properties) > 0 && len(dt.Fields) == 0 {
 		dt.Fields = make(map[string]*apiservercel.DeclField, len(s.Properties))
 		for propName, propSchema := range s.Properties {
@@ -154,17 +152,30 @@ func propagateChildStructuralBounds(s *apiextschema.Structural, dt *apiservercel
 			if !ok || f == nil || f.Type == nil {
 				continue
 			}
+			f.Type = cloneDynForComposition(&propSchema, f.Type)
 			PropagateStructuralBounds(&propSchema, f.Type)
 		}
 	}
 
 	if s.AdditionalProperties != nil && s.AdditionalProperties.Structural != nil && dt.ElemType != nil {
+		dt.ElemType = cloneDynForComposition(s.AdditionalProperties.Structural, dt.ElemType)
 		PropagateStructuralBounds(s.AdditionalProperties.Structural, dt.ElemType)
 	}
 
 	if s.Items != nil && dt.ElemType != nil {
+		dt.ElemType = cloneDynForComposition(s.Items, dt.ElemType)
 		PropagateStructuralBounds(s.Items, dt.ElemType)
 	}
+}
+
+// cloneDynForComposition returns a fresh copy of apiservercel.DynType when a composition
+// schema (oneOf/anyOf/allOf) needs its own MaxElements without mutating the package singleton.
+func cloneDynForComposition(s *apiextschema.Structural, dt *apiservercel.DeclType) *apiservercel.DeclType {
+	if dt == apiservercel.DynType && s != nil && hasCompositionValidation(s.ValueValidation) {
+		cp := *apiservercel.DynType
+		return &cp
+	}
+	return dt
 }
 
 // NormalizeForCEL returns a shallow-cloned structural schema normalized so every OpenAPI v3

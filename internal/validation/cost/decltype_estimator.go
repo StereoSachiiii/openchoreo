@@ -19,38 +19,37 @@ import (
 	"github.com/openchoreo/openchoreo/internal/limits"
 )
 
-// declTypeCostEstimator plugs OpenChoreo's schema and platform size bounds into cel-go's
-// static cost checker (checker.Cost). During env.EstimateCost, cel-go walks the compiled AST
-// and asks this estimator two questions:
+// declTypeCostEstimator supplies OpenChoreo's schema and platform size bounds to cel-go's
+// checker.Cost estimator. During env.EstimateCost, cel-go walks the compiled AST and calls:
 //
-//   - EstimateSize(node):     what is the largest length/count this list, map, or string can have?
-//   - EstimateCallCost(...):  how many cost units does this function/operator call take, and how
-//     big can its return value be?
+//   - EstimateSize to get the maximum length or element count of a list, map, or string.
+//   - EstimateCallCost to get the cost and maximum return size of a function or operator call.
 //
-// Every top-level CEL variable in rootTypes falls into one of two groups:
+// Every top-level CEL variable in rootTypes belongs to one of two groups:
 //
-//  1. Schema roots (parameters, environmentConfigs, plus any forEach loop variable derived from them):
-//     Their bounds come from the template author's openAPIV3Schema (maxItems, maxProperties, maxLength).
-//     If the author omits a bound, we fall back to the 1.5 MiB physical ceiling (etcd's default
-//     object size limit) and record a MissingBound so the admission message tells the author
-//     which YAML path needs a limit.
+//  1. Schema roots: parameters, environmentConfigs, and forEach loop variables derived from them.
+//     Their bounds come from the author's openAPIV3Schema keywords (maxItems, maxProperties,
+//     maxLength). When a bound is omitted, this estimator falls back to the 1.5 MiB etcd
+//     object limit and records a MissingBound with the YAML path to update.
 //
-//  2. Platform roots (metadata, workload, configurations, dataplane, externalRefs, applied, resource):
-//     Their bounds come from Go struct reflection + embedded Workload CRD markers (decltype/reflect.go)
-//     and internal/limits. Authors cannot edit their schemas, so we never emit openAPIV3Schema
-//     remediation hints for them. Annotations use Kubernetes's 256 KiB physical entry ceiling
-//     (limits.MaxAnnotationEntries = 52,428), while Workflow metadata.labels has MaxElements = 0
-//     and returns nil here so cel-go treats iteration over it as unbounded (math.MaxUint64).
+//  2. Platform roots: metadata, workload, configurations, dataplane, externalRefs, applied,
+//     and resource. Their bounds come from Go struct reflection in decltype/reflect.go and
+//     internal/limits. Authors cannot edit these schemas, so no openAPIV3Schema remediation
+//     hints are recorded for them. Annotations use Kubernetes's 256 KiB entry limit
+//     (limits.MaxAnnotationEntries = 52,428). Workflow metadata.labels has MaxElements = 0
+//     and returns nil so cel-go treats iteration over it as unbounded (math.MaxUint64).
 type declTypeCostEstimator struct {
-	// rootTypes maps each CEL variable (parameters, environmentConfigs, ...) to its type tree.
+	// rootTypes maps each CEL variable name to its DeclType tree.
 	rootTypes map[string]*apiservercel.DeclType
-	// schemaRootPaths maps forEach loop variables derived from parameters/environmentConfigs
-	// to their originating schema path (e.g. "svc" -> ["parameters", "svcs", "@items"]) so
-	// unbounded fields inside forEach bodies both use the 1.5 MiB schema fallback and report
-	// accurate openAPIV3Schema MissingBounds paths.
+	// schemaRootPaths maps forEach loop variables derived from parameters or environmentConfigs
+	// to their originating schema path, such as "svc" to ["parameters", "svcs", "@items"].
+	// This keeps the 1.5 MiB fallback and MissingBounds YAML paths accurate inside loop bodies.
 	schemaRootPaths map[string][]string
-	// recorder optionally captures missing schema bounds encountered during size estimation.
+	// recorder collects missing schema bounds encountered during size estimation when non-nil.
 	recorder *missingBoundsRecorder
+	// iterVarStringBounds maps comprehension iteration variable names to their worst-case
+	// string element byte length resolved from the enclosing comprehension's IterRange.
+	iterVarStringBounds map[string]uint64
 }
 
 type missingBoundsRecorder struct {
@@ -62,22 +61,21 @@ var _ checker.CostEstimator = &declTypeCostEstimator{}
 
 // Size ceilings used when a schema declares no bound of its own.
 const (
-	// MaxObjectSizeBytes is the assumed ceiling for missing bounds: 1.5 MiB (etcd's default
-	// request limit). Explicit author bounds are clamped against maxDeclaredObjectSizeBytes (3 MiB,
-	// matching kube-apiserver's request body limit) so clusters with larger etcd limits are not
-	// underestimated.
+	// MaxObjectSizeBytes is the 1.5 MiB etcd default request limit used for omitted schema bounds.
+	// Explicit author bounds are clamped to maxDeclaredObjectSizeBytes (3 MiB, matching
+	// kube-apiserver's request body limit) so clusters with larger etcd limits are not underestimated.
 	MaxObjectSizeBytes         int64 = 3 * 1024 * 1024 / 2
 	maxDeclaredObjectSizeBytes int64 = 3 * 1024 * 1024
 
-	// DefaultMaxLength bounds a string: the object ceiling minus its enclosing "".
+	// DefaultMaxLength bounds a string to the object ceiling minus its two enclosing quotes.
 	DefaultMaxLength uint64 = uint64(MaxObjectSizeBytes - 2)
 
-	// DefaultMaxProperties bounds a map/object: the object ceiling divided by the
-	// smallest possible JSON entry (`"":"",` = 5 bytes).
+	// DefaultMaxProperties bounds a map to the object ceiling divided by the smallest
+	// JSON entry `"":"",`, which is 5 bytes.
 	DefaultMaxProperties uint64 = uint64((MaxObjectSizeBytes - 2) / 5)
 
-	// assumedStringLength is the size given to a platform string that has no declared maxLength
-	// (a Kubernetes DNS-subdomain name, 253 chars).
+	// assumedStringLength is the fallback length for a platform string without a declared
+	// maxLength, equal to a 253-character Kubernetes DNS subdomain name.
 	assumedStringLength uint64 = uint64(limits.MaxKubernetesNameLength)
 
 	dnsLabelMaxLength uint64 = uint64(limits.MaxDNSLabelLength)
@@ -93,8 +91,8 @@ func newDeclTypeCostEstimator(roots map[string]*apiservercel.DeclType) *declType
 	return &declTypeCostEstimator{rootTypes: roots}
 }
 
-// withRootType returns a copy of the estimator with one extra (or overridden) root type.
-// It is used to bind a forEach loop variable; when schemaPath is non-empty, the variable
+// withRootType returns a copy of the estimator with one added or overridden root type.
+// Callers use it to bind a forEach loop variable. When schemaPath is non-empty, the variable
 // is treated as a schema root anchored at that path for MissingBounds reporting.
 func (e *declTypeCostEstimator) withRootType(name string, t *apiservercel.DeclType, schemaPath []string) *declTypeCostEstimator {
 	roots := make(map[string]*apiservercel.DeclType, len(e.rootTypes)+1)
@@ -148,9 +146,9 @@ func (e *declTypeCostEstimator) resolveSchemaRecordPath(root string, path []stri
 		return root, path, rootType
 	}
 	suffix := path[1:]
-	// Map forEach binds the loop variable to a synthetic MapEntry{key, value} wrapper
-	// (internal/validation/component/foreach_types.go). Strip the wrapper's "value" segment
-	// so the recorded OpenAPI path lands under additionalProperties; skip "key" (no schema path).
+	// Map forEach binds the loop variable to a MapEntry{key, value} wrapper from
+	// internal/validation/component/foreach_types.go. Strip "value" so the recorded
+	// OpenAPI path points to additionalProperties, and skip "key" because keys have no schema path.
 	if prefix[len(prefix)-1] == pathSegValues && len(suffix) > 0 {
 		switch suffix[0] {
 		case "key":
@@ -165,37 +163,36 @@ func (e *declTypeCostEstimator) resolveSchemaRecordPath(root string, path []stri
 	return full[0], full, e.rootTypes[full[0]]
 }
 
-// EstimateSize returns the worst-case size (element count or character length) of the AST node,
-// or nil to tell cel-go "size is unknown / unbounded" (which cel-go prices as math.MaxUint64).
+// EstimateSize returns the worst-case element count or character length of element,
+// or nil when the size is unbounded (which cel-go charges as math.MaxUint64).
 //
-// cel-go attaches a path slice to most variable/field accesses — for example, parameters.routes
-// arrives as ["parameters", "routes"]. Resolution runs in 5 steps:
+// cel-go attaches a path slice to most variable and field accesses, such as
+// ["parameters", "routes"] for parameters.routes. Resolution runs in five steps:
 //
-//  1. Path recovery: when cel-go gives an empty path (e.g. chained optional selects) or a
-//     truncated path whose first segment is not a known root (e.g. cel-go turns
-//     dyn(parameters).hosts into ["hosts"] because dyn() drops the operand path), we walk
-//     element.Expr() with extractExprPath to recover the real root path.
-//  2. Unpathed node (still len(path) == 0): intermediate expression results like .filter()/.map()
-//     outputs or unpathed function calls -> estimateUnpathedNodeSize.
-//  3. resource.* root: rendered Kubernetes manifests in post-render validations, which have no
-//     input schema -> estimateResourceNodeSize (2,500 for collections, 253 for strings).
-//  4. externalRefs.* / applied.* dynamic subtrees: platform-bounded maps whose inner payload is
-//     untyped dyn (e.g. applied["db"].status.conditions) -> estimateDynamicPlatformNodeSize (100).
-//  5. DeclType tree walk: walks e.rootTypes[root] with walkDeclType, resolves the bound via
-//     estimateDeclTypeNodeSize, and records MissingBounds if a schema field lacked a bound.
+//  1. Path recovery. When cel-go provides an empty path (chained optional selects) or a
+//     truncated path whose first segment is not a known root (for example, dyn(parameters).hosts
+//     produces ["hosts"]), resolveNodePath walks element.Expr() with extractExprPath.
+//  2. Unpathed node. Intermediate results from comprehensions or function calls use
+//     estimateUnpathedNodeSize.
+//  3. resource.* root. Post-render validations inspect rendered Kubernetes manifests, which
+//     have no input schema, and use estimateResourceNodeSize (2,500 for collections, 253 for strings).
+//  4. Dynamic subtrees under externalRefs and applied. Platform-bounded maps with untyped dyn
+//     payloads such as applied["db"].status.conditions use estimateDynamicPlatformNodeSize (100).
+//  5. DeclType tree walk. Walk e.rootTypes[root] with walkDeclType, compute the bound with
+//     estimateDeclTypeNodeSize, and record MissingBounds when a schema field lacks a bound.
 func (e *declTypeCostEstimator) EstimateSize(element checker.AstNode) *checker.SizeEstimate {
 	if element == nil {
 		return nil
 	}
 
-	// Step 1: recover the full path when cel-go dropped or truncated it (e.g. dyn(parameters).hosts).
+	// Step 1: recover the full path when cel-go dropped or truncated it.
 	path := e.resolveNodePath(element)
-	// Step 2: no variable path at all (intermediate comprehension or function call result).
+	// Step 2: handle unpathed intermediate results.
 	if len(path) == 0 {
 		return estimateUnpathedNodeSize(element)
 	}
 
-	// Step 3: post-render resource.* inspects rendered manifests, not input schemas.
+	// Step 3: post-render resource.* inspects rendered manifests rather than input schemas.
 	root := path[0]
 	if root == rootResource {
 		return estimateResourceNodeSize(path, element.Type())
@@ -206,13 +203,13 @@ func (e *declTypeCostEstimator) EstimateSize(element checker.AstNode) *checker.S
 		return stringSizeOrNil(element.Type())
 	}
 
-	// Step 4: walk the DeclType tree; handle dynamic subtrees under externalRefs / applied.
+	// Step 4: walk the DeclType tree and handle dynamic subtrees under externalRefs and applied.
 	targetNode := walkDeclType(rootType, path[1:])
 	if (root == "externalRefs" || root == "applied") && isDynDeclType(targetNode) {
 		return estimateDynamicPlatformNodeSize(element.Type())
 	}
 
-	// Step 5: common path for parameters.*, environmentConfigs.*, workload.*, metadata.*, dataplane.*.
+	// Step 5: resolve bounds for parameters, environmentConfigs, workload, metadata, and dataplane.
 	schemaRoot := e.isSchemaRoot(root)
 	size := estimateDeclTypeNodeSize(schemaRoot, targetNode, element.Type())
 	if e.recorder != nil && size != nil && schemaRoot {
@@ -223,13 +220,12 @@ func (e *declTypeCostEstimator) EstimateSize(element checker.AstNode) *checker.S
 	return size
 }
 
-// estimateUnpathedNodeSize handles AST nodes that have no variable path (len(path) == 0):
-//   - If cel-go already propagated a ComputedSize (for example, .filter() and .map() both have
-//     AccuInit = [] so cel-go's costComprehension sets ComputedSize = rangeCnt), return it as-is.
-//   - If the node is a string, fall back to assumedStringLength (253 chars).
-//   - For any other unpathed list or map with no ComputedSize (such as oc_merge over an unbounded
-//     map, or cel.bind(a, metadata.annotations, a)), return nil so cel-go fails closed to
-//     math.MaxUint64 instead of shrinking an unbounded collection to 2,500.
+// estimateUnpathedNodeSize handles AST nodes that have no variable path.
+//   - If cel-go already set ComputedSize, such as from .filter() or .map(), return it.
+//   - If the node is a string, return assumedStringLength (253 characters).
+//   - For any other unpathed list or map without ComputedSize, such as oc_merge over an
+//     unbounded map or cel.bind(a, metadata.annotations, a), return nil so cel-go charges
+//     math.MaxUint64 instead of capping an unbounded collection at 2,500.
 func estimateUnpathedNodeSize(element checker.AstNode) *checker.SizeEstimate {
 	if cs := element.ComputedSize(); cs != nil {
 		return cs
@@ -262,8 +258,8 @@ func isResourceAnnotationValue(path []string) bool {
 	return len(path) >= 4 && path[1] == "metadata" && path[2] == "annotations"
 }
 
-// estimateDynamicPlatformNodeSize bounds dynamic fields inside platform-bounded objects
-// (e.g., externalRefs['id'].spec.data or applied['id'].status.conditions).
+// estimateDynamicPlatformNodeSize bounds dynamic fields inside platform-bounded objects,
+// such as externalRefs['id'].spec.data or applied['id'].status.conditions.
 func estimateDynamicPlatformNodeSize(t *types.Type) *checker.SizeEstimate {
 	if size := stringSizeOrNil(t); size != nil {
 		return size
@@ -278,20 +274,19 @@ func isDynDeclType(node *apiservercel.DeclType) bool {
 	return node == apiservercel.DynType || (node.CelType() != nil && node.CelType().Kind() == types.DynKind)
 }
 
-// estimateDeclTypeNodeSize turns a resolved DeclType node into a SizeEstimate using 4 rules:
+// estimateDeclTypeNodeSize converts a DeclType node into a SizeEstimate using four rules:
 //
-//  1. Explicit bound (node.MaxElements > 0): use the declared bound, clamped to the 3 MiB
-//     kube-apiserver request body limit (maxDeclaredObjectSizeBytes) so absurd schema values
-//     like maxItems: 999999999 stay physically grounded. Single annotation values also hit
-//     this branch because reflect.go sets their ElemType to MaxAnnotationValueLength (256 KiB).
-//  2. Platform root with no bound (!isSchemaRoot): strings default to 253 chars (Kubernetes
-//     name length); unbounded maps/lists (e.g. Workflow metadata.labels) return nil so cel-go
-//     prices iteration as math.MaxUint64.
-//  3. Schema root that is DynType (untyped {} or additionalProperties: true): if the CEL
-//     expression typed the access as string, assume the 1.5 MiB string ceiling (DefaultMaxLength)
-//     instead of shrinking to 253 bytes; otherwise return nil (fail closed).
-//  4. Schema root with omitted bound (MaxElements == 0): assume the worst-case number of
-//     elements/characters that can physically fit inside a 1.5 MiB etcd object (MaxObjectSizeBytes).
+//  1. Explicit bound (node.MaxElements > 0). Use the declared bound clamped to
+//     maxDeclaredObjectSizeBytes (3 MiB, kube-apiserver's request body limit). Single
+//     annotation values also use this branch because reflect.go sets their ElemType to
+//     MaxAnnotationValueLength (256 KiB).
+//  2. Platform root with no bound. Strings default to 253 characters, while unbounded
+//     maps and lists such as Workflow metadata.labels return nil so cel-go charges math.MaxUint64.
+//  3. Schema root of DynType (untyped object or additionalProperties: true). If CEL typed
+//     the access as string, return DefaultMaxLength (1.5 MiB) instead of 253 bytes.
+//     Otherwise return nil.
+//  4. Schema root with omitted bound (MaxElements == 0). Return the maximum number of
+//     elements or characters that fit in a 1.5 MiB etcd object (MaxObjectSizeBytes).
 func estimateDeclTypeNodeSize(isSchemaRoot bool, node *apiservercel.DeclType, elemType *types.Type) *checker.SizeEstimate {
 	if node == nil {
 		return nil
@@ -331,8 +326,8 @@ func estimatePlatformNodeSize(node *apiservercel.DeclType) *checker.SizeEstimate
 	return nil
 }
 
-// walkDeclType follows path down from node and returns the type it lands on, or nil if a
-// segment cannot be resolved. Segments are object field names, except for synthetic ones.
+// walkDeclType follows path from node and returns the resolved type, or nil if any segment
+// cannot be resolved. Segments are object field names or synthetic collection markers.
 func walkDeclType(node *apiservercel.DeclType, path []string) *apiservercel.DeclType {
 	for _, segment := range path {
 		node = stepDeclType(node, segment)
@@ -344,12 +339,11 @@ func walkDeclType(node *apiservercel.DeclType, path []string) *apiservercel.Decl
 }
 
 // stepDeclType advances one path segment down a DeclType tree:
-//   - DynType stays DynType for any child access (e.g. untypedObj.a.b).
-//   - "@items" / "@values" step into a list's element type or a map's value type (synthetic
-//     segments inserted by cel-go for indexing and comprehensions, or by extractExprPath).
-//   - "@keys" / "@indices" step into a map's key type.
-//   - Any other segment looks up a named struct/object field first, and falls back to ElemType
-//     when stepping into a map with a literal string key (e.g. metadata.annotations["foo"]).
+//   - DynType stays DynType for any child access, such as untypedObj.a.b.
+//   - "@items" and "@values" step into a list's element type or a map's value type.
+//   - "@keys" and "@indices" step into a map's key type.
+//   - Any other segment looks up a named field first, and falls back to ElemType when
+//     stepping into a map with a literal string key such as metadata.annotations["foo"].
 func stepDeclType(node *apiservercel.DeclType, segment string) *apiservercel.DeclType {
 	if node == nil {
 		return nil
@@ -553,9 +547,8 @@ const maxStringExprDepth = 16
 
 const fnOrValue = "orValue"
 
-// EstimateCallCost prices the OpenChoreo oc_* functions and add_string fallback.
-// Standard cel-go/ext functions (distinct, flatten, split, join, sort, sets.*, etc.)
-// are priced by cel-go's built-in extension estimators via env.EstimateCost.
+// EstimateCallCost computes costs for OpenChoreo oc_* functions, optional helpers, and add_string.
+// Standard cel-go extension functions are handled by cel-go's built-in estimators.
 func (e *declTypeCostEstimator) EstimateCallCost(function, overloadID string, target *checker.AstNode, args []checker.AstNode) *checker.CallEstimate {
 	switch function {
 	case "oc_hash":
@@ -584,23 +577,37 @@ func (e *declTypeCostEstimator) EstimateCallCost(function, overloadID string, ta
 		return callEstimate(1, 0, 0)
 
 	case "_+_":
-		return estimateStringConcat(overloadID, args)
+		return e.estimateStringConcat(overloadID, args)
 
 	case operators.OptSelect:
 		return e.estimateOptionalSelect(args)
 
 	case fnOrValue:
 		return estimateOrValue(target, args)
+
+	case "or":
+		return estimateOrValue(target, args)
+
+	case "value":
+		return estimateOptionalValue(target)
+
+	case "string":
+		return e.estimateStringConv(args)
+
+	case operators.Equals, operators.NotEquals:
+		if len(args) == 2 && isTypeVal(args[0]) && isTypeVal(args[1]) {
+			return callEstimate(1, 0, 0)
+		}
 	}
 
 	return nil
 }
 
-// estimateOptionalSelect prices optional field access `a.?b` (operator `_?._`).
-// Without this hook, cel-go treats `_?._` as a generic call with ResultSize = nil, so
-// `parameters.?items.orValue([]).map(...)` would lose `parameters.items`'s schema bound.
-// We reconstruct the full path (basePath + fieldName), look up its real size via EstimateSize,
-// and attach that as ResultSize so downstream .orValue() and .map() see the true bound.
+// estimateOptionalSelect computes the cost and result size of optional field access `a.?b`.
+// Without this hook, cel-go returns ResultSize = nil for `_?._`, so
+// `parameters.?items.orValue([]).map(...)` would lose the schema bound on parameters.items.
+// This method reconstructs basePath + fieldName, looks up its size with EstimateSize,
+// and attaches that ResultSize for downstream .orValue() and .map() calls.
 func (e *declTypeCostEstimator) estimateOptionalSelect(args []checker.AstNode) *checker.CallEstimate {
 	if len(args) != 2 || args[1].Expr() == nil || args[1].Expr().Kind() != celast.LiteralKind {
 		return nil
@@ -621,10 +628,9 @@ func (e *declTypeCostEstimator) estimateOptionalSelect(args []checker.AstNode) *
 	}
 }
 
-// estimateOrValue prices `opt.orValue(fallback)`.
-// The result can be as large as whichever branch is bigger: max(opt, fallback).
-// If the optional target itself has unknown size (nil), we intentionally leave ResultSize nil
-// so `orValue([])` can never shrink an unbounded optional collection down to 0.
+// estimateOrValue computes the cost and result size of `opt.orValue(fallback)`.
+// The result size is max(opt, fallback). When the optional target has unknown size (nil),
+// ResultSize stays nil so `orValue([])` cannot reduce an unbounded collection to 0.
 func estimateOrValue(target *checker.AstNode, args []checker.AstNode) *checker.CallEstimate {
 	if target == nil || len(args) != 1 {
 		return nil
@@ -640,12 +646,42 @@ func estimateOrValue(target *checker.AstNode, args []checker.AstNode) *checker.C
 	return callEstimate(1, 0, maxVal)
 }
 
-// estimateMerge prices `oc_merge(a, b)` (variadic calls expand into nested binary calls).
-// At runtime, oc_merge copies every key from both maps, costing 1 + len(a) + len(b).
-// If either operand has unknown size (nil), we explicitly charge math.MaxUint64 (and leave
-// ResultSize nil) so cel-go fails closed instead of falling back to its O(1) custom-call default.
+func isTypeVal(arg checker.AstNode) bool {
+	return arg.Type() != nil && arg.Type().Kind() == types.TypeKind
+}
+
+// estimateStringConv prices `string(x)` when `x` is a dyn node (e.g. a bounded oneOf union).
+// cel-go's built-in sizeOrUnknown skips EstimateSize for dyn arguments, causing BytesToString
+// to charge math.MaxUint64/10 even when the schema bounds x. If EstimateSize returns nil,
+// we return nil so cel-go fails closed.
+func (e *declTypeCostEstimator) estimateStringConv(args []checker.AstNode) *checker.CallEstimate {
+	if len(args) != 1 || args[0].Type() == nil || args[0].Type().Kind() != types.DynKind {
+		return nil
+	}
+	sz := e.EstimateSize(args[0])
+	if sz == nil {
+		return nil
+	}
+	return callEstimate(satAdd(1, traversalCost(sz.Max)), 0, sz.Max)
+}
+
+// estimateOptionalValue computes the cost of `opt.value()`, which optMap and optFlatMap
+// also emit, and forwards the target's ComputedSize to downstream comprehensions.
+func estimateOptionalValue(target *checker.AstNode) *checker.CallEstimate {
+	if target == nil {
+		return nil
+	}
+	return &checker.CallEstimate{
+		CostEstimate: checker.FixedCostEstimate(1),
+		ResultSize:   (*target).ComputedSize(),
+	}
+}
+
+// estimateMerge computes the cost of `oc_merge(a, b)`. Variadic calls expand into nested
+// binary calls. At runtime, oc_merge copies every key from both maps, costing 1 + len(a) + len(b).
+// If either operand has unknown size or is not a map, this returns math.MaxUint64 and nil ResultSize.
 func estimateMerge(args []checker.AstNode) *checker.CallEstimate {
-	if len(args) < 2 || args[0].ComputedSize() == nil || args[1].ComputedSize() == nil {
+	if len(args) < 2 || !isBoundedMapArg(args[0]) || !isBoundedMapArg(args[1]) {
 		return &checker.CallEstimate{
 			CostEstimate: checker.CostEstimate{Min: 1, Max: math.MaxUint64},
 		}
@@ -654,31 +690,52 @@ func estimateMerge(args []checker.AstNode) *checker.CallEstimate {
 	return callEstimate(satAdd(1, sum), 0, sum)
 }
 
-// estimateStringConcat prices string concatenation `a + b` (overload `add_string`).
-// Unknown operands fall back to DefaultMaxLength (1.5 MiB - 2). The result size
-// `resSize = satAdd(a, b)` is not clamped back to 1.5 MiB so exponential doubling chains
-// (s1 = s + s, s2 = s1 + s1, ...) keep growing and breach the expression cost limit.
-func estimateStringConcat(overloadID string, args []checker.AstNode) *checker.CallEstimate {
+func isBoundedMapArg(arg checker.AstNode) bool {
+	if arg.ComputedSize() == nil {
+		return false
+	}
+	t := arg.Type()
+	return t != nil && t.Kind() == types.MapKind
+}
+
+// estimateStringConcat computes the cost of string concatenation `a + b` (add_string).
+// Unknown operands fall back to DefaultMaxLength. The result size satAdd(a, b) is not
+// clamped to 1.5 MiB so repeated doubling chains grow past the expression cost limit.
+func (e *declTypeCostEstimator) estimateStringConcat(overloadID string, args []checker.AstNode) *checker.CallEstimate {
 	if overloadID != "add_string" {
 		return nil
 	}
-	a := argSizeMax(args, 0, DefaultMaxLength)
-	b := argSizeMax(args, 1, DefaultMaxLength)
+	a := e.argStringSizeMax(args, 0, DefaultMaxLength)
+	b := e.argStringSizeMax(args, 1, DefaultMaxLength)
 	resSize := satAdd(a, b)
 	return callEstimate(satAdd(1, traversalCost(resSize)), 0, resSize)
 }
 
-// nameCallEstimate prices oc_generate_name / oc_dns_label: the input is traversed once, and the
-// result is truncated to maxResult. List arguments (variadic macro expansions or list parameters)
-// resolve each element's schema/platform byte bound instead of using a flat 1024-byte assumption.
+func (e *declTypeCostEstimator) argStringSizeMax(args []checker.AstNode, idx int, fallback uint64) uint64 {
+	if idx < len(args) {
+		if sz := args[idx].ComputedSize(); sz != nil {
+			return sz.Max
+		}
+		if expr := args[idx].Expr(); expr != nil && expr.Kind() == celast.IdentKind {
+			if b, ok := e.iterVarStringBounds[expr.AsIdent()]; ok {
+				return b
+			}
+		}
+	}
+	return fallback
+}
+
+// nameCallEstimate computes the cost of oc_generate_name and oc_dns_label.
+// The call traverses its input once and truncates the result to maxResult.
+// List arguments resolve each element's schema or platform byte bound.
 func (e *declTypeCostEstimator) nameCallEstimate(args []checker.AstNode, maxResult uint64) *checker.CallEstimate {
 	bytes := e.nameInputBytes(args)
 	return callEstimate(satAdd(satAdd(1, bytes), traversalCost(bytes)), 0, min(bytes, maxResult))
 }
 
-// estimateJoinCall prices list.join(sep): joins list elements with sep, charging
-// 1 + traversalCost(resSize) and propagating resSize so downstream oc_hash(tags.join(","))
-// sees the worst-case joined string length.
+// estimateJoinCall computes the cost of list.join(sep).
+// It charges 1 + traversalCost(resSize) and sets ResultSize to resSize so downstream calls
+// such as oc_hash(tags.join(",")) receive the worst-case joined string length.
 func (e *declTypeCostEstimator) estimateJoinCall(target *checker.AstNode, args []checker.AstNode) *checker.CallEstimate {
 	if target == nil {
 		return nil
@@ -697,7 +754,8 @@ func (e *declTypeCostEstimator) estimateJoinCall(target *checker.AstNode, args [
 	return callEstimate(satAdd(1, traversalCost(bytes)), 0, bytes)
 }
 
-// ocHashEstimate prices oc_hash: hashes every byte of its input; the result is a fixed 8 bytes.
+// ocHashEstimate computes the cost of oc_hash, which hashes every byte of its input
+// and returns an 8-byte hex string.
 func (e *declTypeCostEstimator) ocHashEstimate(args []checker.AstNode) *checker.CallEstimate {
 	bytes := DefaultMaxLength
 	if len(args) > 0 {
@@ -726,6 +784,11 @@ func (e *declTypeCostEstimator) stringArgBytes(arg checker.AstNode) uint64 {
 	if b, ok := e.estimatePathStringBytes(e.resolveNodePath(arg)); ok {
 		return b
 	}
+	if expr := arg.Expr(); expr != nil && expr.Kind() == celast.IdentKind {
+		if b, ok := e.iterVarStringBounds[expr.AsIdent()]; ok {
+			return b
+		}
+	}
 	if expr := arg.Expr(); expr != nil && expr.Kind() == celast.CallKind {
 		return e.stringArgCallBytes(arg, expr.AsCall())
 	}
@@ -733,6 +796,55 @@ func (e *declTypeCostEstimator) stringArgBytes(arg checker.AstNode) uint64 {
 		return sz.Max
 	}
 	return e.exprStringBytes(arg.Expr(), nil, 0)
+}
+
+// collectIterVarBounds walks an expression AST and records the worst-case string byte bound
+// for each comprehension iteration variable from its IterRange. When the same variable name
+// appears in multiple comprehensions, it keeps the larger bound.
+func (e *declTypeCostEstimator) collectIterVarBounds(expr celast.Expr) {
+	if expr == nil {
+		return
+	}
+	switch expr.Kind() {
+	case celast.ComprehensionKind:
+		comp := expr.AsComprehension()
+		elemBytes := e.listElemStringBytes(comp.IterRange(), 0)
+		varName := comp.IterVar()
+		if comp.IterVar2() != "" {
+			varName = comp.IterVar2()
+		}
+		if varName != "" {
+			if e.iterVarStringBounds == nil {
+				e.iterVarStringBounds = make(map[string]uint64)
+			}
+			if prev, ok := e.iterVarStringBounds[varName]; !ok || elemBytes > prev {
+				e.iterVarStringBounds[varName] = elemBytes
+			}
+		}
+		e.collectIterVarBounds(comp.IterRange())
+		e.collectIterVarBounds(comp.AccuInit())
+		e.collectIterVarBounds(comp.LoopCondition())
+		e.collectIterVarBounds(comp.LoopStep())
+		e.collectIterVarBounds(comp.Result())
+	case celast.CallKind:
+		call := expr.AsCall()
+		e.collectIterVarBounds(call.Target())
+		for _, a := range call.Args() {
+			e.collectIterVarBounds(a)
+		}
+	case celast.SelectKind:
+		e.collectIterVarBounds(expr.AsSelect().Operand())
+	case celast.ListKind:
+		for _, el := range expr.AsList().Elements() {
+			e.collectIterVarBounds(el)
+		}
+	case celast.MapKind:
+		for _, entry := range expr.AsMap().Entries() {
+			me := entry.AsMapEntry()
+			e.collectIterVarBounds(me.Key())
+			e.collectIterVarBounds(me.Value())
+		}
+	}
 }
 
 func (e *declTypeCostEstimator) stringArgCallBytes(arg checker.AstNode, call celast.CallExpr) uint64 {
@@ -761,11 +873,11 @@ func (e *declTypeCostEstimator) isKnownRoot(root string) bool {
 }
 
 // listArgStringBytes computes the worst-case total string bytes across a list passed to
-// oc_generate_name / oc_dns_label / join:
-//   - List literal (e.g. `[metadata.name, parameters.suffix]`, including variadic macro expansion):
-//     sums each element's exact string bound via exprStringBytes.
-//   - Non-literal list: resolves the list's max element count from ComputedSize() or EstimateSize()
-//     (failing closed to math.MaxUint64 if unbounded) and multiplies by listElemStringBytes.
+// oc_generate_name, oc_dns_label, or join:
+//   - For a list literal such as [metadata.name, parameters.suffix], it sums each element's
+//     string bound with exprStringBytes.
+//   - For a non-literal list, it reads the element count from ComputedSize or EstimateSize
+//     (returning math.MaxUint64 if unbounded) and multiplies by listElemStringBytes.
 func (e *declTypeCostEstimator) listArgStringBytes(arg checker.AstNode) uint64 {
 	if expr := arg.Expr(); expr != nil && expr.Kind() == celast.ListKind {
 		var sum uint64
@@ -911,6 +1023,9 @@ func (e *declTypeCostEstimator) identStringBytes(name string, varBytes map[strin
 	if b, ok := varBytes[name]; ok {
 		return b
 	}
+	if b, ok := e.iterVarStringBounds[name]; ok {
+		return b
+	}
 	if b, ok := e.estimatePathStringBytes([]string{name}); ok {
 		return b
 	}
@@ -982,23 +1097,22 @@ func fixedOutputStringBytes(fn string) uint64 {
 	}
 }
 
-// extractExprPath recovers a DeclType root path from a raw celast.Expr by walking backwards
-// from the outermost AST node to the root identifier and reversing the collected segments.
+// extractExprPath recovers a DeclType root path from a raw celast.Expr by walking from the
+// outermost AST node to the root identifier and reversing the collected segments.
 //
-// It exists for two situations where cel-go's checker.AstNode.Path() is missing or incomplete:
-//   - Raw AST elements inside list literals (exprStringBytes) have no AstNode wrapper at all.
-//   - Call wrappers break cel-go's built-in path tracking: for example, `dyn(parameters).hosts`
-//     arrives from cel-go with a truncated path `["hosts"]`, and chained optional selects like
-//     `parameters.?nested.?items` arrive with an empty path.
+// It handles two cases where checker.AstNode.Path() is missing or truncated:
+//   - Raw AST elements inside list literals have no AstNode wrapper.
+//   - Call wrappers break cel-go's path tracking. For example, dyn(parameters).hosts has a
+//     truncated path ["hosts"], and chained optional selects such as parameters.?nested.?items
+//     have an empty path.
 //
-// Supported AST shapes (anything else returns nil so the caller fails closed):
-//   - Ident (`parameters`)                 -> ["parameters"]
-//   - Select (`a.b`)                       -> appends "b", continues into `a`
-//   - `dyn(x)` (non-member call)           -> transparent unwrap, continues into `x`
-//   - Optional select (`a.?b`)             -> appends literal "b", continues into `a`
-//   - Index / optional index (`a[k]`, `a[?k]`):
-//     string literal key -> appends that key (works for both object fields and map lookups);
-//     integer or dynamic index -> appends "@items" (steps into ElemType in stepDeclType).
+// Supported AST shapes (any other shape returns nil):
+//   - Ident (`parameters`) returns ["parameters"].
+//   - Select (`a.b`) appends "b" and continues into `a`.
+//   - Non-member `dyn(x)` unwraps `dyn` and continues into `x`.
+//   - Optional select (`a.?b`) appends literal "b" and continues into `a`.
+//   - Index or optional index (`a[k]`, `a[?k]`) appends a string literal key, or appends
+//     "@items" for an integer or dynamic index.
 func extractExprPath(expr celast.Expr) []string {
 	var rev []string
 	for expr != nil {
@@ -1055,21 +1169,13 @@ func callEstimate(maxCost, minResult, maxResult uint64) *checker.CallEstimate {
 	}
 }
 
-// argSizeMax returns the statically computed max size of args[i], or fallback if unknown.
-func argSizeMax(args []checker.AstNode, i int, fallback uint64) uint64 {
-	if i < len(args) && args[i].ComputedSize() != nil {
-		return args[i].ComputedSize().Max
-	}
-	return fallback
-}
-
-// traversalCost is cel-go's charge for traversing n bytes of a string: ceil(0.1 * n).
+// traversalCost returns cel-go's charge for traversing n bytes of a string, ceil(0.1 * n).
 func traversalCost(n uint64) uint64 {
 	return uint64(math.Ceil(float64(n) * stringTraversalCostFactor))
 }
 
-// EnvOptions returns the cel.EnvOption installing static cost overrides (list_distinct,
-// list_join, list_join_string) that must be applied after ext.Lists and ext.Strings on the cel.Env.
+// EnvOptions returns a cel.EnvOption that installs static cost overrides for list_distinct,
+// list_join, and list_join_string. Apply it after ext.Lists and ext.Strings on the cel.Env.
 func EnvOptions() cel.EnvOption {
 	return cel.CostEstimatorOptions(
 		distinctCostOption(),
@@ -1078,18 +1184,19 @@ func EnvOptions() cel.EnvOption {
 	)
 }
 
-// joinCostOption overrides ext.Strings's list_join / list_join_string estimators, which assume
-// every list element has length 1, so joins route through declTypeCostEstimator.estimateJoinCall
-// and propagate real element byte bounds to downstream calls such as oc_hash.
+// joinCostOption overrides ext.Strings's list_join and list_join_string estimators, which
+// assume every list element has length 1. Joins instead run through
+// declTypeCostEstimator.estimateJoinCall so downstream calls such as oc_hash receive actual
+// element byte bounds.
 func joinCostOption(overloadID string) checker.CostOption {
 	return checker.OverloadCostEstimate(overloadID, func(estimator checker.CostEstimator, target *checker.AstNode, args []checker.AstNode) *checker.CallEstimate {
 		return estimator.EstimateCallCost("join", overloadID, target, args)
 	})
 }
 
-// distinctCostOption overrides ext.Lists's list_distinct estimator so bounded intermediate lists
-// (e.g. [a, b].filter(...).map(...).distinct()) use their propagated ComputedSize instead of
-// saturating to MaxUint64; unknown-size lists return nil to fail closed.
+// distinctCostOption overrides ext.Lists's list_distinct estimator so bounded intermediate
+// lists such as [a, b].filter(...).map(...).distinct() use their ComputedSize instead of
+// saturating to MaxUint64. Lists with unknown size return nil.
 func distinctCostOption() checker.CostOption {
 	return checker.OverloadCostEstimate("list_distinct", func(estimator checker.CostEstimator, target *checker.AstNode, _ []checker.AstNode) *checker.CallEstimate {
 		if target == nil {

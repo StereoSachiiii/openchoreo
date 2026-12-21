@@ -45,9 +45,9 @@ func newTypedAstNode(t *types.Type) checker.AstNode {
 
 // SpecEstimator accumulates worst-case CEL compute cost across a template CR spec.
 //
-// It enforces two ceilings (configured via Option):
-//   - expressionLimit: applied to each individual CEL expression and each interpolated string.
-//   - budget: applied to each resource total and the cumulative spec total returned by Result.
+// It enforces two ceilings configured through Option:
+//   - expressionLimit applies to each CEL expression and each interpolated string.
+//   - budget applies to each resource total and the cumulative spec total from Result.
 type SpecEstimator struct {
 	coster          *declTypeCostEstimator
 	expressionLimit uint64
@@ -73,8 +73,7 @@ func NewSpecEstimator(roots map[string]*apiservercel.DeclType, opts ...Option) *
 	}
 }
 
-// RecordPatchOps accumulates static patch operations (ops * multiplier, saturating at math.MaxUint64)
-// for a trait patch path.
+// RecordPatchOps adds ops * multiplier to the template patch count, saturating at math.MaxUint64.
 func (e *SpecEstimator) RecordPatchOps(path string, ops, multiplier uint64) {
 	if e.patchPath == "" && path != "" {
 		e.patchPath = path
@@ -83,12 +82,11 @@ func (e *SpecEstimator) RecordPatchOps(path string, ops, multiplier uint64) {
 }
 
 // estimateCollectionSize computes the worst-case iteration count for a forEach collection expression.
-// Instead of walking the AST by hand, it wraps the expression in `size(<expr>)` and runs cel-go's
-// checker.Cost so cel-go propagates bounds across literals, +, ternaries, comprehensions, and
-// custom functions. A thin interceptor (collectionSizeCapture) reads the computed SizeEstimate of
-// the argument passed to the outer size() call.
-// Fails closed by returning (math.MaxUint64, missing) when the expression cannot be compiled,
-// is not a list/map/dyn collection, or has no resolvable size bound.
+// It wraps the expression in size(<expr>) and runs cel-go's checker.Cost so cel-go propagates
+// bounds across literals, concatenation, ternaries, comprehensions, and custom functions.
+// collectionSizeCapture reads the SizeEstimate of the outer size() argument.
+// When the expression does not compile, is not a list, map, or dyn collection, or has no
+// resolvable bound, estimateCollectionSize returns math.MaxUint64.
 func (e *SpecEstimator) estimateCollectionSize(env *cel.Env, rawExpr string) (uint64, []MissingBound) {
 	ast, argID, ok := compileCollectionSize(env, rawExpr)
 	if !ok || e == nil || e.coster == nil {
@@ -106,9 +104,8 @@ func (e *SpecEstimator) estimateCollectionSize(env *cel.Env, rawExpr string) (ui
 	return capture.size.Max, rec.bounds
 }
 
-// compileCollectionSize compiles `size(<expr>)` and returns the AST along with the AST node ID
-// of the inner `<expr>` argument so collectionSizeCapture only captures the outer size() call
-// (ignoring any nested size() calls inside `<expr>` such as `items.filter(x, size(x) > 0)`).
+// compileCollectionSize compiles size(<expr>) and returns the AST and the node ID of <expr>
+// so collectionSizeCapture ignores nested size() calls such as items.filter(x, size(x) > 0).
 func compileCollectionSize(env *cel.Env, rawExpr string) (*cel.Ast, int64, bool) {
 	if env == nil {
 		return nil, 0, false
@@ -121,8 +118,8 @@ func compileCollectionSize(env *cel.Env, rawExpr string) (*cel.Ast, int64, bool)
 	return ast, argID, ok
 }
 
-// collectionSizeArgID extracts the argument node ID of the outer `size(<expr>)` call and
-// rejects non-collection types (e.g. strings, where size() returns character length, not items).
+// collectionSizeArgID returns the argument node ID of the outer size(<expr>) call.
+// It rejects non-collection types such as strings, where size() returns character length.
 func collectionSizeArgID(checked *celast.AST) (int64, bool) {
 	root := checked.Expr()
 	if root.Kind() != celast.CallKind || len(root.AsCall().Args()) != 1 {
@@ -174,8 +171,8 @@ func (c *collectionSizeCapture) matchesTarget(function string, args []checker.As
 	return expr != nil && expr.ID() == c.targetID
 }
 
-// resolveNodeSize prefers cel-go's already-propagated ComputedSize (for literals, +, .filter(), etc.)
-// and falls back to EstimateSize on the underlying declTypeCostEstimator for direct schema paths.
+// resolveNodeSize returns cel-go's ComputedSize when present, and falls back to
+// EstimateSize on est for schema paths.
 func resolveNodeSize(node checker.AstNode, est checker.CostEstimator) *checker.SizeEstimate {
 	if sz := node.ComputedSize(); sz != nil {
 		return sz
@@ -183,9 +180,8 @@ func resolveNodeSize(node checker.AstNode, est checker.CostEstimator) *checker.S
 	return est.EstimateSize(node)
 }
 
-// AddValidation estimates a spec-level validation rule (spec.validations / spec.preRenderValidations)
-// and records it under the synthetic "validations" resource so it receives expression-level
-// diagnostics and per-expression ratchet coverage.
+// AddValidation estimates a spec.validations or spec.preRenderValidations rule and records
+// it under the synthetic "validations" resource.
 func (e *SpecEstimator) AddValidation(env *cel.Env, fieldPath, rawExpr string) {
 	if rawExpr == "" {
 		return
@@ -196,7 +192,7 @@ func (e *SpecEstimator) AddValidation(env *cel.Env, fieldPath, rawExpr string) {
 	e.validations.AddExpr(env, fieldPath, rawExpr)
 }
 
-// Resource starts a named resource/entry within the spec (default loopBound = 1).
+// Resource starts a named resource scope with a default loop bound of 1.
 func (e *SpecEstimator) Resource(id string) *ResourceScope {
 	r := &ResourceScope{
 		id:        id,
@@ -334,9 +330,9 @@ func buildRenderCapViolation(resources []*ResourceScope, totalExpansions, forEac
 	return v
 }
 
-// estimateExpr is the single atomic CEL expression coster: unwraps ${...}, compiles against env,
-// and costs using coster. Expressions that fail to compile or cannot be costed are charged
-// math.MaxUint64 (unbounded) and reported as VerdictOverBudget.
+// estimateExpr unwraps ${...}, compiles the expression against env, and estimates its cost
+// with coster. Expressions that fail to compile or fail cost estimation receive math.MaxUint64
+// and VerdictOverBudget.
 func (e *SpecEstimator) estimateExpr(env *cel.Env, coster *declTypeCostEstimator, fieldPath, rawExpr string) ExpressionEstimate {
 	expr := UnwrapCEL(rawExpr)
 	if coster == nil {
@@ -348,6 +344,7 @@ func (e *SpecEstimator) estimateExpr(env *cel.Env, coster *declTypeCostEstimator
 	if issues != nil && issues.Err() != nil {
 		return unboundedExpressionEstimate(fieldPath, expr)
 	}
+	recCoster.collectIterVarBounds(ast.NativeRep().Expr())
 	est, err := env.EstimateCost(ast, recCoster)
 	if err != nil {
 		return unboundedExpressionEstimate(fieldPath, expr)
@@ -389,10 +386,10 @@ type ResourceScope struct {
 	bodyExprs   []ExpressionEstimate
 }
 
-// resolveForEachSource parses rawExpr, unwraps element-preserving calls/macros (.filter(),
-// .distinct(), .sort(), .sortBy(), .reverse(), and .orValue()), and walks rootTypes via
-// extractExprPath to return the collection's ElemType and its originating schema element path
-// (nil if not rooted in parameters or environmentConfigs).
+// resolveForEachSource parses rawExpr, unwraps element-preserving calls and macros
+// (.filter, .distinct, .sort, .sortBy, .reverse, .orValue), and walks rootTypes to return
+// the collection's ElemType and originating schema element path. The returned path is nil
+// when the expression is not rooted in parameters or environmentConfigs.
 func (e *SpecEstimator) resolveForEachSource(env *cel.Env, rawExpr string) (*apiservercel.DeclType, []string) {
 	if e == nil || e.coster == nil || env == nil {
 		return nil, nil
@@ -498,8 +495,8 @@ func isAccuAppendIter(expr celast.Expr, accuVar, iterVar string) bool {
 }
 
 // SetForEach evaluates a forEach collection expression, records its loop bound and expression
-// cost on this resource, and binds the loop variable onto a child coster for body expressions.
-// Returns the worst-case loop bound (1 if rawExpr is empty, math.MaxUint64 if unbounded).
+// cost on this resource, and binds the loop variable on a child coster for body expressions.
+// It returns 1 when rawExpr is empty, or math.MaxUint64 when the loop is unbounded.
 func (r *ResourceScope) SetForEach(
 	env *cel.Env,
 	fieldPath, rawExpr, varName string,
@@ -523,21 +520,23 @@ func (r *ResourceScope) SetForEach(
 }
 
 func (r *ResourceScope) bindLoopVar(env *cel.Env, inner, varName string, varType *apiservercel.DeclType) {
-	// Preserve schema element bounds (e.g. list<string> maxLength, list<list<T>> maxItems)
-	// when the caller's inferred type is nil or an unbounded DeclType of the same kind
-	// (without overwriting a MapEntry struct wrapper on map forEach).
+	// Preserve schema element bounds such as list<string> maxLength or list<list<T>> maxItems
+	// when varType is nil or an unbounded DeclType of the same kind, without overwriting a
+	// MapEntry wrapper on a map forEach.
 	elemDT, elemSchemaPath := r.est.resolveForEachSource(env, inner)
 	if elemDT != nil {
 		if varType == nil || (varType.MaxElements == 0 && elemDT.MaxElements > 0 && sameCELKind(varType, elemDT)) {
 			varType = elemDT
+		} else if varType.TypeName() == "MapEntry" {
+			varType = bindMapEntryValueType(varType, elemDT)
 		}
 	}
 	if varName == "" {
 		varName = "item"
 	}
 	if varType == nil {
-		// Unresolvable derived forEach source: bind as DynType rather than leaving
-		// rootTypes[varName] nil (which would shrink loop-var strings to 253 B).
+		// Bind unresolvable forEach sources as DynType instead of leaving rootTypes[varName] nil,
+		// which would fall back to 253 bytes for loop-variable strings.
 		r.coster = r.est.coster.withRootType(varName, apiservercel.DynType, nil)
 		return
 	}
@@ -549,7 +548,20 @@ func sameCELKind(a, b *apiservercel.DeclType) bool {
 	return ac != nil && bc != nil && ac.Kind() == bc.Kind()
 }
 
-// AddWhen adds an unlooped precondition (includeWhen / when).
+func bindMapEntryValueType(mapEntry, elemDT *apiservercel.DeclType) *apiservercel.DeclType {
+	valField, ok := mapEntry.Fields["value"]
+	if !ok || valField == nil || !isDynDeclType(valField.Type) {
+		return mapEntry
+	}
+	fields := make(map[string]*apiservercel.DeclField, len(mapEntry.Fields))
+	for k, v := range mapEntry.Fields {
+		fields[k] = v
+	}
+	fields["value"] = apiservercel.NewDeclField("value", elemDT, valField.Required, nil, nil)
+	return apiservercel.NewObjectType("MapEntry", fields)
+}
+
+// AddWhen adds an unlooped includeWhen or when precondition.
 func (r *ResourceScope) AddWhen(env *cel.Env, fieldPath, rawExpr string) {
 	if rawExpr == "" {
 		return
@@ -568,8 +580,8 @@ func (r *ResourceScope) AddExpr(env *cel.Env, fieldPath, rawExpr string) {
 	r.bodyExprs = append(r.bodyExprs, est)
 }
 
-// AddTemplatedString walks a string that may contain one or more ${...} CEL expressions
-// (e.g. a JSONPatch operation path with interpolated segments) and adds any discovered expressions to the resource body.
+// AddTemplatedString walks a string that may contain ${...} CEL expressions, such as a
+// JSONPatch path, and adds each discovered expression to the resource body.
 func (r *ResourceScope) AddTemplatedString(env *cel.Env, fieldPath, s string) {
 	if s == "" {
 		return
@@ -650,7 +662,7 @@ func (r *ResourceScope) violations(rEst ResourceEstimate, exprLimit uint64) []Vi
 	return viols
 }
 
-// templateWalker carries the fixed inputs and collected output of a single JSON template walk.
+// templateWalker holds the inputs and collected estimates for one JSON template walk.
 type templateWalker struct {
 	est    *SpecEstimator
 	env    *cel.Env
@@ -674,11 +686,9 @@ func (w *templateWalker) estimate(expr, path string) ExpressionEstimate {
 }
 
 // walkString estimates the CEL expressions embedded in a string value.
-//
-//   - "${expr}" (the whole string is one expression) yields that expression's estimate.
-//   - "prefix ${a} middle ${b}" (interpolation) yields one combined estimate whose cost
-//     is the sum of the inner expressions plus InterpolationBaseCharge per expression,
-//     checked against the per-expression limit.
+// A standalone "${expr}" yields that expression's estimate.
+// An interpolated string such as "prefix ${a} middle ${b}" yields one combined estimate
+// equal to the sum of inner costs plus InterpolationBaseCharge per expression.
 func (w *templateWalker) walkString(s, path string) {
 	matches, err := template.FindCELExpressions(s)
 	if err != nil {
@@ -714,8 +724,8 @@ func (w *templateWalker) walkString(s, path string) {
 	})
 }
 
-// walkMap estimates CEL expressions in map keys (e.g. "${name}": value) and recurses into values.
-// Keys are visited in sorted order so the resulting estimates are deterministic.
+// walkMap estimates CEL expressions in map keys such as "${name}" and recurses into values
+// in sorted key order for deterministic output.
 func (w *templateWalker) walkMap(m map[string]any, path string) {
 	for _, key := range slices.Sorted(maps.Keys(m)) {
 		if strings.Contains(key, "${") {
@@ -740,9 +750,8 @@ func unboundedExpressionEstimate(fieldPath, expr string) ExpressionEstimate {
 	}
 }
 
-// ItemPath returns the field path of a list item: "<list>[<key>]" when key is set,
-// otherwise "<list>[<index>]". For example ItemPath("spec.resources", 0, "db") is
-// "spec.resources[db]" and ItemPath("spec.resources", 0, "") is "spec.resources[0]".
+// ItemPath returns "<list>[<key>]" when key is non-empty, or "<list>[<index>]" otherwise.
+// For example, ItemPath("spec.resources", 0, "db") returns "spec.resources[db]".
 func ItemPath(list string, index int, key string) string {
 	if key != "" {
 		return fmt.Sprintf("%s[%s]", list, key)
