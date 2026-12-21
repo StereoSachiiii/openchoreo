@@ -38,7 +38,7 @@ webhooks close that feedback loop by computing a static worst-case cost estimate
 
 ```mermaid
 flowchart LR
-    A["1. Admission Webhook<br/>(Static Worst-Case Cost)"] --> B["2. Universal Non-Increasing Ratchet<br/>(Safe Updates & Migrations)"] --> C["3. Runtime Metering<br/>(1M Per-Expr & Fan-Out Caps)"]
+    A["1. Admission Webhook<br/>(Static Worst-Case Cost)"] --> B["2. Universal Non-Increasing Ratchet<br/>(Safe Updates & Migrations)"] --> C["3. Runtime Metering<br/>(2M Per-Expr & Fan-Out Caps)"]
 ```
 
 ### Why static cost estimation instead of schema-only caps
@@ -436,7 +436,7 @@ To make a new `*Type` CRD (for example, `ProjectType` / `ClusterProjectType`) co
 3. **Wire the validating admission webhook (`internal/webhook/<kind>/webhook.go`):**
    - Accept `opts ...cost.Option` in `Setup*WebhookWithManager` and `NewValidator`, storing `cost.NewWebhookCostChecker(opts...)`.
    - In `ValidateCreate`, run structural and CEL syntax validation first, then call `v.costChecker.CheckCreate(...)`.
-   - In `ValidateUpdate`, validate `newObj`, bypass cost checks on metadata-only updates (`equality.Semantic.DeepEqual(old.Spec, new.Spec) && cost.MetadataChanged(old, new)`), and call `v.costChecker.CheckUpdate(...)` with lazy `schemautil.ExtractSchemasStrict` on `oldObj`.
+   - In `ValidateUpdate`, return `nil, nil` early for terminating metadata-only updates (`!newObj.DeletionTimestamp.IsZero() && equality.Semantic.DeepEqual(old.Spec, new.Spec)`), validate `newObj`, bypass cost checks when `equality.Semantic.DeepEqual(old.Spec, new.Spec)`, and call `v.costChecker.CheckUpdate(...)` with lazy `schemautil.ExtractSchemasStrict` on `oldObj`.
 4. **Register in `cmd/main.go`:** Wrap `Setup*WebhookWithManager` with `withCost(...)`.
 5. **Wire runtime guards:** Pass `template.WithLimits(p.celLimits)` when constructing the pipeline's `template.Engine`, attach `template.WithForEachBudget` in `Render` if the kind supports `forEach`, and attach `template.WithReconcileBudget` in the reconciler.
 6. **Add guardrail test coverage:** Register the new kind in `TestAllDomainCostEstimators_Contract` (`internal/validation/cost/domain_contract_test.go`) and `TestAllTemplateWebhooks_CostWiringGuardrail` (`internal/webhook/cost_wiring_test.go`).
@@ -465,19 +465,21 @@ To make a new `*Type` CRD (for example, `ProjectType` / `ClusterProjectType`) co
   accept `context.Context`, so a timed-out evaluation keeps running and holding its semaphore
   slot until completion. The per-webhook cap (`2` slots inside the `4`-slot pod pool) prevents
   one saturated template kind from starving other kinds.
-- **UPDATE ratchet simultaneous shift + edit:** `Regressions` matches violations in 3 passes
+- **UPDATE ratchet simultaneous shift + edit:** `Regressions` matches violations in 4 passes
   (exact `(Key, Expression)`, shifted identical expression within the same resource/section
-  1-to-1, then exact `Key`), so inserting or reordering items ahead of unchanged legacy
-  over-budget expressions does not trigger false regressions. Simultaneously shifting an item's
-  list index *and* rewriting its expression text in the same update is still treated as a new
-  violation.
+  matching exact `Actual` first then remaining 1-to-1, and finally exact `Key`), so inserting
+  or reordering items ahead of unchanged legacy over-budget expressions does not trigger false
+  regressions. Simultaneously shifting an item's list index *and* rewriting its expression text
+  in the same update is still treated as a new violation.
 - **Cumulative render budget equals single-expression limit (`budgetFactor = 1`):** Defaulting
   `DefaultCELBudgetFactor = 1` keeps the cumulative render budget aligned with the `2,000,000`
   runtime budget, which means a template with many moderate expressions (for example, 15 × 150k)
   can breach `TOTAL_BUDGET` even though no single expression exceeds `2,000,000`. Operators can
   raise `celBudgetFactor` / `CEL_BUDGET_FACTOR` if warn-mode telemetry shows legitimate
   multi-resource templates hitting it.
-- **Metadata-only updates on legacy invalid CRs:** Template `ValidateUpdate` webhooks preserve
-  existing validation order and run schema/CEL validation before the `DeepEqual(old.Spec,
-  new.Spec)` cost short-circuit; metadata-only updates (labels, annotations, finalizers) on
-  already-stored invalid templates therefore continue returning `422 Invalid`.
+- **Metadata-only updates on legacy invalid CRs:** For non-terminating updates, template
+  `ValidateUpdate` webhooks preserve existing validation order and run schema/CEL validation
+  before the `DeepEqual(old.Spec, new.Spec)` cost short-circuit; metadata-only updates (labels,
+  annotations) on already-stored invalid templates therefore continue returning `422 Invalid`.
+  Terminating updates (`!newObj.DeletionTimestamp.IsZero()`) with unchanged `.spec` bypass
+  validation so finalizer removal never stalls in `Terminating`.
