@@ -111,9 +111,13 @@ func applyCompositionNodeBounds(s *apiextschema.Structural, dt *apiservercel.Dec
 			maxBound = *vv.MaxProperties
 		}
 	default:
-		for _, p := range []*int64{vv.MaxItems, vv.MaxProperties, vv.MaxLength} {
-			if p != nil && *p > maxBound {
-				maxBound = *p
+		if hasUnboundedCompositionBranch(vv) {
+			maxBound = 0
+		} else {
+			for _, p := range []*int64{vv.MaxItems, vv.MaxProperties, vv.MaxLength} {
+				if p != nil && *p > maxBound {
+					maxBound = *p
+				}
 			}
 		}
 	}
@@ -127,6 +131,20 @@ func applyCompositionNodeBounds(s *apiextschema.Structural, dt *apiservercel.Dec
 			dt.Fields[propName] = apiservercel.NewDeclField(propName, SchemaToDeclType(&propCopy, propName), false, nil, nil)
 		}
 	}
+}
+
+func hasUnboundedCompositionBranch(vv *apiextschema.ValueValidation) bool {
+	if vv == nil {
+		return false
+	}
+	var acc compositionBoundsAcc
+	for _, b := range vv.OneOf {
+		acc.mergeBranch(b)
+	}
+	for _, b := range vv.AnyOf {
+		acc.mergeBranch(b)
+	}
+	return acc.hasUnboundedItems || acc.hasUnboundedLength || acc.hasUnboundedProps
 }
 
 func propagateChildStructuralBounds(s *apiextschema.Structural, dt *apiservercel.DeclType) {
@@ -294,9 +312,15 @@ func (acc *compositionBoundsAcc) mergeBranch(b apiextschema.NestedValueValidatio
 		acc.maxItems, acc.hasUnboundedItems, b.MaxItems,
 		branchType == schemaTypeArray || b.Items != nil,
 	)
+	branchMaxLen := b.MaxLength
+	if branchMaxLen == nil && branchType == schemaTypeString && len(b.Enum) > 0 {
+		if maxEnumLen, ok := maxEnumStringLength(b.Enum); ok {
+			branchMaxLen = &maxEnumLen
+		}
+	}
 	acc.maxLength, acc.hasUnboundedLength = accumulateBranchBound(
-		acc.maxLength, acc.hasUnboundedLength, b.MaxLength,
-		branchType == schemaTypeString && len(b.Enum) == 0,
+		acc.maxLength, acc.hasUnboundedLength, branchMaxLen,
+		branchType == schemaTypeString,
 	)
 	acc.maxProperties, acc.hasUnboundedProps = accumulateBranchBound(
 		acc.maxProperties, acc.hasUnboundedProps, b.MaxProperties,
@@ -345,6 +369,20 @@ func minDeclaredBound(current, declared *int64) *int64 {
 	return current
 }
 
+func maxEnumStringLength(enums []apiextschema.JSON) (int64, bool) {
+	var maxLen int64
+	found := false
+	for _, e := range enums {
+		if s, ok := e.Object.(string); ok {
+			found = true
+			if int64(len(s)) > maxLen {
+				maxLen = int64(len(s))
+			}
+		}
+	}
+	return maxLen, found
+}
+
 func intersectBranchBound(
 	current *int64,
 	unbounded bool,
@@ -352,7 +390,7 @@ func intersectBranchBound(
 	applies bool,
 ) (*int64, bool) {
 	if minDeclared != nil {
-		if current == nil || *minDeclared < *current {
+		if unbounded || current == nil || *minDeclared < *current {
 			val := *minDeclared
 			current = &val
 		}
