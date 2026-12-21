@@ -769,3 +769,31 @@ func TestResolveRefs_RefInIfThenElse(t *testing.T) {
 		t.Fatalf("expected else type=string, got %v", elseSchema["type"])
 	}
 }
+
+func TestResolveRefs_SiblingCircularRef(t *testing.T) {
+	schema := map[string]any{
+		"$defs": map[string]any{
+			"Base": map[string]any{
+				"type": "object",
+			},
+			"Node": map[string]any{
+				"$ref": "#/$defs/Base",
+				"properties": map[string]any{
+					"self": map[string]any{"$ref": "#/$defs/Node"},
+				},
+			},
+		},
+		"type": "object",
+		"properties": map[string]any{
+			"root": map[string]any{"$ref": "#/$defs/Node"},
+		},
+	}
+
+	_, err := ResolveRefs(schema)
+	if err == nil {
+		t.Fatal("expected circular $ref error, got nil")
+	}
+	if !strings.Contains(err.Error(), "circular $ref") {
+		t.Fatalf("expected immediate 'circular $ref' error instead of max depth, got: %v", err)
+	}
+}

@@ -14,10 +14,9 @@ import (
 const maxRefDepth = 64
 
 // ResolveRefs inlines all $ref references in a JSON Schema so that downstream code
-// never sees $ref. Supports both $defs (JSON Schema 2020-12) and definitions (Draft 4/7).
-// Circular references and remote refs are rejected with descriptive errors.
-// The input is not mutated; a deep copy is returned.
-// Only $defs (JSON Schema 2020-12) is supported; the older "definitions" keyword is not.
+// never sees $ref. Only $defs (JSON Schema 2020-12) is supported; the older
+// "definitions" keyword is not. Circular references and remote refs are rejected
+// with descriptive errors. The input is not mutated; a deep copy is returned.
 func ResolveRefs(schema map[string]any) (map[string]any, error) {
 	if schema == nil {
 		return nil, nil
@@ -194,7 +193,7 @@ func resolveRef(ref string, node map[string]any, defs map[string]any, visiting [
 		for k, v := range siblings {
 			resolved[k] = v
 		}
-		merged, err := resolveNode(resolved, defs, visiting, depth+1)
+		merged, err := resolveNode(resolved, defs, newVisiting, depth+1)
 		if err != nil {
 			return nil, err
 		}
@@ -219,8 +218,7 @@ func collectSiblings(node map[string]any) map[string]any {
 	return siblings
 }
 
-// parseLocalRef extracts the definition name from a local $ref path.
-// Supports #/$defs/Name and #/definitions/Name formats.
+// parseLocalRef extracts the definition name from a local $ref path (#/$defs/Name).
 func parseLocalRef(ref string) (string, error) {
 	if !strings.HasPrefix(ref, "#/") {
 		return "", fmt.Errorf("only local $ref supported (must start with #/), got %q", ref)

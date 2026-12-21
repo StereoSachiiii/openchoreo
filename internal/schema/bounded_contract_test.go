@@ -280,3 +280,27 @@ func TestInjectDefaultBounds_UnionPreservesParentBoundsAndIntOrString(t *testing
 	portStructural := structural.Properties["port"]
 	assert.Empty(t, apiextschema.ValidateStructural(field.NewPath("port"), &portStructural))
 }
+
+func TestInjectDefaultBounds_UntypedEnumSkipped(t *testing.T) {
+	cfg := limits.DefaultSchemaDefaults()
+	cfg.Enabled = true
+
+	raw := map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"mode": map[string]any{
+				"enum": []any{"fast", "safe"},
+			},
+		},
+	}
+
+	eff, err := schema.NewBoundedSchema(raw, cfg)
+	require.NoError(t, err)
+	assert.Empty(t, eff.Applied(), "untyped enum schema must not receive default bounds or warnings")
+
+	out := eff.Raw()
+	mode := out["properties"].(map[string]any)["mode"].(map[string]any)
+	assert.NotContains(t, mode, "maxItems")
+	assert.NotContains(t, mode, "maxProperties")
+	assert.NotContains(t, mode, "maxLength")
+}

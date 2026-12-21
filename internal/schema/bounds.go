@@ -127,7 +127,7 @@ func extractNodeMeta(s map[string]any) nodeMeta {
 	_, hasAnyOf := s["anyOf"]
 	_, hasAllOf := s["allOf"]
 	hasComp := hasOneOf || hasAnyOf || hasAllOf
-	isUntyped := t == "" && !intOrStr && !hasItems && len(props) == 0 && !hasAddProps && !hasComp
+	isUntyped := t == "" && !intOrStr && !hasItems && len(props) == 0 && !hasAddProps && !hasComp && len(enumSlice) == 0
 
 	m := nodeMeta{
 		nodeType:        t,
