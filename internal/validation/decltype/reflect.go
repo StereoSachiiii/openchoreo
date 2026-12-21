@@ -147,7 +147,23 @@ var stringBoundsByJSONName = map[string]int64{
 	"endpointNamespace":  dnsLabelStringLimit,
 	"projectName":        dnsLabelStringLimit,
 	"environmentName":    dnsLabelStringLimit,
-	"image":              workloadBounds.ImageLength,
+}
+
+var stringBoundsByStructAndJSONName = map[string]map[string]int64{
+	"ContainerData": {"image": workloadBounds.ImageLength},
+	"Container":     {"image": workloadBounds.ImageLength},
+}
+
+func lookupStringBound(t reflect.Type, jsonName string) int64 {
+	if fields, ok := stringBoundsByStructAndJSONName[t.Name()]; ok {
+		if limit, ok := fields[jsonName]; ok {
+			return limit
+		}
+	}
+	if limit, ok := stringBoundsByJSONName[jsonName]; ok {
+		return limit
+	}
+	return defaultStringLimit
 }
 
 var sliceBoundsByJSONName = map[string]int64{
@@ -180,11 +196,7 @@ var sliceBoundsByJSONName = map[string]int64{
 func applyFieldBounds(t reflect.Type, field reflect.StructField, jsonName string, fieldType *apiservercel.DeclType) *apiservercel.DeclType {
 	k := field.Type.Kind()
 	if k == reflect.String || (k == reflect.Ptr && field.Type.Elem().Kind() == reflect.String) {
-		limit, ok := stringBoundsByJSONName[jsonName]
-		if !ok {
-			limit = defaultStringLimit
-		}
-		return StringTypeWithLimit(limit)
+		return StringTypeWithLimit(lookupStringBound(t, jsonName))
 	}
 	if k == reflect.Slice {
 		if limit, ok := sliceBoundsByJSONName[jsonName]; ok {

@@ -392,3 +392,18 @@ func TestFromGoType_AnnotationValueBounds(t *testing.T) {
 		})
 	}
 }
+
+func TestFromGoType_ImageBoundScopedToContainer(t *testing.T) {
+	type ContainerData struct {
+		Image string `json:"image,omitempty"`
+	}
+	type UnrelatedStruct struct {
+		Image string `json:"image,omitempty"`
+	}
+
+	containerDT := FromGoType(reflect.TypeOf(ContainerData{}))
+	assert.Equal(t, workloadBounds.ImageLength, containerDT.Fields["image"].Type.MaxElements)
+
+	unrelatedDT := FromGoType(reflect.TypeOf(UnrelatedStruct{}))
+	assert.Equal(t, defaultStringLimit, unrelatedDT.Fields["image"].Type.MaxElements)
+}
