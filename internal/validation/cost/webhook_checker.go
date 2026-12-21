@@ -456,7 +456,7 @@ func formatRegressionReason(reg Regression) string {
 		if v.Actual == math.MaxUint64 && prev != nil && prev.Actual == math.MaxUint64 {
 			return "template added new unbounded expressions while already over budget"
 		}
-		if v.Actual < v.Limit {
+		if v.Actual <= v.Limit {
 			return fmt.Sprintf("bounded cost regressed from %s to %s while template is already over budget",
 				formatUint(previousActual(prev)), formatUint(v.Actual))
 		}

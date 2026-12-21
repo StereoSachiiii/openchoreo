@@ -73,12 +73,13 @@ func NewSpecEstimator(roots map[string]*apiservercel.DeclType, opts ...Option) *
 	}
 }
 
-// RecordPatchOps accumulates static patch operations for a trait patch path.
-func (e *SpecEstimator) RecordPatchOps(path string, count uint64) {
+// RecordPatchOps accumulates static patch operations (ops * multiplier, saturating at math.MaxUint64)
+// for a trait patch path.
+func (e *SpecEstimator) RecordPatchOps(path string, ops, multiplier uint64) {
 	if e.patchPath == "" && path != "" {
 		e.patchPath = path
 	}
-	e.totalPatchOps = satAdd(e.totalPatchOps, count)
+	e.totalPatchOps = satAdd(e.totalPatchOps, satMul(ops, multiplier))
 }
 
 // estimateCollectionSize computes the worst-case iteration count for a forEach collection expression.

@@ -298,19 +298,27 @@ func TestSpecEstimator_EdgeCasesAndTimeoutOutcome(t *testing.T) {
 
 func TestSpecEstimatorRecordPatchOps(t *testing.T) {
 	est := NewSpecEstimator(nil, WithLimits(limits.CELExecutionLimits{PatchLimit: 5}))
-	est.RecordPatchOps("patches[0]", 3)
-	est.RecordPatchOps("patches[1]", 2)
+	est.RecordPatchOps("patches[0]", 3, 1)
+	est.RecordPatchOps("patches[1]", 2, 1)
 	within := est.Result()
 	assert.Equal(t, VerdictWithinBudget, within.Verdict)
 	assert.Empty(t, within.Violations)
 
-	est.RecordPatchOps("patches[2]", 1)
+	est.RecordPatchOps("patches[2]", 1, 1)
 	over := est.Result()
 	assert.Equal(t, VerdictOverBudget, over.Verdict)
 	require.Len(t, over.Violations, 1)
 	assert.Equal(t, ViolationKindPatchCap, over.Violations[0].Kind)
 	assert.Equal(t, uint64(5), over.Violations[0].Limit)
 	assert.Equal(t, uint64(6), over.Violations[0].Actual)
+
+	// Unbounded forEach with multiple patch operations must saturate to MaxUint64 (never wrap).
+	unbounded := NewSpecEstimator(nil, WithLimits(limits.CELExecutionLimits{PatchLimit: 5}))
+	unbounded.RecordPatchOps("patches[0]", 2, math.MaxUint64)
+	res := unbounded.Result()
+	assert.Equal(t, VerdictOverBudget, res.Verdict)
+	require.Len(t, res.Violations, 1)
+	assert.Equal(t, uint64(math.MaxUint64), res.Violations[0].Actual)
 }
 
 func TestResolveElemDeclType_PreservingChains(t *testing.T) {

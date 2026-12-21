@@ -166,7 +166,7 @@ func addTraitPatch(
 	if err != nil {
 		return err
 	}
-	est.RecordPatchOps(id, uint64(len(patch.Operations))*forEachBound)
+	est.RecordPatchOps(id, uint64(len(patch.Operations)), forEachBound)
 
 	if patch.Target.Where != "" {
 		whereEnv, err := bodyEnv.Extend(cel.Variable("resource", cel.DynType))

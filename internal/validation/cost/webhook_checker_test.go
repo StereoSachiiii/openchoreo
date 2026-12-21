@@ -602,4 +602,36 @@ func TestWebhookCostChecker(t *testing.T) {
 		assert.Contains(t, err.Error(), "spec.regressed")
 		assert.NotContains(t, err.Error(), "spec.legacy", "pre-existing ratcheted violations must be excluded from regression diagnostics")
 	})
+
+	t.Run("CheckUpdate saturated bounded cost equal to budget formats as bounded regression", func(t *testing.T) {
+		checker := cost.NewWebhookCostChecker(cost.WithMode(cost.ModeEnforce))
+		budgetViol := cost.Violation{
+			Key:    "template:budget",
+			Kind:   cost.ViolationKindTotalBudget,
+			Actual: math.MaxUint64,
+			Limit:  cost.DefaultCELRenderBudget,
+		}
+		oldFn := func(...cost.Option) (cost.TemplateEstimate, error) {
+			return cost.TemplateEstimate{
+				Verdict:          cost.VerdictOverBudget,
+				TotalCost:        math.MaxUint64,
+				BoundedTotalCost: cost.DefaultCELRenderBudget - 10,
+				UnboundedCount:   1,
+				Violations:       []cost.Violation{budgetViol},
+			}, nil
+		}
+		newFn := func(...cost.Option) (cost.TemplateEstimate, error) {
+			return cost.TemplateEstimate{
+				Verdict:          cost.VerdictOverBudget,
+				TotalCost:        math.MaxUint64,
+				BoundedTotalCost: cost.DefaultCELRenderBudget,
+				UnboundedCount:   1,
+				Violations:       []cost.Violation{budgetViol},
+			}, nil
+		}
+		_, err := checker.CheckUpdate(ctx, "ComponentType", "sat-eq", oldFn, newFn)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "bounded cost regressed")
+		assert.NotContains(t, err.Error(), "exceeded budget")
+	})
 }

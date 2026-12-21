@@ -38,9 +38,9 @@ import (
 //  2. Platform roots (metadata, workload, configurations, dataplane, externalRefs, applied, resource):
 //     Their bounds come from Go struct reflection + embedded Workload CRD markers (decltype/reflect.go)
 //     and internal/limits. Authors cannot edit their schemas, so we never emit openAPIV3Schema
-//     remediation hints for them. Platform maps with no Kubernetes count limit (metadata.annotations,
-//     dataplane.annotations, Workflow metadata.labels) have MaxElements = 0 and return nil here,
-//     causing cel-go to treat iteration over them as unbounded (math.MaxUint64).
+//     remediation hints for them. Annotations use Kubernetes's 256 KiB physical entry ceiling
+//     (limits.MaxAnnotationEntries = 52,428), while Workflow metadata.labels has MaxElements = 0
+//     and returns nil here so cel-go treats iteration over it as unbounded (math.MaxUint64).
 type declTypeCostEstimator struct {
 	// rootTypes maps each CEL variable (parameters, environmentConfigs, ...) to its type tree.
 	rootTypes map[string]*apiservercel.DeclType
@@ -271,8 +271,8 @@ func isDynDeclType(node *apiservercel.DeclType) bool {
 //     like maxItems: 999999999 stay physically grounded. Single annotation values also hit
 //     this branch because reflect.go sets their ElemType to MaxAnnotationValueLength (256 KiB).
 //  2. Platform root with no bound (!isSchemaRoot): strings default to 253 chars (Kubernetes
-//     name length); maps and lists return nil (unbounded -> math.MaxUint64 on iteration, e.g.
-//     metadata.annotations or Workflow metadata.labels).
+//     name length); unbounded maps/lists (e.g. Workflow metadata.labels) return nil so cel-go
+//     prices iteration as math.MaxUint64.
 //  3. Schema root that is DynType (untyped {} or additionalProperties: true): if the CEL
 //     expression typed the access as string, assume the 1.5 MiB string ceiling (DefaultMaxLength)
 //     instead of shrinking to 253 bytes; otherwise return nil (fail closed).
