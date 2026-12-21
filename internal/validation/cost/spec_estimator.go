@@ -455,10 +455,12 @@ func stepElementPreserving(expr celast.Expr) (celast.Expr, bool) {
 }
 
 func unwrapPreservingComprehension(comp celast.ComprehensionExpr) (celast.Expr, bool) {
-	// .filter(x, pred) expands to a list comprehension whose LoopStep is `_?_:_` (Conditional).
+	// .filter(x, pred) expands to a list comprehension whose LoopStep is
+	// `pred ? (accu + [iterVar]) : accu`, unlike 3-arg .map(x, pred, transform).
 	if comp.AccuInit().Kind() == celast.ListKind &&
 		comp.LoopStep().Kind() == celast.CallKind &&
-		comp.LoopStep().AsCall().FunctionName() == operators.Conditional {
+		comp.LoopStep().AsCall().FunctionName() == operators.Conditional &&
+		isFilterLoopStep(comp.LoopStep().AsCall(), comp.AccuVar(), comp.IterVar()) {
 		return comp.IterRange(), true
 	}
 	// .sortBy(x, key) expands to a comprehension whose Result calls `@sortByAssociatedKeys` on AccuInit.
@@ -467,6 +469,32 @@ func unwrapPreservingComprehension(comp celast.ComprehensionExpr) (celast.Expr, 
 		return comp.AccuInit(), true
 	}
 	return nil, false
+}
+
+func isFilterLoopStep(cond celast.CallExpr, accuVar, iterVar string) bool {
+	args := cond.Args()
+	if len(args) != 3 {
+		return false
+	}
+	return isAccuAppendIter(args[1], accuVar, iterVar) && args[2].Kind() == celast.IdentKind && args[2].AsIdent() == accuVar
+}
+
+func isAccuAppendIter(expr celast.Expr, accuVar, iterVar string) bool {
+	if expr.Kind() != celast.CallKind || expr.AsCall().FunctionName() != operators.Add {
+		return false
+	}
+	args := expr.AsCall().Args()
+	if len(args) != 2 {
+		return false
+	}
+	if args[0].Kind() != celast.IdentKind || args[0].AsIdent() != accuVar {
+		return false
+	}
+	if args[1].Kind() != celast.ListKind || len(args[1].AsList().Elements()) != 1 {
+		return false
+	}
+	el := args[1].AsList().Elements()[0]
+	return el.Kind() == celast.IdentKind && el.AsIdent() == iterVar
 }
 
 // SetForEach evaluates a forEach collection expression, records its loop bound and expression
@@ -504,11 +532,14 @@ func (r *ResourceScope) bindLoopVar(env *cel.Env, inner, varName string, varType
 			varType = elemDT
 		}
 	}
-	if varType == nil {
-		return
-	}
 	if varName == "" {
 		varName = "item"
+	}
+	if varType == nil {
+		// Unresolvable derived forEach source: bind as DynType rather than leaving
+		// rootTypes[varName] nil (which would shrink loop-var strings to 253 B).
+		r.coster = r.est.coster.withRootType(varName, apiservercel.DynType, nil)
+		return
 	}
 	r.coster = r.est.coster.withRootType(varName, varType, elemSchemaPath)
 }
