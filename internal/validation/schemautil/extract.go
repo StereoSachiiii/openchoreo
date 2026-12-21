@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	extv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apiextschema "k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
@@ -124,25 +125,45 @@ func extractBoundedSection(
 	return st, msgs, errs
 }
 
+const maxBoundWarningBytes = 240
+
 func aggregateBoundWarnings(msgs []string) admission.Warnings {
 	if len(msgs) == 0 {
 		return nil
 	}
 	if len(msgs) == 1 {
 		return admission.Warnings{
-			fmt.Sprintf("schema field using platform default: %s", msgs[0]),
+			truncateWarningUTF8(fmt.Sprintf("schema field using platform default: %s", msgs[0]), maxBoundWarningBytes),
 		}
 	}
 	const maxSamples = 3
-	if len(msgs) <= maxSamples {
-		return admission.Warnings{
-			fmt.Sprintf("%d schema fields using platform defaults: %s", len(msgs), strings.Join(msgs, ", ")),
+	limit := min(maxSamples, len(msgs))
+	for count := limit; count >= 1; count-- {
+		candidate := formatBoundWarning(msgs, count)
+		if len(candidate) <= maxBoundWarningBytes {
+			return admission.Warnings{candidate}
 		}
 	}
-	return admission.Warnings{
-		fmt.Sprintf("%d schema fields using platform defaults: %s (+%d more)",
-			len(msgs), strings.Join(msgs[:maxSamples], ", "), len(msgs)-maxSamples),
+	return admission.Warnings{truncateWarningUTF8(formatBoundWarning(msgs, 1), maxBoundWarningBytes)}
+}
+
+func formatBoundWarning(msgs []string, shown int) string {
+	if shown >= len(msgs) {
+		return fmt.Sprintf("%d schema fields using platform defaults: %s", len(msgs), strings.Join(msgs, ", "))
 	}
+	return fmt.Sprintf("%d schema fields using platform defaults: %s (+%d more)",
+		len(msgs), strings.Join(msgs[:shown], ", "), len(msgs)-shown)
+}
+
+func truncateWarningUTF8(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	n := maxBytes - 3
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n] + "..."
 }
 
 // ValidateOpenAPIV3SchemaFields performs strict field validation on an openAPIV3Schema.

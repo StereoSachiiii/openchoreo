@@ -310,12 +310,22 @@ func injectChildrenBounds(
 	cfg limits.SchemaDefaults,
 	applied *[]AppliedDefaultBound,
 ) {
+	injectChildrenBoundsWithInherited(s, path, cfg, inheritedBounds{}, applied)
+}
+
+func injectChildrenBoundsWithInherited(
+	s map[string]any,
+	path string,
+	cfg limits.SchemaDefaults,
+	inherited inheritedBounds,
+	applied *[]AppliedDefaultBound,
+) {
 	injectPropertyBounds(s, path, cfg, applied)
 	injectItemBounds(s, path, cfg, applied)
 	if addPropsMap, ok := s["additionalProperties"].(map[string]any); ok {
 		injectBoundsRecursive(addPropsMap, joinSchemaPath(path, "additionalProperties"), cfg, applied)
 	}
-	injectCompositionBounds(s, path, cfg, applied)
+	injectCompositionBoundsWithInherited(s, path, cfg, inherited, applied)
 }
 
 // injectPropertyBounds recurses into object properties in sorted key order so
@@ -361,23 +371,25 @@ func injectItemBounds(
 	}
 }
 
-// injectCompositionBounds recurses into oneOf/anyOf (union: bound each branch without
-// narrowing bounds already declared on the owning node) and allOf (intersection: bound inner
-// children only to avoid sibling narrowing). Canonical x-kubernetes-int-or-string anyOf
-// branches are left untouched so Kubernetes structural schema validation stays valid.
-func injectCompositionBounds(
+// injectCompositionBoundsWithInherited recurses into oneOf/anyOf (union: bound each branch
+// without narrowing bounds already declared on the owning or enclosing node) and allOf
+// (intersection: bound inner children only to avoid sibling narrowing). Canonical
+// x-kubernetes-int-or-string anyOf branches are left untouched so Kubernetes structural schema
+// validation stays valid.
+func injectCompositionBoundsWithInherited(
 	s map[string]any,
 	path string,
 	cfg limits.SchemaDefaults,
+	parentInherited inheritedBounds,
 	applied *[]AppliedDefaultBound,
 ) {
 	if intOrStr, _ := s["x-kubernetes-int-or-string"].(bool); !intOrStr {
 		parentType, _ := s["type"].(string)
 		inherited := inheritedBounds{
-			hasMaxItems:      s["maxItems"] != nil || hasAllOfBound(s, "maxItems"),
-			hasMaxProperties: s["maxProperties"] != nil || hasAllOfBound(s, "maxProperties"),
-			hasMaxLength:     s["maxLength"] != nil || hasAllOfBound(s, "maxLength"),
-			hasParentType:    parentType != "",
+			hasMaxItems:      parentInherited.hasMaxItems || s["maxItems"] != nil || hasAllOfBound(s, "maxItems"),
+			hasMaxProperties: parentInherited.hasMaxProperties || s["maxProperties"] != nil || hasAllOfBound(s, "maxProperties"),
+			hasMaxLength:     parentInherited.hasMaxLength || s["maxLength"] != nil || hasAllOfBound(s, "maxLength"),
+			hasParentType:    parentInherited.hasParentType || parentType != "",
 		}
 		for _, compKey := range []string{"oneOf", "anyOf"} {
 			branches, _ := s[compKey].([]any)
@@ -385,7 +397,7 @@ func injectCompositionBounds(
 				if branchMap, ok := b.(map[string]any); ok {
 					branchPath := joinSchemaPath(path, fmt.Sprintf("%s[%d]", compKey, i))
 					injectNodeBoundsWithInherited(branchMap, branchPath, cfg, inherited, applied)
-					injectChildrenBounds(branchMap, branchPath, cfg, applied)
+					injectChildrenBoundsWithInherited(branchMap, branchPath, cfg, inherited, applied)
 				}
 			}
 		}

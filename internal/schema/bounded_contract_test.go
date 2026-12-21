@@ -205,6 +205,18 @@ func TestInjectDefaultBounds_UnionPreservesParentBoundsAndIntOrString(t *testing
 					map[string]any{"maxLength": int64(4)},
 				},
 			},
+			"nestedUnionStr": map[string]any{
+				"type":      "string",
+				"maxLength": int64(100000),
+				"oneOf": []any{
+					map[string]any{
+						"anyOf": []any{
+							map[string]any{"minLength": int64(5)},
+							map[string]any{"maxLength": int64(4)},
+						},
+					},
+				},
+			},
 			"bigArr": map[string]any{
 				"type":     "array",
 				"maxItems": int64(1000),
@@ -248,10 +260,11 @@ func TestInjectDefaultBounds_UnionPreservesParentBoundsAndIntOrString(t *testing
 		bigObj[strings.Repeat("k", 1)+string(rune('a'+i%26))+string(rune('a'+(i/26)%26))+string(rune('0'+(i/676)))] = i
 	}
 	payload := map[string]any{
-		"bigStr": strings.Repeat("x", 50000),
-		"bigArr": bigArr,
-		"bigObj": bigObj,
-		"port":   "http",
+		"bigStr":         strings.Repeat("x", 50000),
+		"nestedUnionStr": strings.Repeat("y", 50000),
+		"bigArr":         bigArr,
+		"bigObj":         bigObj,
+		"port":           "http",
 	}
 	require.NoError(t, schema.ValidateWithJSONSchema(payload, js), "author parent bounds must not be narrowed by union branches")
 

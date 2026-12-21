@@ -179,6 +179,27 @@ func TestAggregateBoundWarnings(t *testing.T) {
 	if got := aggregateBoundWarnings([]string{"a", "b", "c", "d", "e"}); len(got) != 1 || !strings.Contains(got[0], "(+2 more)") {
 		t.Fatalf("unexpected truncated warning: %v", got)
 	}
+
+	// Long YAML paths must stay within kube-apiserver's 256-byte per-warning limit (capped at 240 B).
+	longPaths := []string{
+		"spec.parameters.openAPIV3Schema.properties.service.properties.endpoints.items.properties.host (maxLength=32,768)",
+		"spec.parameters.openAPIV3Schema.properties.service.properties.endpoints.items.properties.path (maxLength=32,768)",
+		"spec.parameters.openAPIV3Schema.properties.service.properties.endpoints.items.properties.tags (maxItems=500)",
+	}
+	gotLong := aggregateBoundWarnings(longPaths)
+	if len(gotLong) != 1 || len(gotLong[0]) > maxBoundWarningBytes {
+		t.Fatalf("expected single warning <= %d bytes, got len=%d: %q", maxBoundWarningBytes, len(gotLong[0]), gotLong[0])
+	}
+	if !strings.Contains(gotLong[0], "(+2 more)") {
+		t.Fatalf("expected (+2 more) when only 1 of 3 long paths fits, got %q", gotLong[0])
+	}
+
+	// Single overlong path with multi-byte UTF-8 must truncate cleanly within 240 bytes.
+	hugePath := "spec.parameters.openAPIV3Schema.properties." + strings.Repeat("é", 150) + " (maxLength=32,768)"
+	gotHuge := aggregateBoundWarnings([]string{hugePath})
+	if len(gotHuge) != 1 || len(gotHuge[0]) > maxBoundWarningBytes || !strings.HasSuffix(gotHuge[0], "...") {
+		t.Fatalf("expected truncated warning <= %d bytes, got len=%d: %q", maxBoundWarningBytes, len(gotHuge[0]), gotHuge[0])
+	}
 }
 
 func TestExtractSchemasStrict_MatchesExtractAndValidateSchemasDeclType(t *testing.T) {
