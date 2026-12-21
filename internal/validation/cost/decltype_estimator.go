@@ -217,7 +217,7 @@ func (e *declTypeCostEstimator) EstimateSize(element checker.AstNode) *checker.S
 	size := estimateDeclTypeNodeSize(schemaRoot, targetNode, element.Type())
 	if e.recorder != nil && size != nil && schemaRoot {
 		if recRoot, recPath, recRootType := e.resolveSchemaRecordPath(root, path, rootType); len(recPath) > 0 {
-			recordMissingBounds(e.recorder, recRoot, recPath, recRootType, targetNode, size.Max)
+			recordMissingBounds(e.recorder, recRoot, recPath, recRootType, targetNode, element.Type(), size.Max)
 		}
 	}
 	return size
@@ -433,12 +433,13 @@ func recordMissingBounds(
 	path []string,
 	rootType *apiservercel.DeclType,
 	node *apiservercel.DeclType,
+	elemType *types.Type,
 	assumed uint64,
 ) {
 	if node == nil || node.MaxElements > 0 {
 		return
 	}
-	fieldPath, yamlPath, limitName := formatPathsAndLimit(root, path, rootType, node)
+	fieldPath, yamlPath, limitName := formatPathsAndLimit(root, path, rootType, node, elemType)
 	if limitName == "" {
 		return
 	}
@@ -462,7 +463,7 @@ const (
 	limitMaxLength     = "maxLength"
 )
 
-func formatPathsAndLimit(root string, path []string, rootType, node *apiservercel.DeclType) (string, string, string) {
+func formatPathsAndLimit(root string, path []string, rootType, node *apiservercel.DeclType, elemType *types.Type) (string, string, string) {
 	fieldPath := root
 	yamlPath := fmt.Sprintf("spec.%s.openAPIV3Schema", root)
 	cur := rootType
@@ -474,7 +475,7 @@ func formatPathsAndLimit(root string, path []string, rootType, node *apiserverce
 		}
 		cur = stepDeclType(cur, seg)
 	}
-	return fieldPath, yamlPath, limitNameForDeclType(node)
+	return fieldPath, yamlPath, limitNameForDeclType(node, elemType)
 }
 
 func appendSchemaPathSegment(cur *apiservercel.DeclType, seg, fieldPath, yamlPath string) (string, string, bool) {
@@ -497,8 +498,11 @@ func appendSchemaPathSegment(cur *apiservercel.DeclType, seg, fieldPath, yamlPat
 	}
 }
 
-func limitNameForDeclType(node *apiservercel.DeclType) string {
+func limitNameForDeclType(node *apiservercel.DeclType, elemType *types.Type) string {
 	celType := node.CelType()
+	if isDynDeclType(node) && elemType != nil {
+		celType = elemType
+	}
 	if celType == nil {
 		return ""
 	}

@@ -392,14 +392,14 @@ func TestCollectionSizeIsCappedByObjectSize(t *testing.T) {
 }
 
 func TestFormatPathsAndLimit_SpecialSegments(t *testing.T) {
-	_, yamlPath, limitName := formatPathsAndLimit("parameters", []string{"parameters", "labels", "@values"}, nil, apiservercel.StringType)
+	_, yamlPath, limitName := formatPathsAndLimit("parameters", []string{"parameters", "labels", "@values"}, nil, apiservercel.StringType, nil)
 	assert.Equal(t, "spec.parameters.openAPIV3Schema.properties.labels.additionalProperties", yamlPath)
 	assert.Equal(t, "maxLength", limitName)
 
-	_, _, keyLimit := formatPathsAndLimit("parameters", []string{"parameters", "labels", "@keys"}, nil, apiservercel.StringType)
+	_, _, keyLimit := formatPathsAndLimit("parameters", []string{"parameters", "labels", "@keys"}, nil, apiservercel.StringType, nil)
 	assert.Empty(t, keyLimit, "synthetic @keys segment must not emit a bogus YAML path")
 
-	_, _, idxLimit := formatPathsAndLimit("parameters", []string{"parameters", "items", "@indices"}, nil, apiservercel.IntType)
+	_, _, idxLimit := formatPathsAndLimit("parameters", []string{"parameters", "items", "@indices"}, nil, apiservercel.IntType, nil)
 	assert.Empty(t, idxLimit, "synthetic @indices segment must not emit a bogus YAML path")
 
 	// Literal key lookup into a map must emit .additionalProperties, not .properties.<key>.
@@ -407,10 +407,16 @@ func TestFormatPathsAndLimit_SpecialSegments(t *testing.T) {
 	rootType := apiservercel.NewObjectType("parameters", map[string]*apiservercel.DeclField{
 		"buckets": apiservercel.NewDeclField("buckets", apiservercel.NewMapType(apiservercel.StringType, mapElem, 10), false, nil, nil),
 	})
-	fieldPath, mapYAML, mapLimit := formatPathsAndLimit("parameters", []string{"parameters", "buckets", "primary"}, rootType, mapElem)
+	fieldPath, mapYAML, mapLimit := formatPathsAndLimit("parameters", []string{"parameters", "buckets", "primary"}, rootType, mapElem, nil)
 	assert.Equal(t, "parameters.buckets[]", fieldPath)
 	assert.Equal(t, "spec.parameters.openAPIV3Schema.properties.buckets.additionalProperties", mapYAML)
 	assert.Equal(t, "maxItems", mapLimit)
+
+	// Untyped schema string (DynType accessed as string) must report maxLength.
+	dynFieldPath, dynYAML, dynLimit := formatPathsAndLimit("parameters", []string{"parameters", "extra"}, nil, apiservercel.DynType, types.StringType)
+	assert.Equal(t, "parameters.extra", dynFieldPath)
+	assert.Equal(t, "spec.parameters.openAPIV3Schema.properties.extra", dynYAML)
+	assert.Equal(t, "maxLength", dynLimit)
 }
 
 func TestResourceAndDynamicPlatformNodeSize(t *testing.T) {
