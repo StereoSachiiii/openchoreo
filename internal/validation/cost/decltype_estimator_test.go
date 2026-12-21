@@ -826,6 +826,121 @@ func TestEstimateSize_EdgeCaseFixes(t *testing.T) {
 	assert.Equal(t, VerdictOverBudget, bombRes.Verdict, "15x cel.bind string doubling from 1KB input must exceed 2M budget")
 }
 
+func TestStringArgAndDerivedListBounds(t *testing.T) {
+	baseEnv := mustBaseEnv(t)
+
+	metaType := apiservercel.NewObjectType("Metadata", map[string]*apiservercel.DeclField{
+		"releaseLineName":   apiservercel.NewDeclField("releaseLineName", decltype.StringTypeWithLimit(253), true, nil, nil),
+		"componentName":     apiservercel.NewDeclField("componentName", decltype.StringTypeWithLimit(253), true, nil, nil),
+		"componentLineName": apiservercel.NewDeclField("componentLineName", decltype.StringTypeWithLimit(253), true, nil, nil),
+	})
+	endpointType := apiservercel.NewObjectType("MapEntry", map[string]*apiservercel.DeclField{
+		"key": apiservercel.NewDeclField("key", decltype.StringTypeWithLimit(253), true, nil, nil),
+	})
+	paramsType := apiservercel.NewObjectType("Parameters", map[string]*apiservercel.DeclField{
+		"bigStr": apiservercel.NewDeclField("bigStr", decltype.StringTypeWithLimit(int64(DefaultMaxLength)), false, nil, nil),
+		"tags":   apiservercel.NewDeclField("tags", apiservercel.NewListType(decltype.StringTypeWithLimit(32_768), 1000), false, nil, nil),
+	})
+
+	provider := apiservercel.NewDeclTypeProvider(metaType, endpointType, paramsType)
+	provOpts, err := provider.EnvOptions(baseEnv.CELTypeProvider())
+	require.NoError(t, err)
+
+	provOpts = append(provOpts,
+		cel.Variable("metadata", metaType.CelType()),
+		cel.Variable("endpoint", endpointType.CelType()),
+		cel.Variable("parameters", paramsType.CelType()),
+		cel.Function("opaque_str", cel.Overload("opaque_str", nil, cel.StringType)),
+	)
+	env, err := baseEnv.Extend(provOpts...)
+	require.NoError(t, err)
+
+	coster := newDeclTypeCostEstimator(map[string]*apiservercel.DeclType{
+		"metadata":   metaType,
+		"endpoint":   endpointType,
+		"parameters": paramsType,
+	})
+
+	estimate := func(expr string) uint64 {
+		t.Helper()
+		ast, issues := env.Compile(expr)
+		require.NoError(t, issues.Err())
+		est, err := env.EstimateCost(ast, coster)
+		require.NoError(t, err)
+		return est.Max
+	}
+
+	t.Run("ternary inside oc_generate_name stays bounded", func(t *testing.T) {
+		got := estimate(`oc_generate_name(metadata.releaseLineName == "" ? metadata.componentName : metadata.componentLineName, endpoint.key)`)
+		assert.Less(t, got, uint64(1000))
+	})
+
+	t.Run("derived map and filter lists preserve element bounds in oc_generate_name", func(t *testing.T) {
+		assert.Greater(t, estimate(`oc_generate_name(parameters.tags.map(t, t))`), DefaultCELExpressionLimit)
+		assert.Greater(t, estimate(`oc_generate_name(parameters.tags.map(t, t != "", t))`), DefaultCELExpressionLimit)
+		assert.Greater(t, estimate(`oc_generate_name(parameters.tags.filter(x, true))`), DefaultCELExpressionLimit)
+	})
+
+	t.Run("compound concat element inside oc_generate_name reflects operand bound", func(t *testing.T) {
+		assert.Greater(t, estimate(`oc_generate_name(parameters.bigStr + "", "a")`), DefaultMaxLength)
+	})
+
+	t.Run("oc_hash recovers dyn path and join list element bounds", func(t *testing.T) {
+		assert.GreaterOrEqual(t, estimate(`oc_hash(dyn(parameters.bigStr))`), traversalCost(DefaultMaxLength))
+		assert.Greater(t, estimate(`oc_hash(parameters.tags.join(","))`), DefaultCELExpressionLimit)
+	})
+
+	t.Run("unknown string call fails closed to DefaultMaxLength", func(t *testing.T) {
+		assert.GreaterOrEqual(t, estimate(`oc_hash(opaque_str())`), 1+traversalCost(DefaultMaxLength))
+		assert.Greater(t, estimate(`oc_generate_name(opaque_str())`), DefaultMaxLength)
+	})
+}
+
+func TestResourceAnnotationsBounds(t *testing.T) {
+	baseEnv := mustBaseEnv(t)
+	env, err := baseEnv.Extend(cel.Variable("resource", cel.DynType))
+	require.NoError(t, err)
+
+	coster := newDeclTypeCostEstimator(nil)
+
+	t.Run("annotations map uses MaxAnnotationEntries", func(t *testing.T) {
+		ast, issues := env.Compile(`resource.metadata.annotations.all(k, k != '')`)
+		require.NoError(t, issues.Err())
+		est, err := env.EstimateCost(ast, coster)
+		require.NoError(t, err)
+		assert.GreaterOrEqual(t, est.Max, uint64(200_000))
+		assert.LessOrEqual(t, est.Max, DefaultCELExpressionLimit)
+	})
+
+	t.Run("annotation values use MaxAnnotationValueLength", func(t *testing.T) {
+		resMeta := apiservercel.NewObjectType("ResourceMeta", map[string]*apiservercel.DeclField{
+			"annotations": {Type: apiservercel.NewMapType(apiservercel.StringType, apiservercel.StringType, 0)},
+		})
+		resType := apiservercel.NewObjectType("Resource", map[string]*apiservercel.DeclField{
+			"metadata": {Type: resMeta},
+		})
+		provider := apiservercel.NewDeclTypeProvider(resType, resMeta)
+		provOpts, err := provider.EnvOptions(baseEnv.CELTypeProvider())
+		require.NoError(t, err)
+		typedEnv, err := baseEnv.Extend(append(provOpts, cel.Variable("resource", resType.CelType()))...)
+		require.NoError(t, err)
+
+		ast, issues := typedEnv.Compile(`resource.metadata.annotations['big'] + resource.metadata.annotations['big']`)
+		require.NoError(t, issues.Err())
+		est, err := typedEnv.EstimateCost(ast, coster)
+		require.NoError(t, err)
+		assert.GreaterOrEqual(t, est.Max, uint64(50_000))
+	})
+
+	t.Run("dyn resource annotation values use MaxAnnotationValueLength", func(t *testing.T) {
+		ast, issues := env.Compile(`oc_hash(resource.metadata.annotations['big'])`)
+		require.NoError(t, issues.Err())
+		est, err := env.EstimateCost(ast, coster)
+		require.NoError(t, err)
+		assert.GreaterOrEqual(t, est.Max, 1+traversalCost(uint64(limits.MaxAnnotationValueLength)))
+	})
+}
+
 func mustBaseEnv(t *testing.T) *cel.Env {
 	t.Helper()
 	env, err := cel.NewEnv(append(template.BaseCELExtensions(limits.CELExecutionLimits{}), EnvOptions())...)
