@@ -23,6 +23,7 @@ import (
 
 	openchoreov1alpha1 "github.com/openchoreo/openchoreo/api/v1alpha1"
 	"github.com/openchoreo/openchoreo/internal/auditconfig"
+	"github.com/openchoreo/openchoreo/internal/limits"
 	"github.com/openchoreo/openchoreo/internal/openchoreo-api/api/gen"
 	apiaudit "github.com/openchoreo/openchoreo/internal/openchoreo-api/audit"
 	"github.com/openchoreo/openchoreo/internal/openchoreo-api/config"
@@ -192,7 +193,7 @@ func TestAuditMiddlewareWired_TraitCRUD(t *testing.T) {
 	logger := slog.New(slog.NewJSONHandler(&buf, nil))
 
 	fc := uidAssigningClient(t)
-	svc := traitsvc.NewServiceWithAuthz(fc, &allowAllPDP{}, logger)
+	svc := traitsvc.NewServiceWithAuthz(fc, &allowAllPDP{}, logger, limits.DefaultSchemaDefaults())
 	services := &handlerservices.Services{TraitService: svc}
 	handler := newTestHTTPHandlerWithLogger(t, services, logger, &buf)
 

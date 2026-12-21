@@ -31,13 +31,9 @@ var omitValue = field.OmitValueType{}
 
 // SetupResourceReleaseWebhookWithManager registers the validating webhook for
 // ResourceRelease in the manager.
-func SetupResourceReleaseWebhookWithManager(mgr ctrl.Manager, sd ...limits.SchemaDefaults) error {
-	v := &Validator{schemaDefaults: limits.DefaultSchemaDefaults()}
-	if len(sd) > 0 {
-		v.schemaDefaults = sd[0]
-	}
+func SetupResourceReleaseWebhookWithManager(mgr ctrl.Manager, sd limits.SchemaDefaults) error {
 	return ctrl.NewWebhookManagedBy(mgr, &openchoreodevv1alpha1.ResourceRelease{}).
-		WithCustomValidator(v).
+		WithCustomValidator(&Validator{schemaDefaults: sd}).
 		Complete()
 }
 

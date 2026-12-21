@@ -150,13 +150,12 @@ func outcomeForError(err error) string {
 
 // WebhookCostChecker executes admission cost analysis and update ratchets.
 type WebhookCostChecker struct {
-	mode           Mode
-	timeout        time.Duration
-	limits         limits.CELExecutionLimits
-	budget         uint64
-	localSem       chan struct{}
-	globalSem      chan struct{}
-	schemaDefaults limits.SchemaDefaults
+	mode      Mode
+	timeout   time.Duration
+	limits    limits.CELExecutionLimits
+	budget    uint64
+	localSem  chan struct{}
+	globalSem chan struct{}
 }
 
 // NewWebhookCostChecker creates a cost checker configured via opts.
@@ -180,22 +179,13 @@ func NewWebhookCostChecker(opts ...Option) *WebhookCostChecker {
 		localSem = make(chan struct{}, DefaultMaxConcurrentEstimations)
 	}
 	return &WebhookCostChecker{
-		mode:           mode,
-		timeout:        timeout,
-		limits:         cfg.limits,
-		budget:         cfg.budget,
-		localSem:       localSem,
-		globalSem:      globalSem,
-		schemaDefaults: cfg.schemaDefaults,
+		mode:      mode,
+		timeout:   timeout,
+		limits:    cfg.limits,
+		budget:    cfg.budget,
+		localSem:  localSem,
+		globalSem: globalSem,
 	}
-}
-
-// SchemaDefaults returns the configured platform schema defaults for this webhook.
-func (c *WebhookCostChecker) SchemaDefaults() limits.SchemaDefaults {
-	if c == nil {
-		return limits.DefaultSchemaDefaults()
-	}
-	return c.schemaDefaults
 }
 
 func (c *WebhookCostChecker) estOptions() []Option {

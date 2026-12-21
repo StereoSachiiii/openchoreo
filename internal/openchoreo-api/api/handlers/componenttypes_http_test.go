@@ -21,6 +21,7 @@ import (
 
 	openchoreov1alpha1 "github.com/openchoreo/openchoreo/api/v1alpha1"
 	authzcore "github.com/openchoreo/openchoreo/internal/authz/core"
+	"github.com/openchoreo/openchoreo/internal/limits"
 	"github.com/openchoreo/openchoreo/internal/openchoreo-api/api/gen"
 	componenttypesvc "github.com/openchoreo/openchoreo/internal/openchoreo-api/services/componenttype"
 	"github.com/openchoreo/openchoreo/internal/openchoreo-api/services/handlerservices"
@@ -41,7 +42,7 @@ func newCTBundle(t *testing.T, objects []client.Object, pdp authzcore.PDP) ctBun
 		WithScheme(newTestScheme(t)).
 		WithObjects(objects...).
 		Build()
-	svc := componenttypesvc.NewServiceWithAuthz(fc, pdp, slog.Default())
+	svc := componenttypesvc.NewServiceWithAuthz(fc, pdp, slog.Default(), limits.DefaultSchemaDefaults())
 	services := &handlerservices.Services{ComponentTypeService: svc}
 	return ctBundle{
 		handler:    newTestHTTPHandler(t, services),

@@ -7,7 +7,7 @@ import (
 	"context"
 	"fmt"
 
-	"k8s.io/apimachinery/pkg/api/equality"
+	apiextschema "k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -17,9 +17,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	openchoreodevv1alpha1 "github.com/openchoreo/openchoreo/api/v1alpha1"
+	"github.com/openchoreo/openchoreo/internal/limits"
 	"github.com/openchoreo/openchoreo/internal/validation/cost"
 	resourcevalidation "github.com/openchoreo/openchoreo/internal/validation/resource"
 	"github.com/openchoreo/openchoreo/internal/validation/schemautil"
+	webhookutil "github.com/openchoreo/openchoreo/internal/webhook"
 )
 
 //nolint:unused // exported via webhook bootstrap; keeps parity with sibling webhooks
@@ -27,9 +29,9 @@ var clusterresourcetypelog = logf.Log.WithName("clusterresourcetype-resource")
 
 // SetupClusterResourceTypeWebhookWithManager registers the validating webhook
 // for ClusterResourceType in the manager.
-func SetupClusterResourceTypeWebhookWithManager(mgr ctrl.Manager, opts ...cost.Option) error {
+func SetupClusterResourceTypeWebhookWithManager(mgr ctrl.Manager, sd limits.SchemaDefaults, opts ...cost.Option) error {
 	return ctrl.NewWebhookManagedBy(mgr, &openchoreodevv1alpha1.ClusterResourceType{}).
-		WithCustomValidator(NewValidator(opts...)).
+		WithCustomValidator(NewValidator(sd, opts...)).
 		Complete()
 }
 
@@ -38,13 +40,15 @@ func SetupClusterResourceTypeWebhookWithManager(mgr ctrl.Manager, opts ...cost.O
 // Validator validates ClusterResourceType resources.
 // +kubebuilder:object:generate=false
 type Validator struct {
-	costChecker *cost.WebhookCostChecker
+	costChecker    *cost.WebhookCostChecker
+	schemaDefaults limits.SchemaDefaults
 }
 
 // NewValidator constructs a Validator configured with the given cost options.
-func NewValidator(opts ...cost.Option) *Validator {
+func NewValidator(sd limits.SchemaDefaults, opts ...cost.Option) *Validator {
 	return &Validator{
-		costChecker: cost.NewWebhookCostChecker(opts...),
+		costChecker:    cost.NewWebhookCostChecker(opts...),
+		schemaDefaults: sd,
 	}
 }
 
@@ -67,7 +71,7 @@ func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (adm
 	}
 	clusterresourcetypelog.Info("Validation for ClusterResourceType upon creation", "name", crt.GetName())
 
-	paramSchema, envSchema, boundWarnings, errs := resourcevalidation.ValidateClusterResourceTypeSpecWithSchemas(&crt.Spec, field.NewPath("spec"), v.costChecker.SchemaDefaults())
+	paramSchema, envSchema, boundWarnings, errs := resourcevalidation.ValidateClusterResourceTypeSpecWithSchemas(&crt.Spec, field.NewPath("spec"), v.schemaDefaults)
 	errs = append(errs, resourcevalidation.ValidateLocalDevAddressesAnnotation(
 		crt.Annotations, crt.Spec.Outputs, field.NewPath("metadata", "annotations"))...)
 	if len(errs) > 0 {
@@ -83,46 +87,35 @@ func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (adm
 
 // ValidateUpdate re-runs the validator on the new object.
 func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.Object) (admission.Warnings, error) {
-	oldCRT, ok := oldObj.(*openchoreodevv1alpha1.ClusterResourceType)
-	if !ok {
-		return nil, fmt.Errorf("expected a ClusterResourceType object for the oldObj but got %T", oldObj)
-	}
-	crt, ok := newObj.(*openchoreodevv1alpha1.ClusterResourceType)
-	if !ok {
-		return nil, fmt.Errorf("expected a ClusterResourceType object for the newObj but got %T", newObj)
-	}
-	clusterresourcetypelog.Info("Validation for ClusterResourceType upon update", "name", crt.GetName())
-
-	if !crt.DeletionTimestamp.IsZero() && equality.Semantic.DeepEqual(oldCRT.Spec, crt.Spec) {
-		return nil, nil
-	}
-
-	paramSchema, envSchema, boundWarnings, errs := resourcevalidation.ValidateClusterResourceTypeSpecWithSchemas(&crt.Spec, field.NewPath("spec"), v.costChecker.SchemaDefaults())
-	errs = append(errs, resourcevalidation.ValidateLocalDevAddressesAnnotation(
-		crt.Annotations, crt.Spec.Outputs, field.NewPath("metadata", "annotations"))...)
-	if len(errs) > 0 {
-		return nil, apierrors.NewInvalid(crt.GroupVersionKind().GroupKind(), crt.GetName(), errs)
-	}
-
-	if equality.Semantic.DeepEqual(oldCRT.Spec, crt.Spec) {
-		return nil, nil
-	}
-
-	costWarnings, err := v.costChecker.CheckUpdate(ctx, "ClusterResourceType", crt.GetName(),
-		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
+	var paramSchema, envSchema *apiextschema.Structural
+	return webhookutil.ValidateTemplateUpdate(ctx, oldObj, newObj, webhookutil.TemplateUpdateHooks[*openchoreodevv1alpha1.ClusterResourceType, openchoreodevv1alpha1.ClusterResourceTypeSpec]{
+		Kind:    "ClusterResourceType",
+		Checker: v.costChecker,
+		SpecOf: func(crt *openchoreodevv1alpha1.ClusterResourceType) openchoreodevv1alpha1.ClusterResourceTypeSpec {
+			return crt.Spec
+		},
+		ValidateNew: func(crt *openchoreodevv1alpha1.ClusterResourceType) (admission.Warnings, field.ErrorList) {
+			clusterresourcetypelog.Info("Validation for ClusterResourceType upon update", "name", crt.GetName())
+			var boundWarnings admission.Warnings
+			var errs field.ErrorList
+			paramSchema, envSchema, boundWarnings, errs = resourcevalidation.ValidateClusterResourceTypeSpecWithSchemas(&crt.Spec, field.NewPath("spec"), v.schemaDefaults)
+			errs = append(errs, resourcevalidation.ValidateLocalDevAddressesAnnotation(
+				crt.Annotations, crt.Spec.Outputs, field.NewPath("metadata", "annotations"))...)
+			return boundWarnings, errs
+		},
+		EstimateOld: func(oldCRT *openchoreodevv1alpha1.ClusterResourceType, opts ...cost.Option) (cost.TemplateEstimate, error) {
 			oldParamSchema, oldEnvSchema, err := schemautil.ExtractSchemasStrict(
-				oldCRT.Spec.Parameters, oldCRT.Spec.EnvironmentConfigs, v.costChecker.SchemaDefaults(),
+				oldCRT.Spec.Parameters, oldCRT.Spec.EnvironmentConfigs, v.schemaDefaults,
 			)
 			if err != nil {
 				return cost.TemplateEstimate{}, err
 			}
 			return resourcevalidation.Estimate(toResourceTypeSpec(oldCRT.Spec), oldParamSchema, oldEnvSchema, opts...)
 		},
-		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
+		EstimateNew: func(crt *openchoreodevv1alpha1.ClusterResourceType, opts ...cost.Option) (cost.TemplateEstimate, error) {
 			return resourcevalidation.Estimate(toResourceTypeSpec(crt.Spec), paramSchema, envSchema, opts...)
 		},
-	)
-	return append(boundWarnings, costWarnings...), err
+	})
 }
 
 // ValidateDelete is a no-op. ClusterResourceType deletion is gated by RBAC

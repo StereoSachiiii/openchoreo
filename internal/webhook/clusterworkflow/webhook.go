@@ -8,7 +8,6 @@ import (
 	"fmt"
 
 	apiextschema "k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
-	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -22,6 +21,7 @@ import (
 	"github.com/openchoreo/openchoreo/internal/validation/cost"
 	"github.com/openchoreo/openchoreo/internal/validation/schemautil"
 	workflowvalidation "github.com/openchoreo/openchoreo/internal/validation/workflow"
+	webhookutil "github.com/openchoreo/openchoreo/internal/webhook"
 	workflowwebhook "github.com/openchoreo/openchoreo/internal/webhook/workflow"
 )
 
@@ -88,44 +88,32 @@ func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (adm
 
 // ValidateUpdate implements webhook.CustomValidator so a webhook will be registered for the type ClusterWorkflow.
 func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.Object) (admission.Warnings, error) {
-	oldCwf, ok := oldObj.(*openchoreodevv1alpha1.ClusterWorkflow)
-	if !ok {
-		return nil, fmt.Errorf("expected a ClusterWorkflow object for the oldObj but got %T", oldObj)
-	}
-	newCwf, ok := newObj.(*openchoreodevv1alpha1.ClusterWorkflow)
-	if !ok {
-		return nil, fmt.Errorf("expected a ClusterWorkflow object for the newObj but got %T", newObj)
-	}
-	clusterworkflowlog.Info("Validation for ClusterWorkflow upon update", "name", newCwf.GetName())
-
-	if !newCwf.DeletionTimestamp.IsZero() && equality.Semantic.DeepEqual(oldCwf.Spec, newCwf.Spec) {
-		return nil, nil
-	}
-
-	// WorkflowRun parameters are not validated against platform schemaDefaults, so keep defaults disabled here.
-	paramSchema, boundWarnings, allErrs := validateClusterWorkflowWithSchema(newCwf, limits.DefaultSchemaDefaults())
-
-	if len(allErrs) > 0 {
-		return nil, apierrors.NewInvalid(newCwf.GroupVersionKind().GroupKind(), newCwf.GetName(), allErrs)
-	}
-
-	if equality.Semantic.DeepEqual(oldCwf.Spec, newCwf.Spec) {
-		return nil, nil
-	}
-
-	costWarnings, err := v.costChecker.CheckUpdate(ctx, "ClusterWorkflow", newCwf.GetName(),
-		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
+	var paramSchema *apiextschema.Structural
+	return webhookutil.ValidateTemplateUpdate(ctx, oldObj, newObj, webhookutil.TemplateUpdateHooks[*openchoreodevv1alpha1.ClusterWorkflow, openchoreodevv1alpha1.ClusterWorkflowSpec]{
+		Kind:    "ClusterWorkflow",
+		Checker: v.costChecker,
+		SpecOf: func(cwf *openchoreodevv1alpha1.ClusterWorkflow) openchoreodevv1alpha1.ClusterWorkflowSpec {
+			return cwf.Spec
+		},
+		ValidateNew: func(newCwf *openchoreodevv1alpha1.ClusterWorkflow) (admission.Warnings, field.ErrorList) {
+			clusterworkflowlog.Info("Validation for ClusterWorkflow upon update", "name", newCwf.GetName())
+			var boundWarnings admission.Warnings
+			var allErrs field.ErrorList
+			// WorkflowRun parameters are not validated against platform schemaDefaults, so keep defaults disabled here.
+			paramSchema, boundWarnings, allErrs = validateClusterWorkflowWithSchema(newCwf, limits.DefaultSchemaDefaults())
+			return boundWarnings, allErrs
+		},
+		EstimateOld: func(oldCwf *openchoreodevv1alpha1.ClusterWorkflow, opts ...cost.Option) (cost.TemplateEstimate, error) {
 			oldParamSchema, _, err := schemautil.ExtractSchemasStrict(oldCwf.Spec.Parameters, nil, limits.DefaultSchemaDefaults())
 			if err != nil {
 				return cost.TemplateEstimate{}, err
 			}
 			return workflowvalidation.Estimate(toWorkflowSpec(oldCwf.Spec), oldParamSchema, opts...)
 		},
-		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
+		EstimateNew: func(newCwf *openchoreodevv1alpha1.ClusterWorkflow, opts ...cost.Option) (cost.TemplateEstimate, error) {
 			return workflowvalidation.Estimate(toWorkflowSpec(newCwf.Spec), paramSchema, opts...)
 		},
-	)
-	return append(boundWarnings, costWarnings...), err
+	})
 }
 
 // ValidateDelete implements webhook.CustomValidator so a webhook will be registered for the type ClusterWorkflow.

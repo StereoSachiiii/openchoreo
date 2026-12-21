@@ -8,7 +8,6 @@ import (
 	"fmt"
 
 	apiextschema "k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
-	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -22,6 +21,7 @@ import (
 	"github.com/openchoreo/openchoreo/internal/validation/component"
 	"github.com/openchoreo/openchoreo/internal/validation/cost"
 	"github.com/openchoreo/openchoreo/internal/validation/schemautil"
+	webhookutil "github.com/openchoreo/openchoreo/internal/webhook"
 )
 
 // nolint:unused
@@ -29,9 +29,9 @@ import (
 var clustercomponenttypelog = logf.Log.WithName("clustercomponenttype-resource")
 
 // SetupClusterComponentTypeWebhookWithManager registers the webhook for ClusterComponentType in the manager.
-func SetupClusterComponentTypeWebhookWithManager(mgr ctrl.Manager, opts ...cost.Option) error {
+func SetupClusterComponentTypeWebhookWithManager(mgr ctrl.Manager, sd limits.SchemaDefaults, opts ...cost.Option) error {
 	return ctrl.NewWebhookManagedBy(mgr, &openchoreodevv1alpha1.ClusterComponentType{}).
-		WithCustomValidator(NewValidator(opts...)).
+		WithCustomValidator(NewValidator(sd, opts...)).
 		Complete()
 }
 
@@ -40,13 +40,15 @@ func SetupClusterComponentTypeWebhookWithManager(mgr ctrl.Manager, opts ...cost.
 // Validator validates ClusterComponentType resources
 // +kubebuilder:object:generate=false
 type Validator struct {
-	costChecker *cost.WebhookCostChecker
+	costChecker    *cost.WebhookCostChecker
+	schemaDefaults limits.SchemaDefaults
 }
 
 // NewValidator constructs a Validator configured with the given cost options.
-func NewValidator(opts ...cost.Option) *Validator {
+func NewValidator(sd limits.SchemaDefaults, opts ...cost.Option) *Validator {
 	return &Validator{
-		costChecker: cost.NewWebhookCostChecker(opts...),
+		costChecker:    cost.NewWebhookCostChecker(opts...),
+		schemaDefaults: sd,
 	}
 }
 
@@ -60,7 +62,7 @@ func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (adm
 	}
 	clustercomponenttypelog.Info("Validation for ClusterComponentType upon creation", "name", clustercomponenttype.GetName())
 
-	paramSchema, envSchema, boundWarnings, allErrs := validateClusterComponentType(clustercomponenttype, v.costChecker.SchemaDefaults())
+	paramSchema, envSchema, boundWarnings, allErrs := validateClusterComponentType(clustercomponenttype, v.schemaDefaults)
 
 	if len(allErrs) > 0 {
 		return nil, apierrors.NewInvalid(clustercomponenttype.GroupVersionKind().GroupKind(), clustercomponenttype.GetName(), allErrs)
@@ -75,48 +77,33 @@ func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (adm
 
 // ValidateUpdate implements webhook.CustomValidator so a webhook will be registered for the type ClusterComponentType.
 func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.Object) (admission.Warnings, error) {
-	oldClusterComponentType, ok := oldObj.(*openchoreodevv1alpha1.ClusterComponentType)
-	if !ok {
-		return nil, fmt.Errorf("expected a ClusterComponentType object for the oldObj but got %T", oldObj)
-	}
-
-	newClusterComponentType, ok := newObj.(*openchoreodevv1alpha1.ClusterComponentType)
-	if !ok {
-		return nil, fmt.Errorf("expected a ClusterComponentType object for the newObj but got %T", newObj)
-	}
-	clustercomponenttypelog.Info("Validation for ClusterComponentType upon update", "name", newClusterComponentType.GetName())
-
-	if !newClusterComponentType.DeletionTimestamp.IsZero() && equality.Semantic.DeepEqual(oldClusterComponentType.Spec, newClusterComponentType.Spec) {
-		return nil, nil
-	}
-
-	// Note: spec.workloadType immutability is enforced by CEL rules in the CRD schema
-
-	paramSchema, envSchema, boundWarnings, allErrs := validateClusterComponentType(newClusterComponentType, v.costChecker.SchemaDefaults())
-
-	if len(allErrs) > 0 {
-		return nil, apierrors.NewInvalid(newClusterComponentType.GroupVersionKind().GroupKind(), newClusterComponentType.GetName(), allErrs)
-	}
-
-	if equality.Semantic.DeepEqual(oldClusterComponentType.Spec, newClusterComponentType.Spec) {
-		return nil, nil
-	}
-
-	costWarnings, err := v.costChecker.CheckUpdate(ctx, "ClusterComponentType", newClusterComponentType.GetName(),
-		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
+	var paramSchema, envSchema *apiextschema.Structural
+	return webhookutil.ValidateTemplateUpdate(ctx, oldObj, newObj, webhookutil.TemplateUpdateHooks[*openchoreodevv1alpha1.ClusterComponentType, openchoreodevv1alpha1.ClusterComponentTypeSpec]{
+		Kind:    "ClusterComponentType",
+		Checker: v.costChecker,
+		SpecOf: func(ct *openchoreodevv1alpha1.ClusterComponentType) openchoreodevv1alpha1.ClusterComponentTypeSpec {
+			return ct.Spec
+		},
+		ValidateNew: func(newCT *openchoreodevv1alpha1.ClusterComponentType) (admission.Warnings, field.ErrorList) {
+			clustercomponenttypelog.Info("Validation for ClusterComponentType upon update", "name", newCT.GetName())
+			var boundWarnings admission.Warnings
+			var allErrs field.ErrorList
+			paramSchema, envSchema, boundWarnings, allErrs = validateClusterComponentType(newCT, v.schemaDefaults)
+			return boundWarnings, allErrs
+		},
+		EstimateOld: func(oldCT *openchoreodevv1alpha1.ClusterComponentType, opts ...cost.Option) (cost.TemplateEstimate, error) {
 			oldParamSchema, oldEnvSchema, err := schemautil.ExtractSchemasStrict(
-				oldClusterComponentType.Spec.Parameters, oldClusterComponentType.Spec.EnvironmentConfigs, v.costChecker.SchemaDefaults(),
+				oldCT.Spec.Parameters, oldCT.Spec.EnvironmentConfigs, v.schemaDefaults,
 			)
 			if err != nil {
 				return cost.TemplateEstimate{}, err
 			}
-			return component.EstimateComponentType(oldClusterComponentType.Spec.ToComponentTypeSpec(), oldParamSchema, oldEnvSchema, opts...)
+			return component.EstimateComponentType(oldCT.Spec.ToComponentTypeSpec(), oldParamSchema, oldEnvSchema, opts...)
 		},
-		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
-			return component.EstimateComponentType(newClusterComponentType.Spec.ToComponentTypeSpec(), paramSchema, envSchema, opts...)
+		EstimateNew: func(newCT *openchoreodevv1alpha1.ClusterComponentType, opts ...cost.Option) (cost.TemplateEstimate, error) {
+			return component.EstimateComponentType(newCT.Spec.ToComponentTypeSpec(), paramSchema, envSchema, opts...)
 		},
-	)
-	return append(boundWarnings, costWarnings...), err
+	})
 }
 
 // ValidateDelete implements webhook.CustomValidator so a webhook will be registered for the type ClusterComponentType.

@@ -8,7 +8,6 @@ import (
 	"fmt"
 
 	apiextschema "k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
-	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -18,18 +17,20 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	openchoreodevv1alpha1 "github.com/openchoreo/openchoreo/api/v1alpha1"
+	"github.com/openchoreo/openchoreo/internal/limits"
 	"github.com/openchoreo/openchoreo/internal/validation/cost"
 	endpointvalidation "github.com/openchoreo/openchoreo/internal/validation/endpoint"
 	"github.com/openchoreo/openchoreo/internal/validation/schemautil"
+	webhookutil "github.com/openchoreo/openchoreo/internal/webhook"
 )
 
 var endpointtypelog = logf.Log.WithName("endpointtype-resource")
 
 // SetupEndpointTypeWebhookWithManager registers the validating webhook for
 // EndpointType in the manager.
-func SetupEndpointTypeWebhookWithManager(mgr ctrl.Manager, opts ...cost.Option) error {
+func SetupEndpointTypeWebhookWithManager(mgr ctrl.Manager, sd limits.SchemaDefaults, opts ...cost.Option) error {
 	return ctrl.NewWebhookManagedBy(mgr, &openchoreodevv1alpha1.EndpointType{}).
-		WithCustomValidator(NewValidator(opts...)).
+		WithCustomValidator(NewValidator(sd, opts...)).
 		Complete()
 }
 
@@ -38,13 +39,15 @@ func SetupEndpointTypeWebhookWithManager(mgr ctrl.Manager, opts ...cost.Option) 
 // Validator validates EndpointType resources.
 // +kubebuilder:object:generate=false
 type Validator struct {
-	costChecker *cost.WebhookCostChecker
+	costChecker    *cost.WebhookCostChecker
+	schemaDefaults limits.SchemaDefaults
 }
 
 // NewValidator constructs a Validator configured with the given cost options.
-func NewValidator(opts ...cost.Option) *Validator {
+func NewValidator(sd limits.SchemaDefaults, opts ...cost.Option) *Validator {
 	return &Validator{
-		costChecker: cost.NewWebhookCostChecker(opts...),
+		costChecker:    cost.NewWebhookCostChecker(opts...),
+		schemaDefaults: sd,
 	}
 }
 
@@ -74,44 +77,31 @@ func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (adm
 // snapshot of the type in their EndpointRelease, so an update affects only
 // releases cut after it; validating it here keeps those releases renderable.
 func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.Object) (admission.Warnings, error) {
-	oldET, ok := oldObj.(*openchoreodevv1alpha1.EndpointType)
-	if !ok {
-		return nil, fmt.Errorf("expected an EndpointType object for the oldObj but got %T", oldObj)
-	}
-	et, ok := newObj.(*openchoreodevv1alpha1.EndpointType)
-	if !ok {
-		return nil, fmt.Errorf("expected an EndpointType object for the newObj but got %T", newObj)
-	}
-	endpointtypelog.Info("Validation for EndpointType upon update", "name", et.GetName())
-
-	if !et.DeletionTimestamp.IsZero() && equality.Semantic.DeepEqual(oldET.Spec, et.Spec) {
-		return nil, nil
-	}
-
-	paramSchema, envSchema, boundWarnings, err := v.validate(et)
-	if err != nil {
-		return nil, err
-	}
-
-	if equality.Semantic.DeepEqual(oldET.Spec, et.Spec) {
-		return nil, nil
-	}
-
-	costWarnings, err := v.costChecker.CheckUpdate(ctx, "EndpointType", et.GetName(),
-		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
+	var paramSchema, envSchema *apiextschema.Structural
+	return webhookutil.ValidateTemplateUpdate(ctx, oldObj, newObj, webhookutil.TemplateUpdateHooks[*openchoreodevv1alpha1.EndpointType, openchoreodevv1alpha1.EndpointTypeSpec]{
+		Kind:    "EndpointType",
+		Checker: v.costChecker,
+		SpecOf:  func(et *openchoreodevv1alpha1.EndpointType) openchoreodevv1alpha1.EndpointTypeSpec { return et.Spec },
+		ValidateNew: func(et *openchoreodevv1alpha1.EndpointType) (admission.Warnings, field.ErrorList) {
+			endpointtypelog.Info("Validation for EndpointType upon update", "name", et.GetName())
+			var boundWarnings admission.Warnings
+			var errs field.ErrorList
+			paramSchema, envSchema, boundWarnings, errs = endpointvalidation.ValidateEndpointTypeSpecWithSchemas(&et.Spec, field.NewPath("spec"), v.schemaDefaults)
+			return boundWarnings, errs
+		},
+		EstimateOld: func(oldET *openchoreodevv1alpha1.EndpointType, opts ...cost.Option) (cost.TemplateEstimate, error) {
 			oldParamSchema, oldEnvSchema, err := schemautil.ExtractSchemasStrict(
-				oldET.Spec.Parameters, oldET.Spec.EnvironmentConfigs, v.costChecker.SchemaDefaults(),
+				oldET.Spec.Parameters, oldET.Spec.EnvironmentConfigs, v.schemaDefaults,
 			)
 			if err != nil {
 				return cost.TemplateEstimate{}, err
 			}
 			return endpointvalidation.Estimate(oldET.Spec, oldParamSchema, oldEnvSchema, opts...)
 		},
-		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
+		EstimateNew: func(et *openchoreodevv1alpha1.EndpointType, opts ...cost.Option) (cost.TemplateEstimate, error) {
 			return endpointvalidation.Estimate(et.Spec, paramSchema, envSchema, opts...)
 		},
-	)
-	return append(boundWarnings, costWarnings...), err
+	})
 }
 
 // ValidateDelete is a no-op. Existing Endpoints keep rendering from the
@@ -124,7 +114,7 @@ func (v *Validator) ValidateDelete(_ context.Context, obj runtime.Object) (admis
 }
 
 func (v *Validator) validate(et *openchoreodevv1alpha1.EndpointType) (*apiextschema.Structural, *apiextschema.Structural, admission.Warnings, error) {
-	paramSchema, envSchema, boundWarnings, errs := endpointvalidation.ValidateEndpointTypeSpecWithSchemas(&et.Spec, field.NewPath("spec"), v.costChecker.SchemaDefaults())
+	paramSchema, envSchema, boundWarnings, errs := endpointvalidation.ValidateEndpointTypeSpecWithSchemas(&et.Spec, field.NewPath("spec"), v.schemaDefaults)
 	if len(errs) > 0 {
 		return nil, nil, nil, apierrors.NewInvalid(et.GroupVersionKind().GroupKind(), et.GetName(), errs)
 	}

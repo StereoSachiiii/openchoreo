@@ -9,7 +9,6 @@ import (
 	"fmt"
 
 	apiextschema "k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
-	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -24,6 +23,7 @@ import (
 	"github.com/openchoreo/openchoreo/internal/validation/cost"
 	"github.com/openchoreo/openchoreo/internal/validation/schemautil"
 	workflowvalidation "github.com/openchoreo/openchoreo/internal/validation/workflow"
+	webhookutil "github.com/openchoreo/openchoreo/internal/webhook"
 )
 
 // nolint:unused
@@ -79,44 +79,30 @@ func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (adm
 
 // ValidateUpdate implements webhook.CustomValidator so a webhook will be registered for the type Workflow.
 func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.Object) (admission.Warnings, error) {
-	oldWf, ok := oldObj.(*openchoreodevv1alpha1.Workflow)
-	if !ok {
-		return nil, fmt.Errorf("expected a Workflow object for the oldObj but got %T", oldObj)
-	}
-	newWf, ok := newObj.(*openchoreodevv1alpha1.Workflow)
-	if !ok {
-		return nil, fmt.Errorf("expected a Workflow object for the newObj but got %T", newObj)
-	}
-	workflowlog.Info("Validation for Workflow upon update", "name", newWf.GetName())
-
-	if !newWf.DeletionTimestamp.IsZero() && equality.Semantic.DeepEqual(oldWf.Spec, newWf.Spec) {
-		return nil, nil
-	}
-
-	// WorkflowRun parameters are not validated against platform schemaDefaults, so keep defaults disabled here.
-	paramSchema, boundWarnings, allErrs := ValidateWorkflowSpecWithSchema(newWf.Spec.RunTemplate, newWf.Spec.Resources, newWf.Spec.ExternalRefs, newWf.Spec.Parameters, limits.DefaultSchemaDefaults())
-
-	if len(allErrs) > 0 {
-		return nil, apierrors.NewInvalid(newWf.GroupVersionKind().GroupKind(), newWf.GetName(), allErrs)
-	}
-
-	if equality.Semantic.DeepEqual(oldWf.Spec, newWf.Spec) {
-		return nil, nil
-	}
-
-	costWarnings, err := v.costChecker.CheckUpdate(ctx, "Workflow", newWf.GetName(),
-		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
+	var paramSchema *apiextschema.Structural
+	return webhookutil.ValidateTemplateUpdate(ctx, oldObj, newObj, webhookutil.TemplateUpdateHooks[*openchoreodevv1alpha1.Workflow, openchoreodevv1alpha1.WorkflowSpec]{
+		Kind:    "Workflow",
+		Checker: v.costChecker,
+		SpecOf:  func(wf *openchoreodevv1alpha1.Workflow) openchoreodevv1alpha1.WorkflowSpec { return wf.Spec },
+		ValidateNew: func(newWf *openchoreodevv1alpha1.Workflow) (admission.Warnings, field.ErrorList) {
+			workflowlog.Info("Validation for Workflow upon update", "name", newWf.GetName())
+			var boundWarnings admission.Warnings
+			var allErrs field.ErrorList
+			// WorkflowRun parameters are not validated against platform schemaDefaults, so keep defaults disabled here.
+			paramSchema, boundWarnings, allErrs = ValidateWorkflowSpecWithSchema(newWf.Spec.RunTemplate, newWf.Spec.Resources, newWf.Spec.ExternalRefs, newWf.Spec.Parameters, limits.DefaultSchemaDefaults())
+			return boundWarnings, allErrs
+		},
+		EstimateOld: func(oldWf *openchoreodevv1alpha1.Workflow, opts ...cost.Option) (cost.TemplateEstimate, error) {
 			oldParamSchema, _, err := schemautil.ExtractSchemasStrict(oldWf.Spec.Parameters, nil, limits.DefaultSchemaDefaults())
 			if err != nil {
 				return cost.TemplateEstimate{}, err
 			}
 			return workflowvalidation.Estimate(oldWf.Spec, oldParamSchema, opts...)
 		},
-		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
+		EstimateNew: func(newWf *openchoreodevv1alpha1.Workflow, opts ...cost.Option) (cost.TemplateEstimate, error) {
 			return workflowvalidation.Estimate(newWf.Spec, paramSchema, opts...)
 		},
-	)
-	return append(boundWarnings, costWarnings...), err
+	})
 }
 
 // ValidateDelete implements webhook.CustomValidator so a webhook will be registered for the type Workflow.

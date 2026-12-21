@@ -18,6 +18,7 @@ import (
 
 	openchoreov1alpha1 "github.com/openchoreo/openchoreo/api/v1alpha1"
 	authzcore "github.com/openchoreo/openchoreo/internal/authz/core"
+	"github.com/openchoreo/openchoreo/internal/limits"
 	"github.com/openchoreo/openchoreo/internal/openchoreo-api/api/gen"
 	"github.com/openchoreo/openchoreo/internal/openchoreo-api/services/handlerservices"
 	traitsvc "github.com/openchoreo/openchoreo/internal/openchoreo-api/services/trait"
@@ -29,7 +30,7 @@ func newTraitService(t *testing.T, objects []client.Object, pdp authzcore.PDP) t
 		WithScheme(newTestScheme(t)).
 		WithObjects(objects...).
 		Build()
-	return traitsvc.NewServiceWithAuthz(fakeClient, pdp, slog.Default())
+	return traitsvc.NewServiceWithAuthz(fakeClient, pdp, slog.Default(), limits.DefaultSchemaDefaults())
 }
 
 func newHandlerWithTraitService(svc traitsvc.Service) *Handler {

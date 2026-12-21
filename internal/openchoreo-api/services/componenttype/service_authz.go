@@ -29,9 +29,9 @@ type componentTypeServiceWithAuthz struct {
 var _ Service = (*componentTypeServiceWithAuthz)(nil)
 
 // NewServiceWithAuthz creates a component type service with authorization checks.
-func NewServiceWithAuthz(k8sClient client.Client, authzPDP authz.PDP, logger *slog.Logger, sd ...limits.SchemaDefaults) Service {
+func NewServiceWithAuthz(k8sClient client.Client, authzPDP authz.PDP, logger *slog.Logger, sd limits.SchemaDefaults) Service {
 	return &componentTypeServiceWithAuthz{
-		internal: NewService(k8sClient, logger, sd...),
+		internal: NewService(k8sClient, logger, sd),
 		authz:    services.NewAuthzChecker(authzPDP, logger),
 	}
 }

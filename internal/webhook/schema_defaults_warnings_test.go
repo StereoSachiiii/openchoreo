@@ -57,7 +57,7 @@ func TestWebhooks_BoundWarningsInModeOff(t *testing.T) {
 	}{
 		{
 			name:      "ComponentType",
-			validator: componenttype.NewValidator(cost.WithMode(cost.ModeOff)),
+			validator: componenttype.NewValidator(limits.DefaultSchemaDefaults(), cost.WithMode(cost.ModeOff)),
 			obj: &v1alpha1.ComponentType{
 				ObjectMeta: metav1.ObjectMeta{Name: "ct-warn", Namespace: "default"},
 				Spec: v1alpha1.ComponentTypeSpec{
@@ -69,7 +69,7 @@ func TestWebhooks_BoundWarningsInModeOff(t *testing.T) {
 		},
 		{
 			name:      "ClusterComponentType",
-			validator: clustercomponenttype.NewValidator(cost.WithMode(cost.ModeOff)),
+			validator: clustercomponenttype.NewValidator(limits.DefaultSchemaDefaults(), cost.WithMode(cost.ModeOff)),
 			obj: &v1alpha1.ClusterComponentType{
 				ObjectMeta: metav1.ObjectMeta{Name: "cct-warn"},
 				Spec: v1alpha1.ClusterComponentTypeSpec{
@@ -81,7 +81,7 @@ func TestWebhooks_BoundWarningsInModeOff(t *testing.T) {
 		},
 		{
 			name:      "Trait",
-			validator: trait.NewValidator(cost.WithMode(cost.ModeOff)),
+			validator: trait.NewValidator(limits.DefaultSchemaDefaults(), cost.WithMode(cost.ModeOff)),
 			obj: &v1alpha1.Trait{
 				ObjectMeta: metav1.ObjectMeta{Name: "trait-warn", Namespace: "default"},
 				Spec: v1alpha1.TraitSpec{
@@ -92,7 +92,7 @@ func TestWebhooks_BoundWarningsInModeOff(t *testing.T) {
 		},
 		{
 			name:      "ClusterTrait",
-			validator: clustertrait.NewValidator(cost.WithMode(cost.ModeOff)),
+			validator: clustertrait.NewValidator(limits.DefaultSchemaDefaults(), cost.WithMode(cost.ModeOff)),
 			obj: &v1alpha1.ClusterTrait{
 				ObjectMeta: metav1.ObjectMeta{Name: "ctrait-warn"},
 				Spec: v1alpha1.ClusterTraitSpec{
@@ -103,7 +103,7 @@ func TestWebhooks_BoundWarningsInModeOff(t *testing.T) {
 		},
 		{
 			name:      "EndpointType",
-			validator: endpointtype.NewValidator(cost.WithMode(cost.ModeOff)),
+			validator: endpointtype.NewValidator(limits.DefaultSchemaDefaults(), cost.WithMode(cost.ModeOff)),
 			obj: &v1alpha1.EndpointType{
 				ObjectMeta: metav1.ObjectMeta{Name: "et-warn", Namespace: "default"},
 				Spec: v1alpha1.EndpointTypeSpec{
@@ -114,7 +114,7 @@ func TestWebhooks_BoundWarningsInModeOff(t *testing.T) {
 		},
 		{
 			name:      "ClusterEndpointType",
-			validator: clusterendpointtype.NewValidator(cost.WithMode(cost.ModeOff)),
+			validator: clusterendpointtype.NewValidator(limits.DefaultSchemaDefaults(), cost.WithMode(cost.ModeOff)),
 			obj: &v1alpha1.ClusterEndpointType{
 				ObjectMeta: metav1.ObjectMeta{Name: "cet-warn"},
 				Spec: v1alpha1.ClusterEndpointTypeSpec{
@@ -125,7 +125,7 @@ func TestWebhooks_BoundWarningsInModeOff(t *testing.T) {
 		},
 		{
 			name:      "ResourceType",
-			validator: resourcetype.NewValidator(cost.WithMode(cost.ModeOff)),
+			validator: resourcetype.NewValidator(limits.DefaultSchemaDefaults(), cost.WithMode(cost.ModeOff)),
 			obj: &v1alpha1.ResourceType{
 				ObjectMeta: metav1.ObjectMeta{Name: "rt-warn", Namespace: "default"},
 				Spec: v1alpha1.ResourceTypeSpec{
@@ -136,7 +136,7 @@ func TestWebhooks_BoundWarningsInModeOff(t *testing.T) {
 		},
 		{
 			name:      "ClusterResourceType",
-			validator: clusterresourcetype.NewValidator(cost.WithMode(cost.ModeOff)),
+			validator: clusterresourcetype.NewValidator(limits.DefaultSchemaDefaults(), cost.WithMode(cost.ModeOff)),
 			obj: &v1alpha1.ClusterResourceType{
 				ObjectMeta: metav1.ObjectMeta{Name: "crt-warn"},
 				Spec: v1alpha1.ClusterResourceTypeSpec{
@@ -204,7 +204,7 @@ func TestWebhooks_BoundWarningsWhenDefaultsEnabled(t *testing.T) {
 	}{
 		{
 			name:      "ComponentType",
-			validator: componenttype.NewValidator(cost.WithMode(cost.ModeOff), cost.WithSchemaDefaults(enabled)),
+			validator: componenttype.NewValidator(enabled, cost.WithMode(cost.ModeOff)),
 			obj: &v1alpha1.ComponentType{
 				ObjectMeta: metav1.ObjectMeta{Name: "ct-warn", Namespace: "default"},
 				Spec: v1alpha1.ComponentTypeSpec{
@@ -216,7 +216,7 @@ func TestWebhooks_BoundWarningsWhenDefaultsEnabled(t *testing.T) {
 		},
 		{
 			name:      "ClusterComponentType",
-			validator: clustercomponenttype.NewValidator(cost.WithMode(cost.ModeOff), cost.WithSchemaDefaults(enabled)),
+			validator: clustercomponenttype.NewValidator(enabled, cost.WithMode(cost.ModeOff)),
 			obj: &v1alpha1.ClusterComponentType{
 				ObjectMeta: metav1.ObjectMeta{Name: "cct-warn"},
 				Spec: v1alpha1.ClusterComponentTypeSpec{
@@ -228,7 +228,7 @@ func TestWebhooks_BoundWarningsWhenDefaultsEnabled(t *testing.T) {
 		},
 		{
 			name:      "Trait",
-			validator: trait.NewValidator(cost.WithMode(cost.ModeOff), cost.WithSchemaDefaults(enabled)),
+			validator: trait.NewValidator(enabled, cost.WithMode(cost.ModeOff)),
 			obj: &v1alpha1.Trait{
 				ObjectMeta: metav1.ObjectMeta{Name: "trait-warn", Namespace: "default"},
 				Spec: v1alpha1.TraitSpec{
@@ -239,7 +239,7 @@ func TestWebhooks_BoundWarningsWhenDefaultsEnabled(t *testing.T) {
 		},
 		{
 			name:      "ClusterTrait",
-			validator: clustertrait.NewValidator(cost.WithMode(cost.ModeOff), cost.WithSchemaDefaults(enabled)),
+			validator: clustertrait.NewValidator(enabled, cost.WithMode(cost.ModeOff)),
 			obj: &v1alpha1.ClusterTrait{
 				ObjectMeta: metav1.ObjectMeta{Name: "ctrait-warn"},
 				Spec: v1alpha1.ClusterTraitSpec{
@@ -250,7 +250,7 @@ func TestWebhooks_BoundWarningsWhenDefaultsEnabled(t *testing.T) {
 		},
 		{
 			name:      "EndpointType",
-			validator: endpointtype.NewValidator(cost.WithMode(cost.ModeOff), cost.WithSchemaDefaults(enabled)),
+			validator: endpointtype.NewValidator(enabled, cost.WithMode(cost.ModeOff)),
 			obj: &v1alpha1.EndpointType{
 				ObjectMeta: metav1.ObjectMeta{Name: "et-warn", Namespace: "default"},
 				Spec: v1alpha1.EndpointTypeSpec{
@@ -261,7 +261,7 @@ func TestWebhooks_BoundWarningsWhenDefaultsEnabled(t *testing.T) {
 		},
 		{
 			name:      "ClusterEndpointType",
-			validator: clusterendpointtype.NewValidator(cost.WithMode(cost.ModeOff), cost.WithSchemaDefaults(enabled)),
+			validator: clusterendpointtype.NewValidator(enabled, cost.WithMode(cost.ModeOff)),
 			obj: &v1alpha1.ClusterEndpointType{
 				ObjectMeta: metav1.ObjectMeta{Name: "cet-warn"},
 				Spec: v1alpha1.ClusterEndpointTypeSpec{
@@ -272,7 +272,7 @@ func TestWebhooks_BoundWarningsWhenDefaultsEnabled(t *testing.T) {
 		},
 		{
 			name:      "ResourceType",
-			validator: resourcetype.NewValidator(cost.WithMode(cost.ModeOff), cost.WithSchemaDefaults(enabled)),
+			validator: resourcetype.NewValidator(enabled, cost.WithMode(cost.ModeOff)),
 			obj: &v1alpha1.ResourceType{
 				ObjectMeta: metav1.ObjectMeta{Name: "rt-warn", Namespace: "default"},
 				Spec: v1alpha1.ResourceTypeSpec{
@@ -283,7 +283,7 @@ func TestWebhooks_BoundWarningsWhenDefaultsEnabled(t *testing.T) {
 		},
 		{
 			name:      "ClusterResourceType",
-			validator: clusterresourcetype.NewValidator(cost.WithMode(cost.ModeOff), cost.WithSchemaDefaults(enabled)),
+			validator: clusterresourcetype.NewValidator(enabled, cost.WithMode(cost.ModeOff)),
 			obj: &v1alpha1.ClusterResourceType{
 				ObjectMeta: metav1.ObjectMeta{Name: "crt-warn"},
 				Spec: v1alpha1.ClusterResourceTypeSpec{
@@ -294,7 +294,7 @@ func TestWebhooks_BoundWarningsWhenDefaultsEnabled(t *testing.T) {
 		},
 		{
 			name:       "Workflow",
-			validator:  workflow.NewValidator(cost.WithMode(cost.ModeOff), cost.WithSchemaDefaults(enabled)),
+			validator:  workflow.NewValidator(cost.WithMode(cost.ModeOff)),
 			noWarnings: true,
 			obj: &v1alpha1.Workflow{
 				ObjectMeta: metav1.ObjectMeta{Name: "wf-warn", Namespace: "default"},
@@ -306,7 +306,7 @@ func TestWebhooks_BoundWarningsWhenDefaultsEnabled(t *testing.T) {
 		},
 		{
 			name:       "ClusterWorkflow",
-			validator:  clusterworkflow.NewValidator(cost.WithMode(cost.ModeOff), cost.WithSchemaDefaults(enabled)),
+			validator:  clusterworkflow.NewValidator(cost.WithMode(cost.ModeOff)),
 			noWarnings: true,
 			obj: &v1alpha1.ClusterWorkflow{
 				ObjectMeta: metav1.ObjectMeta{Name: "cwf-warn"},

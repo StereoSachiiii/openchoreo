@@ -29,9 +29,9 @@ type clusterTraitServiceWithAuthz struct {
 var _ Service = (*clusterTraitServiceWithAuthz)(nil)
 
 // NewServiceWithAuthz creates a cluster trait service with authorization checks.
-func NewServiceWithAuthz(k8sClient client.Client, authzPDP authz.PDP, logger *slog.Logger, sd ...limits.SchemaDefaults) Service {
+func NewServiceWithAuthz(k8sClient client.Client, authzPDP authz.PDP, logger *slog.Logger, sd limits.SchemaDefaults) Service {
 	return &clusterTraitServiceWithAuthz{
-		internal: NewService(k8sClient, logger, sd...),
+		internal: NewService(k8sClient, logger, sd),
 		authz:    services.NewAuthzChecker(authzPDP, logger),
 	}
 }

@@ -26,6 +26,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 
 	openchoreodevv1alpha1 "github.com/openchoreo/openchoreo/api/v1alpha1"
+	"github.com/openchoreo/openchoreo/internal/limits"
 )
 
 var (
@@ -93,7 +94,7 @@ var _ = BeforeSuite(func() {
 	})
 	Expect(err).NotTo(HaveOccurred())
 
-	err = SetupResourceReleaseWebhookWithManager(mgr)
+	err = SetupResourceReleaseWebhookWithManager(mgr, limits.DefaultSchemaDefaults())
 	Expect(err).NotTo(HaveOccurred())
 
 	go func() {

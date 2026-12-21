@@ -608,35 +608,50 @@ func main() {
 			cost.WithLimits(celLimits),
 			cost.WithMode(parsedCostMode),
 			cost.WithSemaphore(costSem),
-			cost.WithSchemaDefaults(sdDefaults),
-		}
-		withCost := func(fn func(ctrl.Manager, ...cost.Option) error) func(ctrl.Manager) error {
-			return func(m ctrl.Manager) error { return fn(m, costOpts...) }
-		}
-		withSchema := func(fn func(ctrl.Manager, ...limits.SchemaDefaults) error) func(ctrl.Manager) error {
-			return func(m ctrl.Manager) error { return fn(m, sdDefaults) }
 		}
 		webhookSetups := []struct {
 			name  string
 			setup func(ctrl.Manager) error
 		}{
 			{"Project", projectwebhook.SetupProjectWebhookWithManager},
-			{"ComponentType", withCost(componenttypewebhook.SetupComponentTypeWebhookWithManager)},
-			{"ClusterComponentType", withCost(clustercomponenttypewebhook.SetupClusterComponentTypeWebhookWithManager)},
+			{"ComponentType", func(m ctrl.Manager) error {
+				return componenttypewebhook.SetupComponentTypeWebhookWithManager(m, sdDefaults, costOpts...)
+			}},
+			{"ClusterComponentType", func(m ctrl.Manager) error {
+				return clustercomponenttypewebhook.SetupClusterComponentTypeWebhookWithManager(m, sdDefaults, costOpts...)
+			}},
 			{"Component", componentwebhook.SetupComponentWebhookWithManager},
 			{"Workload", workloadwebhook.SetupWorkloadWebhookWithManager},
-			{"Trait", withCost(traitwebhook.SetupTraitWebhookWithManager)},
-			{"ClusterTrait", withCost(clustertraitwebhook.SetupClusterTraitWebhookWithManager)},
-			{"ComponentRelease", withSchema(componentreleasewebhook.SetupComponentReleaseWebhookWithManager)},
+			{"Trait", func(m ctrl.Manager) error { return traitwebhook.SetupTraitWebhookWithManager(m, sdDefaults, costOpts...) }},
+			{"ClusterTrait", func(m ctrl.Manager) error {
+				return clustertraitwebhook.SetupClusterTraitWebhookWithManager(m, sdDefaults, costOpts...)
+			}},
+			{"ComponentRelease", func(m ctrl.Manager) error {
+				return componentreleasewebhook.SetupComponentReleaseWebhookWithManager(m, sdDefaults)
+			}},
 			{"ReleaseBinding", releasebindingwebhook.SetupReleaseBindingWebhookWithManager},
-			{"ResourceType", withCost(resourcetypewebhook.SetupResourceTypeWebhookWithManager)},
-			{"ClusterResourceType", withCost(clusterresourcetypewebhook.SetupClusterResourceTypeWebhookWithManager)},
-			{"ResourceRelease", withSchema(resourcereleasewebhook.SetupResourceReleaseWebhookWithManager)},
-			{"EndpointType", withCost(endpointtypewebhook.SetupEndpointTypeWebhookWithManager)},
-			{"ClusterEndpointType", withCost(clusterendpointtypewebhook.SetupClusterEndpointTypeWebhookWithManager)},
-			{"EndpointRelease", withSchema(endpointreleasewebhook.SetupEndpointReleaseWebhookWithManager)},
-			{"Workflow", withCost(workflowwebhook.SetupWorkflowWebhookWithManager)},
-			{"ClusterWorkflow", withCost(clusterworkflowwebhook.SetupClusterWorkflowWebhookWithManager)},
+			{"ResourceType", func(m ctrl.Manager) error {
+				return resourcetypewebhook.SetupResourceTypeWebhookWithManager(m, sdDefaults, costOpts...)
+			}},
+			{"ClusterResourceType", func(m ctrl.Manager) error {
+				return clusterresourcetypewebhook.SetupClusterResourceTypeWebhookWithManager(m, sdDefaults, costOpts...)
+			}},
+			{"ResourceRelease", func(m ctrl.Manager) error {
+				return resourcereleasewebhook.SetupResourceReleaseWebhookWithManager(m, sdDefaults)
+			}},
+			{"EndpointType", func(m ctrl.Manager) error {
+				return endpointtypewebhook.SetupEndpointTypeWebhookWithManager(m, sdDefaults, costOpts...)
+			}},
+			{"ClusterEndpointType", func(m ctrl.Manager) error {
+				return clusterendpointtypewebhook.SetupClusterEndpointTypeWebhookWithManager(m, sdDefaults, costOpts...)
+			}},
+			{"EndpointRelease", func(m ctrl.Manager) error {
+				return endpointreleasewebhook.SetupEndpointReleaseWebhookWithManager(m, sdDefaults)
+			}},
+			{"Workflow", func(m ctrl.Manager) error { return workflowwebhook.SetupWorkflowWebhookWithManager(m, costOpts...) }},
+			{"ClusterWorkflow", func(m ctrl.Manager) error {
+				return clusterworkflowwebhook.SetupClusterWorkflowWebhookWithManager(m, costOpts...)
+			}},
 			{"AuthzRoleBinding", authzrolebindingwebhook.SetupAuthzRoleBindingWebhookWithManager},
 			{"ClusterAuthzRoleBinding", clusterauthzrolebindingwebhook.SetupClusterAuthzRoleBindingWebhookWithManager},
 		}

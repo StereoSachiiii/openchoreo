@@ -34,15 +34,11 @@ var traitTypeMeta = metav1.TypeMeta{
 var _ Service = (*traitService)(nil)
 
 // NewService creates a new trait service without authorization.
-func NewService(k8sClient client.Client, logger *slog.Logger, sd ...limits.SchemaDefaults) Service {
-	defaults := limits.DefaultSchemaDefaults()
-	if len(sd) > 0 {
-		defaults = sd[0]
-	}
+func NewService(k8sClient client.Client, logger *slog.Logger, sd limits.SchemaDefaults) Service {
 	return &traitService{
 		k8sClient:      k8sClient,
 		logger:         logger,
-		schemaDefaults: defaults,
+		schemaDefaults: sd,
 	}
 }
 

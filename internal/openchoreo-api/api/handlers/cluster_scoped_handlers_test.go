@@ -22,6 +22,7 @@ import (
 
 	openchoreov1alpha1 "github.com/openchoreo/openchoreo/api/v1alpha1"
 	authzcore "github.com/openchoreo/openchoreo/internal/authz/core"
+	"github.com/openchoreo/openchoreo/internal/limits"
 	"github.com/openchoreo/openchoreo/internal/openchoreo-api/api/gen"
 	svcpkg "github.com/openchoreo/openchoreo/internal/openchoreo-api/services"
 	clustercomponenttypesvc "github.com/openchoreo/openchoreo/internal/openchoreo-api/services/clustercomponenttype"
@@ -103,7 +104,7 @@ func newClusterComponentTypeService(t *testing.T, objects []client.Object, pdp a
 		WithScheme(newTestScheme(t)).
 		WithObjects(objects...).
 		Build()
-	return clustercomponenttypesvc.NewServiceWithAuthz(fakeClient, pdp, slog.Default())
+	return clustercomponenttypesvc.NewServiceWithAuthz(fakeClient, pdp, slog.Default(), limits.DefaultSchemaDefaults())
 }
 
 func newClusterTraitService(t *testing.T, objects []client.Object, pdp authzcore.PDP) clustertraitsvc.Service {
@@ -112,7 +113,7 @@ func newClusterTraitService(t *testing.T, objects []client.Object, pdp authzcore
 		WithScheme(newTestScheme(t)).
 		WithObjects(objects...).
 		Build()
-	return clustertraitsvc.NewServiceWithAuthz(fakeClient, pdp, slog.Default())
+	return clustertraitsvc.NewServiceWithAuthz(fakeClient, pdp, slog.Default(), limits.DefaultSchemaDefaults())
 }
 
 func newHandlerWithClusterTraitService(ctSvc clustertraitsvc.Service) *Handler {
@@ -135,7 +136,7 @@ func newClusterResourceTypeService(t *testing.T, objects []client.Object, pdp au
 		WithScheme(newTestScheme(t)).
 		WithObjects(objects...).
 		Build()
-	return clusterresourcetypesvc.NewServiceWithAuthz(fakeClient, pdp, slog.Default())
+	return clusterresourcetypesvc.NewServiceWithAuthz(fakeClient, pdp, slog.Default(), limits.DefaultSchemaDefaults())
 }
 
 func newHandlerWithClusterResourceTypeService(crtSvc clusterresourcetypesvc.Service) *Handler {

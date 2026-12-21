@@ -24,13 +24,9 @@ var endpointreleaselog = logf.Log.WithName("endpointrelease-resource")
 
 // SetupEndpointReleaseWebhookWithManager registers the validating webhook for
 // EndpointRelease in the manager.
-func SetupEndpointReleaseWebhookWithManager(mgr ctrl.Manager, sd ...limits.SchemaDefaults) error {
-	v := &Validator{schemaDefaults: limits.DefaultSchemaDefaults()}
-	if len(sd) > 0 {
-		v.schemaDefaults = sd[0]
-	}
+func SetupEndpointReleaseWebhookWithManager(mgr ctrl.Manager, sd limits.SchemaDefaults) error {
 	return ctrl.NewWebhookManagedBy(mgr, &openchoreodevv1alpha1.EndpointRelease{}).
-		WithCustomValidator(v).
+		WithCustomValidator(&Validator{schemaDefaults: sd}).
 		Complete()
 }
 

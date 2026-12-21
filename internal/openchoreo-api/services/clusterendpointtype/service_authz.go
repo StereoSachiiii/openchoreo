@@ -29,9 +29,9 @@ type clusterEndpointTypeServiceWithAuthz struct {
 var _ Service = (*clusterEndpointTypeServiceWithAuthz)(nil)
 
 // NewServiceWithAuthz creates a cluster endpoint type service with authorization checks.
-func NewServiceWithAuthz(k8sClient client.Client, authzPDP authz.PDP, logger *slog.Logger, sd ...limits.SchemaDefaults) Service {
+func NewServiceWithAuthz(k8sClient client.Client, authzPDP authz.PDP, logger *slog.Logger, sd limits.SchemaDefaults) Service {
 	return &clusterEndpointTypeServiceWithAuthz{
-		internal: NewService(k8sClient, logger, sd...),
+		internal: NewService(k8sClient, logger, sd),
 		authz:    services.NewAuthzChecker(authzPDP, logger),
 	}
 }

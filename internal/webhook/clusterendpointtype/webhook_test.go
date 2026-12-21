@@ -12,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 
 	openchoreodevv1alpha1 "github.com/openchoreo/openchoreo/api/v1alpha1"
+	"github.com/openchoreo/openchoreo/internal/limits"
 	"github.com/openchoreo/openchoreo/internal/validation/cost"
 )
 
@@ -100,7 +101,7 @@ var _ = Describe("ClusterEndpointType Webhook", func() {
 		}
 
 		It("enforce mode rejects an over-budget ClusterEndpointType on create", func() {
-			enforceVal := NewValidator(cost.WithMode(cost.ModeEnforce))
+			enforceVal := NewValidator(limits.DefaultSchemaDefaults(), cost.WithMode(cost.ModeEnforce))
 			warnings, err := enforceVal.ValidateCreate(ctx, makeOverbudgetCET(3))
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("CEL cost verdict: OVER BUDGET"))
@@ -108,7 +109,7 @@ var _ = Describe("ClusterEndpointType Webhook", func() {
 		})
 
 		It("enforce mode allows decreasing cost on update via non-increasing ratchet", func() {
-			enforceVal := NewValidator(cost.WithMode(cost.ModeEnforce))
+			enforceVal := NewValidator(limits.DefaultSchemaDefaults(), cost.WithMode(cost.ModeEnforce))
 			oldObj := makeOverbudgetCET(3)
 			newObj := makeOverbudgetCET(2) // lower cost
 			warnings, err := enforceVal.ValidateUpdate(ctx, oldObj, newObj)
@@ -118,7 +119,7 @@ var _ = Describe("ClusterEndpointType Webhook", func() {
 		})
 
 		It("enforce mode rejects increasing cost on update violating ratchet", func() {
-			enforceVal := NewValidator(cost.WithMode(cost.ModeEnforce))
+			enforceVal := NewValidator(limits.DefaultSchemaDefaults(), cost.WithMode(cost.ModeEnforce))
 			oldObj := makeOverbudgetCET(2)
 			newObj := makeOverbudgetCET(3) // higher cost
 			warnings, err := enforceVal.ValidateUpdate(ctx, oldObj, newObj)

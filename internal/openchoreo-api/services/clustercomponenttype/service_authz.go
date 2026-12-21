@@ -29,9 +29,9 @@ type clusterComponentTypeServiceWithAuthz struct {
 var _ Service = (*clusterComponentTypeServiceWithAuthz)(nil)
 
 // NewServiceWithAuthz creates a cluster component type service with authorization checks.
-func NewServiceWithAuthz(k8sClient client.Client, authzPDP authz.PDP, logger *slog.Logger, sd ...limits.SchemaDefaults) Service {
+func NewServiceWithAuthz(k8sClient client.Client, authzPDP authz.PDP, logger *slog.Logger, sd limits.SchemaDefaults) Service {
 	return &clusterComponentTypeServiceWithAuthz{
-		internal: NewService(k8sClient, logger, sd...),
+		internal: NewService(k8sClient, logger, sd),
 		authz:    services.NewAuthzChecker(authzPDP, logger),
 	}
 }

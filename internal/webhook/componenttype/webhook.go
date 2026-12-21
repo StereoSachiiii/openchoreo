@@ -8,7 +8,6 @@ import (
 	"fmt"
 
 	apiextschema "k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
-	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -22,6 +21,7 @@ import (
 	"github.com/openchoreo/openchoreo/internal/validation/component"
 	"github.com/openchoreo/openchoreo/internal/validation/cost"
 	"github.com/openchoreo/openchoreo/internal/validation/schemautil"
+	webhookutil "github.com/openchoreo/openchoreo/internal/webhook"
 )
 
 // nolint:unused
@@ -29,9 +29,9 @@ import (
 var componenttypelog = logf.Log.WithName("componenttype-resource")
 
 // SetupComponentTypeWebhookWithManager registers the webhook for ComponentType in the manager.
-func SetupComponentTypeWebhookWithManager(mgr ctrl.Manager, opts ...cost.Option) error {
+func SetupComponentTypeWebhookWithManager(mgr ctrl.Manager, sd limits.SchemaDefaults, opts ...cost.Option) error {
 	return ctrl.NewWebhookManagedBy(mgr, &openchoreodevv1alpha1.ComponentType{}).
-		WithCustomValidator(NewValidator(opts...)).
+		WithCustomValidator(NewValidator(sd, opts...)).
 		Complete()
 }
 
@@ -40,13 +40,15 @@ func SetupComponentTypeWebhookWithManager(mgr ctrl.Manager, opts ...cost.Option)
 // Validator validates ComponentType resources
 // +kubebuilder:object:generate=false
 type Validator struct {
-	costChecker *cost.WebhookCostChecker
+	costChecker    *cost.WebhookCostChecker
+	schemaDefaults limits.SchemaDefaults
 }
 
 // NewValidator constructs a Validator configured with the given cost options.
-func NewValidator(opts ...cost.Option) *Validator {
+func NewValidator(sd limits.SchemaDefaults, opts ...cost.Option) *Validator {
 	return &Validator{
-		costChecker: cost.NewWebhookCostChecker(opts...),
+		costChecker:    cost.NewWebhookCostChecker(opts...),
+		schemaDefaults: sd,
 	}
 }
 
@@ -60,7 +62,7 @@ func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (adm
 	}
 	componenttypelog.Info("Validation for ComponentType upon creation", "name", componenttype.GetName())
 
-	paramSchema, envSchema, boundWarnings, allErrs := validateComponentType(componenttype, v.costChecker.SchemaDefaults())
+	paramSchema, envSchema, boundWarnings, allErrs := validateComponentType(componenttype, v.schemaDefaults)
 
 	if len(allErrs) > 0 {
 		return nil, apierrors.NewInvalid(componenttype.GroupVersionKind().GroupKind(), componenttype.GetName(), allErrs)
@@ -75,48 +77,31 @@ func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (adm
 
 // ValidateUpdate implements webhook.CustomValidator so a webhook will be registered for the type ComponentType.
 func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.Object) (admission.Warnings, error) {
-	oldComponentType, ok := oldObj.(*openchoreodevv1alpha1.ComponentType)
-	if !ok {
-		return nil, fmt.Errorf("expected a ComponentType object for the oldObj but got %T", oldObj)
-	}
-
-	newComponentType, ok := newObj.(*openchoreodevv1alpha1.ComponentType)
-	if !ok {
-		return nil, fmt.Errorf("expected a ComponentType object for the newObj but got %T", newObj)
-	}
-	componenttypelog.Info("Validation for ComponentType upon update", "name", newComponentType.GetName())
-
-	if !newComponentType.DeletionTimestamp.IsZero() && equality.Semantic.DeepEqual(oldComponentType.Spec, newComponentType.Spec) {
-		return nil, nil
-	}
-
-	// Note: spec.workloadType immutability is enforced by CEL rules in the CRD schema
-
-	paramSchema, envSchema, boundWarnings, allErrs := validateComponentType(newComponentType, v.costChecker.SchemaDefaults())
-
-	if len(allErrs) > 0 {
-		return nil, apierrors.NewInvalid(newComponentType.GroupVersionKind().GroupKind(), newComponentType.GetName(), allErrs)
-	}
-
-	if equality.Semantic.DeepEqual(oldComponentType.Spec, newComponentType.Spec) {
-		return nil, nil
-	}
-
-	costWarnings, err := v.costChecker.CheckUpdate(ctx, "ComponentType", newComponentType.GetName(),
-		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
+	var paramSchema, envSchema *apiextschema.Structural
+	return webhookutil.ValidateTemplateUpdate(ctx, oldObj, newObj, webhookutil.TemplateUpdateHooks[*openchoreodevv1alpha1.ComponentType, openchoreodevv1alpha1.ComponentTypeSpec]{
+		Kind:    "ComponentType",
+		Checker: v.costChecker,
+		SpecOf:  func(ct *openchoreodevv1alpha1.ComponentType) openchoreodevv1alpha1.ComponentTypeSpec { return ct.Spec },
+		ValidateNew: func(newCT *openchoreodevv1alpha1.ComponentType) (admission.Warnings, field.ErrorList) {
+			componenttypelog.Info("Validation for ComponentType upon update", "name", newCT.GetName())
+			var boundWarnings admission.Warnings
+			var allErrs field.ErrorList
+			paramSchema, envSchema, boundWarnings, allErrs = validateComponentType(newCT, v.schemaDefaults)
+			return boundWarnings, allErrs
+		},
+		EstimateOld: func(oldCT *openchoreodevv1alpha1.ComponentType, opts ...cost.Option) (cost.TemplateEstimate, error) {
 			oldParamSchema, oldEnvSchema, err := schemautil.ExtractSchemasStrict(
-				oldComponentType.Spec.Parameters, oldComponentType.Spec.EnvironmentConfigs, v.costChecker.SchemaDefaults(),
+				oldCT.Spec.Parameters, oldCT.Spec.EnvironmentConfigs, v.schemaDefaults,
 			)
 			if err != nil {
 				return cost.TemplateEstimate{}, err
 			}
-			return component.EstimateComponentType(oldComponentType.Spec, oldParamSchema, oldEnvSchema, opts...)
+			return component.EstimateComponentType(oldCT.Spec, oldParamSchema, oldEnvSchema, opts...)
 		},
-		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
-			return component.EstimateComponentType(newComponentType.Spec, paramSchema, envSchema, opts...)
+		EstimateNew: func(newCT *openchoreodevv1alpha1.ComponentType, opts ...cost.Option) (cost.TemplateEstimate, error) {
+			return component.EstimateComponentType(newCT.Spec, paramSchema, envSchema, opts...)
 		},
-	)
-	return append(boundWarnings, costWarnings...), err
+	})
 }
 
 // ValidateDelete implements webhook.CustomValidator so a webhook will be registered for the type ComponentType.

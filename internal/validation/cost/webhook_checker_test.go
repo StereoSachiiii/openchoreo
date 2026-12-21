@@ -378,11 +378,6 @@ func TestWebhookCostChecker(t *testing.T) {
 		assert.Less(t, elapsed, time.Second, "must fail fast on acquire timeout rather than waiting full 1s watchdog")
 	})
 
-	t.Run("default checker matches nil checker SchemaDefaults", func(t *testing.T) {
-		var nilChecker *cost.WebhookCostChecker
-		assert.Equal(t, nilChecker.SchemaDefaults(), cost.NewWebhookCostChecker().SchemaDefaults())
-	})
-
 	t.Run("shared semaphore throttles across separate checkers", func(t *testing.T) {
 		sharedSem := make(chan struct{}, 1)
 		c1 := cost.NewWebhookCostChecker(cost.WithMode(cost.ModeEnforce), cost.WithTimeout(time.Second), cost.WithSemaphore(sharedSem))

@@ -18,6 +18,7 @@ import (
 
 	openchoreov1alpha1 "github.com/openchoreo/openchoreo/api/v1alpha1"
 	authzcore "github.com/openchoreo/openchoreo/internal/authz/core"
+	"github.com/openchoreo/openchoreo/internal/limits"
 	"github.com/openchoreo/openchoreo/internal/openchoreo-api/api/gen"
 	"github.com/openchoreo/openchoreo/internal/openchoreo-api/services/handlerservices"
 	resourcetypesvc "github.com/openchoreo/openchoreo/internal/openchoreo-api/services/resourcetype"
@@ -29,7 +30,7 @@ func newResourceTypeService(t *testing.T, objects []client.Object, pdp authzcore
 		WithScheme(newTestScheme(t)).
 		WithObjects(objects...).
 		Build()
-	return resourcetypesvc.NewServiceWithAuthz(fakeClient, pdp, slog.Default())
+	return resourcetypesvc.NewServiceWithAuthz(fakeClient, pdp, slog.Default(), limits.DefaultSchemaDefaults())
 }
 
 func newHandlerWithResourceTypeService(svc resourcetypesvc.Service) *Handler {

@@ -32,13 +32,9 @@ var componentreleaselog = logf.Log.WithName("componentrelease-resource")
 var omitValue = field.OmitValueType{}
 
 // SetupComponentReleaseWebhookWithManager registers the webhook for ComponentRelease in the manager.
-func SetupComponentReleaseWebhookWithManager(mgr ctrl.Manager, sd ...limits.SchemaDefaults) error {
-	v := &Validator{schemaDefaults: limits.DefaultSchemaDefaults()}
-	if len(sd) > 0 {
-		v.schemaDefaults = sd[0]
-	}
+func SetupComponentReleaseWebhookWithManager(mgr ctrl.Manager, sd limits.SchemaDefaults) error {
 	return ctrl.NewWebhookManagedBy(mgr, &openchoreodevv1alpha1.ComponentRelease{}).
-		WithCustomValidator(v).
+		WithCustomValidator(&Validator{schemaDefaults: sd}).
 		WithCustomDefaulter(&Defaulter{}).
 		Complete()
 }

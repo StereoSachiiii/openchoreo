@@ -21,6 +21,7 @@ import (
 
 	openchoreov1alpha1 "github.com/openchoreo/openchoreo/api/v1alpha1"
 	authzcore "github.com/openchoreo/openchoreo/internal/authz/core"
+	"github.com/openchoreo/openchoreo/internal/limits"
 	"github.com/openchoreo/openchoreo/internal/openchoreo-api/api/gen"
 	svcpkg "github.com/openchoreo/openchoreo/internal/openchoreo-api/services"
 	clusterendpointtypesvc "github.com/openchoreo/openchoreo/internal/openchoreo-api/services/clusterendpointtype"
@@ -34,7 +35,7 @@ func newClusterEndpointTypeService(t *testing.T, objects []client.Object, pdp au
 		WithScheme(newTestScheme(t)).
 		WithObjects(objects...).
 		Build()
-	return clusterendpointtypesvc.NewServiceWithAuthz(fakeClient, pdp, slog.Default())
+	return clusterendpointtypesvc.NewServiceWithAuthz(fakeClient, pdp, slog.Default(), limits.DefaultSchemaDefaults())
 }
 
 func newHandlerWithClusterEndpointTypeService(cetSvc clusterendpointtypesvc.Service) *Handler {

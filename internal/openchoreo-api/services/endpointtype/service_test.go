@@ -14,12 +14,13 @@ import (
 
 	openchoreov1alpha1 "github.com/openchoreo/openchoreo/api/v1alpha1"
 	"github.com/openchoreo/openchoreo/internal/openchoreo-api/services"
+	"github.com/openchoreo/openchoreo/internal/limits"
 	"github.com/openchoreo/openchoreo/internal/openchoreo-api/services/testutil"
 )
 
 func newService(t *testing.T, objs ...client.Object) Service {
 	t.Helper()
-	return NewService(testutil.NewFakeClient(objs...), testutil.TestLogger())
+	return NewService(testutil.NewFakeClient(objs...), testutil.TestLogger(), limits.DefaultSchemaDefaults())
 }
 
 func TestCreateEndpointType(t *testing.T) {

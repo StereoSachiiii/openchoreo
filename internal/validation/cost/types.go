@@ -45,24 +45,18 @@ func WithSemaphore(sem chan struct{}) Option {
 	return func(c *budgetConfig) { c.sem = sem }
 }
 
-// WithSchemaDefaults sets the platform schema defaults used by admission webhooks.
-func WithSchemaDefaults(cfg limits.SchemaDefaults) Option {
-	return func(c *budgetConfig) { c.schemaDefaults = cfg }
-}
-
 // budgetConfig holds the resolved ceilings and webhook checker settings.
 type budgetConfig struct {
-	limits         limits.CELExecutionLimits
-	budget         uint64
-	mode           Mode
-	timeout        time.Duration
-	sem            chan struct{}
-	schemaDefaults limits.SchemaDefaults
+	limits  limits.CELExecutionLimits
+	budget  uint64
+	mode    Mode
+	timeout time.Duration
+	sem     chan struct{}
 }
 
 // resolveBudgetConfig applies opts and fills in defaults via limits.CELExecutionLimits.Resolve.
 func resolveBudgetConfig(opts []Option) budgetConfig {
-	c := budgetConfig{schemaDefaults: limits.DefaultSchemaDefaults()}
+	var c budgetConfig
 	for _, opt := range opts {
 		opt(&c)
 	}
