@@ -1,0 +1,469 @@
+# Static CEL Cost Enforcement
+
+Runtime guards (see [CEL Cost Enforcement (Runtime)](./cost-enforcement.md)) stop an
+expensive template render from exhausting controller CPU or memory, but they fire late —
+during reconciliation, after the template CR is already stored. Static admission cost
+estimation closes that feedback loop by computing a worst-case `cel-go` cost estimate
+(`checker.Cost`) at `CREATE` and `UPDATE` across all 10 template CRDs:
+
+- `ComponentType`, `ClusterComponentType`
+- `Trait`, `ClusterTrait`
+- `EndpointType`, `ClusterEndpointType`
+- `ResourceType`, `ClusterResourceType`
+- `Workflow`, `ClusterWorkflow`
+
+```mermaid
+flowchart LR
+    Sub["Template CR submitted"] --> WH["Admission webhook"]
+    WH --> Est["Static worst-case CEL cost estimate"]
+    Est --> Check{"Over budget?"}
+    Check -->|No| Admit["Admit"]
+    Check -->|Yes| Mode{"celCostMode?"}
+    Mode -->|warn| Warn["Admit with Warning headers"]
+    Mode -->|enforce| Deny["Reject (403) with field path and fix"]
+```
+
+---
+
+## Why static cost estimation (instead of schema-only caps)
+
+Requiring `maxItems` / `maxProperties` on every schema field without estimating CEL cost
+is not enough:
+
+- **Bounded lists still allow $O(N^2)$ / $O(N^3)$ DoS:** Even with `maxItems: 500`, a nested
+  comprehension or a `forEach` wrapping `.map()` reaches tens of millions of iterations.
+- **Schema-less expressions bypass schema checks:** `lists.range(2000).map(...)`, chained
+  string concatenation, `split()`, regex `matches()`, and `oc_hash` inside loops burn CPU
+  without referencing `spec.parameters`.
+- **Platform context has no author schema:** Templates can iterate `configurations.configs.envs`
+  (`1,024`), `workload.endpoints` (`128`), or `metadata.annotations` (`52,428`).
+- **Per-field caps miss template-wide fan-out:** Twenty-five resources each looping over a
+  `maxItems: 500` list pass per-field checks but materialize `12,500` objects (exceeding the
+  `10,000` render cap).
+- **No false positives on `O(1)` pass-through:** Copying `${parameters.args}` into a
+  container spec does not iterate the list. Static estimation admits pass-through fields
+  silently and asks for `maxItems` only when an expression actually breaches budget.
+
+---
+
+## End-to-end architecture
+
+```mermaid
+flowchart LR
+    Helm["Helm values.yaml<br/>(null defaults -> Go built-ins or env)"] -->|CLI flags| Bin["cmd/main.go &<br/>cmd/openchoreo-api/main.go"]
+    Bin -->|CELExecutionLimits + SchemaDefaults| WH["10 Template Webhooks +<br/>3 Release Webhooks"]
+    Bin -->|SchemaDefaults| API["openchoreo-api<br/>8 Schema Services"]
+    CR["Template CR<br/>(CREATE / UPDATE)"] --> WH
+    WH --> Extract["schemautil.ExtractAndValidateSchemas<br/>& ExtractSchemasStrict"]
+    Extract --> Eff["schema.BoundedSchema<br/>ResolveRefs + InjectDefaultBounds"]
+    Eff --> Decl["schemautil.SchemaToDeclType<br/>+ decltype.ExtractFields"]
+    Decl --> Dom["Domain Estimators<br/>component / endpoint / resource / workflow"]
+    Dom --> Cost["internal/validation/cost/<br/>SpecEstimator + declTypeCostEstimator"]
+    Cost --> Check["WebhookCostChecker<br/>1s Watchdog + 4-Pass Ratchet + Mode"]
+    Check -->|Admit / Warn / Reject| K8s["Kubernetes API Server"]
+    K8s -->|Reconcile| RT["Runtime Guards<br/>internal/template/ (CostBudget + forEach cap)"]
+```
+
+### Package map
+
+| Package | Responsibility |
+|---|---|
+| `internal/limits/` | Pure value types and defaults (`CELExecutionLimits`, `SchemaDefaults`, platform bounds); zero globals. |
+| `internal/config/` | Shared `FlagSchemaDefaults*` CLI flag constants used by both binaries. |
+| `internal/schema/` | `$ref` resolution, opt-in `InjectDefaultBounds`, `BoundedSchema` projection, `DefaultBoundsRejectionSuffix`. |
+| `internal/validation/decltype/` | Go struct reflection and embedded Workload CRD bounds into CEL `DeclType` trees. |
+| `internal/validation/schemautil/` | Structural schema extraction, aggregated bound warnings, `NormalizeForCEL`, `SchemaToDeclType`. |
+| `internal/validation/cost/` | `SpecEstimator`, `declTypeCostEstimator`, `EnvOptions()`, `MissingBounds`, UPDATE ratchet, `WebhookCostChecker`. |
+| `internal/validation/{component,endpoint,resource,workflow}/` | Per-kind CEL environments and domain estimators. |
+| `internal/webhook/*/` | 10 template webhooks (cost + schema) and 3 release webhooks (`ComponentRelease`, `ResourceRelease`, `EndpointRelease`). |
+| `internal/openchoreo-api/` | `koanf` config and 8 schema-serving API services wired with `cfg.SchemaDefaults`. |
+
+---
+
+## Hard ceilings and enforcement modes
+
+Built-in ceilings live in `internal/limits/limits.go` and `internal/validation/cost/webhook_checker.go`:
+
+| Limit | Constant | Default |
+|---|---|---|
+| Single CEL expression | `DefaultCELExpressionLimit` | `2,000,000` |
+| Cumulative render budget | `ReconcileBudget` (`factor * exprLimit`) | `2,000,000` (`factor = 1`, overflow-saturated) |
+| Render-wide `forEach` cap | `DefaultCELForEachLimit` | `10,000` (no separate per-loop cap) |
+| JSON Patch operations cap | `DefaultCELPatchLimit` | `10,000` (enforced statically on traits + at runtime) |
+| `lists.range` cap | `DefaultCELListsRangeLimit` | `10,000` |
+| Webhook watchdog timeout | `DefaultCostTimeout` | `1s` (shared across `estimateNew` + lazy `estimateOld` on `UPDATE`) |
+| Webhook concurrency | `DefaultMaxConcurrentPerWebhook` / `DefaultMaxConcurrentEstimations` | `2` per webhook inside `4` pod-wide (`200ms` acquire -> `429 TooManyRequests`) |
+
+### Admission modes (`--cel-cost-mode` / `CEL_COST_MODE`)
+
+| Mode | Budget, render-cap, or patch-cap breach | Watchdog timeout, full semaphore, or panic |
+|---|---|---|
+| `warn` *(default)* | Admitted with UTF-8-safe split Warning headers (`<= 240 B/line`, `<= 3,800 B` total) + structured log | Admitted with `"CEL cost analysis skipped: ..."` warning |
+| `enforce` | Rejected (`403 Forbidden`) with field path and remediation | Rejected (`429 TooManyRequests` on semaphore timeout; error on timeout/panic) |
+| `off` | Cost estimation skipped (schema `boundWarnings` still emitted if `schemaDefaults.enabled=true`) | N/A |
+
+### Prometheus metrics
+
+`WebhookCostChecker` registers two metrics on the controller-runtime registry:
+
+| Metric | Type | Labels / Buckets |
+|---|---|---|
+| `openchoreo_cel_cost_validation_total` | Counter | `kind`, `mode` (`warn`, `enforce`), `outcome` (`within_budget`, `over_budget`, `ratcheted`, `throttled`, `timeout`, `error`) |
+| `openchoreo_cel_cost_validation_duration_seconds` | Histogram | `kind`; buckets `0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0` s |
+
+Alert on `outcome=~"over_budget|throttled|timeout|error"` while running in `warn` mode before switching to `enforce`.
+
+---
+
+## Request flows and UPDATE ratchet
+
+### CREATE flow
+
+Existing OpenAPI and CEL syntax validation runs first. Static cost estimation runs only if
+structural validation passes.
+
+```mermaid
+flowchart TD
+    Apply["kubectl apply"] --> API["kube-apiserver"]
+    API --> Val["Validator.ValidateCreate"]
+    Val --> Struct{"Schema & CEL syntax valid?"}
+    Struct -->|No| Err422["Return 422 Invalid"]
+    Struct -->|Yes| Off{"mode == off?"}
+    Off -->|Yes| AdmitOff["Admit"]
+    Off -->|No| Checker["WebhookCostChecker.CheckCreate<br/>(1s watchdog, 2/kind in 4/pod sem)"]
+    Checker --> Dom["Domain estimator -> SpecEstimator.Result()"]
+    Dom --> Verdict{"Verdict?"}
+    Verdict -->|WITHIN BUDGET| AdmitOK["Admit"]
+    Verdict -->|OVER BUDGET| Mode{"Mode?"}
+    Mode -->|warn| AdmitWarn["Admit with split Warning headers"]
+    Mode -->|enforce| Deny["Deny (403) with diagnostics"]
+```
+
+### UPDATE flow and 4-pass non-increasing ratchet
+
+Existing over-budget templates remain updatable as long as an edit does not introduce a new
+violation or worsen an existing one. `CheckUpdate` holds one semaphore slot pair and one
+shared `1s` deadline across both `estimateNew` and lazy `estimateOld`.
+
+```mermaid
+flowchart TD
+    Upd["Validator.ValidateUpdate"] --> Term{"Terminating and spec unchanged?"}
+    Term -->|Yes| AdmitTerm["Admit immediately (finalizer safe)"]
+    Term -->|No| Struct{"Schema & CEL syntax valid?"}
+    Struct -->|No| Err422["Return 422 Invalid"]
+    Struct -->|Yes| Unchanged{"Spec unchanged?"}
+    Unchanged -->|Yes| AdmitNoop["Admit and skip cost check"]
+    Unchanged -->|No| Off{"mode == off?"}
+    Off -->|Yes| AdmitOff["Admit"]
+    Off -->|No| EstNew["Estimate new object"]
+    EstNew --> NewOK{"WITHIN BUDGET?"}
+    NewOK -->|Yes| AdmitOK["Admit (old object never parsed)"]
+    NewOK -->|No| EstOld["Lazily extract (ExtractSchemasStrict) & estimate old object"]
+    EstOld --> Reg{"4-pass Regressions found?"}
+    Reg -->|No| Ratchet["Admit with ratchet warning (even in enforce)"]
+    Reg -->|Yes| Mode{"Mode?"}
+    Mode -->|warn| WarnReg["Admit with warning (regressed violations only)"]
+    Mode -->|enforce| DenyReg["Deny (403, regressed violations only)"]
+```
+
+`TemplateEstimate.Regressions(prev)` (`internal/validation/cost/types.go`) covers all four
+violation kinds (`EXPR_OVER_BUDGET`, `RENDER_CAP`, `PATCH_CAP`, `TOTAL_BUDGET`):
+
+1. **Pass 1:** Exact `(Key, Expression)`.
+2. **Pass 2:** Same `(resourceGroup(ResourceID), Expression)` with equal `Actual` (`EXPR_OVER_BUDGET`).
+3. **Pass 3:** Same `(resourceGroup(ResourceID), Expression)` for remaining `EXPR_OVER_BUDGET` items (prevents false regressions when inserting or reordering list items).
+4. **Pass 4:** Exact `Key` (expressions edited in place).
+
+Any unmatched violation or violation with `Actual > prev.Actual` is a regression. Moving
+from `math.MaxUint64` (`"unbounded"`) to any finite cost counts as progress. When both old
+and new totals saturate at `math.MaxUint64`, `(UnboundedCount, BoundedTotalCost)` is
+compared lexicographically so fixing one of several unbounded expressions or loops is always
+allowed even as `BoundedTotalCost` increases.
+
+---
+
+## Size bound resolution (KEP-2876 model)
+
+`declTypeCostEstimator` resolves collection and string bounds from four sources:
+
+```mermaid
+flowchart TD
+    Field["Field in CEL expression"] --> Kind{"Schema or platform field?"}
+
+    Kind -->|Schema: parameters / environmentConfigs| HasBound{"Author set maxItems / maxProperties / maxLength?"}
+    HasBound -->|Yes| Clamp["Use author bound (clamped to 3 MiB)"]
+    HasBound -->|No| L2{"schemaDefaults.enabled and parameters?"}
+    L2 -->|Yes| Inject["Inject 500 items / 500 props / 32,768 chars"]
+    L2 -->|No| Fallback["1.5 MiB physical fallback + record MissingBound"]
+
+    Kind -->|Platform field| Known{"Bound in Workload CRD or limits.go?"}
+    Known -->|Yes| UsePlat["Use CRD or limits.go bound"]
+    Known -->|No| Unb{"Workflow metadata.labels or unpathed collection?"}
+    Unb -->|Yes| FailClosed["Fail closed to math.MaxUint64 (unbounded)"]
+    Unb -->|No| Generic["253 chars (strings), 2,500 (context slices/maps & resource.*), 100 (externalRefs/applied)"]
+```
+
+1. **Author OpenAPI v3 bounds (`parameters` / `environmentConfigs`).** `PropagateStructuralBounds`
+   copies `maxItems`, `maxProperties`, and `maxLength` onto `DeclType.MaxElements` (resetting
+   omitted bounds to `0`, except enums and fixed string formats `date`, `date-time`,
+   `duration`). Explicit bounds are clamped against `maxDeclaredObjectSizeBytes` (`3 MiB`).
+2. **Missing-bound fallback (`1.5 MiB`).** When `MaxElements == 0` and `schemaDefaults` is
+   disabled, schema fields fall back to the physical 1.5 MiB etcd payload ceiling
+   (`MaxObjectSizeBytes = 1,572,864`: `524,287` list items, `314,572` map entries, or
+   `1,572,862` chars) and record a `MissingBound` with the exact YAML path. Copy-through
+   (`O(1)`) expressions still pass silently; iterating an unbounded collection exceeds
+   `2,000,000` and reports the missing OpenAPI keyword.
+3. **Platform & embedded Workload CRD bounds (`internal/validation/decltype/reflect.go`, `internal/limits/limits.go`).**
+   Workload CRD bounds are extracted from embedded `config/crd/bases/openchoreo.dev_workloads.yaml`
+   at `init()`:
+   - `workload.container.image`: `1,024` chars; `command`: `128` items; `args`: `512` items
+   - `workload.container.env` / `configurations.configs.envs` / `configurations.secrets.envs`: `1,024` items
+   - `workload.container.files` / `configurations.configs.files` / `configurations.secrets.files`: `256` items
+   - `workload.endpoints` / `derived.servicePorts`: `128` entries
+   - `configurations.toConfigEnvsByContainer()` / `toSecretEnvsByContainer()`: `1` entry
+   - `configurations.toContainerVolumeMounts()` / `toVolumes()` (`derived.configVolumeMounts` / `configVolumes`): `512` items
+   - `dependencies.items` / `dependencies.resources`: `50` items (`envVars`: `1,024`, `volumeMounts`/`volumes`: `256`)
+   - `gateway.ingress.backends` / `backendRefs`: `16` items; `metadata.podSelectors`: `8` entries
+   - `metadata.labels` (Component/Trait/Endpoint/Resource): `16` entries (controller-built `standardLabels`)
+   - `metadata.annotations` and `dataplane.annotations`: Kubernetes's `256 KiB` ceiling (`MaxAnnotationEntries = 52,428`, `MaxAnnotationValueLength = 262,144`), so copy-through, lookup, `oc_merge`, and 1D `.map()` pass while `forEach` and $O(N^2)$ fail
+   - Workflow `metadata.labels`: unbounded (`MaxElements = 0`, copies `ObjectMeta.Labels`; copy-through/lookup pass while `oc_merge`, comprehensions, and `forEach` fail closed as `"unbounded"`)
+   - Post-render `resource.*` collections: `2,500`, except `resource.metadata.annotations` which uses Kubernetes's `256 KiB` ceiling (`52,428` entries and `262,144` B values); `externalRefs` and `applied` dynamic subtrees: `100`; platform strings without an explicit `maxLength`: `253` (`63` for DNS label fields)
+4. **Unpathed & unknown nodes.** `EstimateSize` recovers dropped/truncated paths via
+   `extractExprPath` (`dyn()`, `_?._`, `_[_]`, `_[?_]`; rejects `has()`). Unpathed
+   comprehension outputs use `cel-go`'s `ComputedSize()`, while unpathed collections without
+   `ComputedSize()` (including unknown-size `.distinct()` and `oc_merge`) fail closed to
+   `math.MaxUint64`. String arguments to `oc_hash`, `oc_generate_name`, `oc_dns_label`, and
+   `list.join` resolve paths, ternaries, `+`, `orValue`, `.filter()`, `.map()`, and `.split()`
+   statically and fail closed to `1.5 MiB` (`DefaultMaxLength`) on unknown expressions.
+5. **Multiplicative `forEach` scaling.** `ResourceScope.SetForEach` intercepts `size(<expr>)`
+   through `cel-go` and multiplies looped body expressions by `LoopBound` (`forEach`,
+   `includeWhen`, and `when` expressions are marked `Unlooped` and counted once).
+
+---
+
+## Opt-in platform `schemaDefaults`
+
+By default (`schemaDefaults.enabled: false`), no bounds are injected into schemas. When an
+operator enables `schemaDefaults.enabled=true`, `schema.BoundedSchema`
+(`internal/schema/bounded.go`) resolves `$ref`/`$defs` and injects calibrated defaults
+(`maxItems: 500`, `maxProperties: 500`, `maxLength: 32,768`) in memory wherever authors
+omitted them, without mutating stored CRDs or overwriting author-declared bounds.
+
+```mermaid
+flowchart TD
+    Author["Author openAPIV3Schema"] --> Bound["schema.NewBoundedSection(section, cfg)<br/>ResolveRefs + InjectDefaultBounds"]
+    SD["limits.SchemaDefaults<br/>(500 / 500 / 32,768)"] --> Bound
+    Bound -->|Structural()| TWH["8 Template Webhooks<br/>(static cost + 1 aggregated warning)"]
+    Bound -->|JSONSchema()| RWH["3 Release Webhooks<br/>(422 Invalid on oversized payload)"]
+    Bound -->|Raw() / JSONSchema()| API["8 openchoreo-api Services<br/>(UI / CLI see identical bounds)"]
+```
+
+### Enforced vs excluded surfaces
+
+- **Applied (`spec.parameters` only):**
+  - **8 template webhooks:** `ComponentType`, `ClusterComponentType`, `Trait`, `ClusterTrait`, `ResourceType`, `ClusterResourceType`, `EndpointType`, `ClusterEndpointType` (each emits at most one aggregated bound warning `<= 240 B`, e.g. `6 schema fields using platform defaults: ... (+3 more)`).
+  - **3 release webhooks:** `ComponentRelease`, `ResourceRelease`, `EndpointRelease` (validate developer parameter payloads against the same `BoundedSchema` and append `schema.DefaultBoundsRejectionSuffix` on `422 Invalid`).
+  - **8 `openchoreo-api` schema services:** the matching 8 services serve schemas with the injected defaults so UI and CLI clients enforce the same limits.
+- **Excluded (always disabled, even when `schemaDefaults.enabled=true`):**
+  - `Workflow` and `ClusterWorkflow` (webhooks and API) — no `WorkflowRun` release webhook enforces default bounds.
+  - `ProjectType` and `ClusterProjectType` (API) — no admission webhook enforces default bounds.
+  - `environmentConfigs` (all webhooks and `Component` API) — not validated with `schemaDefaults` at release admission.
+  - All 5 rendering pipelines and scaffolding — never inject `schemaDefaults` during reconciliation so enabling the flag cannot retroactively break already-admitted releases.
+
+### Injection rules (`internal/schema/bounds.go`)
+
+- Never overwrites explicit `maxItems`, `maxProperties`, `maxLength`, or `allOf` bounds.
+- Skips `additionalProperties: false`, struct objects with declared `properties` and no `additionalProperties`, typed `enum` strings, fixed string formats (`date`, `date-time`, `duration`), and canonical `x-kubernetes-int-or-string` `anyOf` branches.
+- Handles tuple `items`, hybrid objects (`cfg.MaxProperties + len(properties)`), `min*` clamping (`max >= min`), and nested `oneOf`/`anyOf` inherited bounds.
+
+### Operational trade-offs
+
+- **Independent of `celCostMode` (immediate `422` on new releases):** `celCostMode` controls
+  static CEL cost rejections (`403 Forbidden`), whereas `schemaDefaults.enabled` is a
+  cluster-wide OpenAPI schema policy (`422 Invalid`). Enabling `schemaDefaults.enabled=true`
+  immediately enforces `500` / `500` / `32,768` on **new** `ComponentRelease`,
+  `ResourceRelease`, and `EndpointRelease` writes even while `celCostMode=warn`. This keeps
+  static cost assumptions, release validation, and `openchoreo-api` schemas in sync.
+- **Applies to `O(1)` copy-through fields:** Because `BoundedSchema` inspects the schema
+  without inspecting CEL expressions, `schemaDefaults.enabled=true` caps large pass-through
+  strings/collections too (for example, an inline config blob copied into a `ConfigMap`).
+  Declare an explicit higher bound in `openAPIV3Schema` on fields that need larger payloads.
+- **Portability and downgrade risk:** Injected defaults live in cluster config rather than
+  template YAML. A template relying on `schemaDefaults.enabled=true` can fail admission on a
+  cluster where `schemaDefaults.enabled=false` (under `celCostMode=enforce`), and lowering
+  `schemaDefaults.max*` on a live cluster can reject new releases for existing templates.
+  Prefer explicit bounds in `openAPIV3Schema` for portable templates.
+
+---
+
+## Configuration
+
+```mermaid
+flowchart LR
+    H1["Helm values.yaml<br/>(celCostLimit, celCostMode, ...)"] --> Tpl["_helpers.tpl container args"]
+    H2["Helm values.yaml<br/>(schemaDefaults.*)"] -.-> Tpl
+    Tpl --> CM["controller-manager<br/>(stdlib flag + env)"]
+    Tpl -.-> API["openchoreo-api<br/>(pflag + koanf)"]
+    CM --> L1["limits.CELExecutionLimits"]
+    CM -.-> L2["limits.SchemaDefaults"]
+    API -.-> L2
+    L1 --> TWH["10 template webhooks + 5 controllers"]
+    L2 -.-> TWH8["8 template webhooks + 3 release webhooks"]
+    L2 -.-> APISVC["8 openchoreo-api services"]
+```
+
+Precedence: **CLI flag (when Helm value is non-`null`) > environment variable > Go built-in default** (`internal/limits/`).
+
+| Setting | Helm value (default) | CLI flag | Env var (`controller-manager` / `openchoreo-api`) | Built-in default |
+|---|---|---|---|---|
+| Expression limit | `controllerManager.manager.celCostLimit` (`2000000`) | `--cel-cost-limit` | `CEL_COST_LIMIT` | `2_000_000` |
+| Budget factor | `controllerManager.manager.celBudgetFactor` (`null`) | `--cel-budget-factor` | `CEL_BUDGET_FACTOR` | `1` |
+| `forEach` limit | `controllerManager.manager.celForEachLimit` (`null`) | `--cel-foreach-limit` | `CEL_FOREACH_LIMIT` | `10_000` |
+| Patch ops limit | `controllerManager.manager.celPatchLimit` (`null`) | `--cel-patch-limit` | `CEL_PATCH_LIMIT` | `10_000` |
+| `lists.range` limit | `controllerManager.manager.celListsRangeLimit` (`null`) | `--cel-lists-range-limit` | `CEL_LISTS_RANGE_LIMIT` | `10_000` |
+| Admission mode | `controllerManager.manager.celCostMode` (`null`) | `--cel-cost-mode` | `CEL_COST_MODE` | `"warn"` |
+| Render timeout | `controllerManager.manager.renderTimeout` (`"0"`) | `--render-timeout` | `RENDER_TIMEOUT` | `0` (disabled) |
+| Schema defaults | `schemaDefaults.enabled` (`null`) | `--schema-defaults-enabled` | `SCHEMA_DEFAULTS_ENABLED` / `OC_API__SCHEMA_DEFAULTS__ENABLED` | `false` |
+| Default `maxItems` | `schemaDefaults.maxItems` (`null`) | `--schema-defaults-max-items` | `SCHEMA_DEFAULTS_MAX_ITEMS` / `OC_API__SCHEMA_DEFAULTS__MAX_ITEMS` | `500` |
+| Default `maxProperties` | `schemaDefaults.maxProperties` (`null`) | `--schema-defaults-max-properties` | `SCHEMA_DEFAULTS_MAX_PROPERTIES` / `OC_API__SCHEMA_DEFAULTS__MAX_PROPERTIES` | `500` |
+| Default `maxLength` | `schemaDefaults.maxLength` (`null`) | `--schema-defaults-max-length` | `SCHEMA_DEFAULTS_MAX_LENGTH` / `OC_API__SCHEMA_DEFAULTS__MAX_LENGTH` | `32_768` |
+
+When a Helm value is `null`, the chart omits the CLI flag so environment variables and Go
+built-in defaults take effect. Avoid mixing `kubectl set env` with non-`null` Helm values
+because explicit CLI flags take precedence over env vars.
+
+---
+
+## Rollout guide
+
+### Step 1: Upgrade with defaults (zero rejections)
+
+Keep `controllerManager.manager.celCostMode: null` (`warn`) and `schemaDefaults.enabled: null`
+(`false`):
+
+- No `CREATE` or `UPDATE` is rejected by cost enforcement or default schema bounds.
+- Runtime guards (`2,000,000` per expression and per render, `10,000` `forEach`/patches) are active immediately.
+- Admission emits Kubernetes Warning headers, logs, and `openchoreo_cel_cost_validation_total` metrics for every `OVER BUDGET` template.
+
+### Step 2: Choose a bounding strategy
+
+Pick one of two paths based on your cluster's template inventory:
+
+- **Path A — Explicit author bounds (zero-rejection path, recommended default):**
+  Leave `schemaDefaults.enabled=false`. Audit `warn`-mode telemetry and add explicit
+  `maxItems`, `maxProperties`, or `maxLength` only to the field paths named in the
+  diagnostics. Copy-through fields stay unbounded and release webhooks do not reject
+  oversized payloads.
+- **Path B — Opt-in cluster-wide `schemaDefaults` (`500` / `500` / `32,768`):**
+  > **Warning:** Enabling `schemaDefaults.enabled=true` is a schema-tightening opt-in, not a
+  > warn-only step. `ComponentRelease`, `ResourceRelease`, and `EndpointRelease` webhooks
+  > immediately return `422 Invalid` on **new** releases whose payloads exceed `500` items/keys
+  > or `32,768` characters, even while `celCostMode=warn`. Already-admitted releases continue
+  > reconciling normally.
+
+  Verify existing workloads fit within your chosen limits (or tune `schemaDefaults.max*`
+  first), then enable:
+  ```bash
+  helm upgrade --reuse-values --set schemaDefaults.enabled=true ...
+  ```
+  Rollback is immediate by setting `--set schemaDefaults.enabled=false`.
+
+### Step 3: Enable cost enforcement (`enforce`)
+
+```bash
+helm upgrade --reuse-values --set controllerManager.manager.celCostMode=enforce ...
+```
+
+- New `CREATE`s must fit within budget (`403 Forbidden` on breach).
+- Existing over-budget templates remain updatable via the 4-pass UPDATE ratchet (metadata-only
+  and cost-neutral/cost-reducing edits succeed; only regressions are blocked).
+- Roll back at any time by switching `celCostMode` back to `warn` (or `off`), or raising
+  `celCostLimit` / `celBudgetFactor` / `celForEachLimit`.
+
+---
+
+## Fixing common admission rejections
+
+### 1. Missing `maxItems` on an iterated parameter
+```text
+ComponentType "router" CEL cost verdict: OVER BUDGET (estimated cost 14,680,065 / budget 2,000,000)
+Missing OpenAPI Schema Constraints Detected:
+• Field "parameters.routes": missing maxItems (assumed 524,287 items)...
+```
+Declare an explicit `maxItems` bound in `openAPIV3Schema`:
+```yaml
+spec:
+  parameters:
+    openAPIV3Schema:
+      type: object
+      properties:
+        routes:
+          type: array
+          maxItems: 50
+          items:
+            type: string
+```
+
+### 2. Nested comprehensions ($O(N^2)$ / $O(N^3)$)
+```text
+ComponentType "heavy-app" CEL limit exceeded
+Violations & Remediation Guidance:
+  * Resource "deployment" (resources[deployment].template...): expression "..." cost 2,001,001 / limit 2,000,000: exceeds single-expression limit; reduce collection bounds (maxItems/maxProperties) in openAPIV3Schema or simplify the expression
+
+Total render budget: 2,001,001 / 2,000,000
+```
+Avoid nesting `.map()` / `.filter()` over the same collection, or tighten `maxItems` on the
+outer and inner arrays so the product stays well below `2,000,000`.
+
+### 3. `forEach` render cap exceeded (`10,000`)
+Reduce `maxItems` / `maxProperties` across looped resources so the sum of worst-case
+`forEach` bounds across the template stays `<= 10,000`.
+
+### 4. Release rejected under `schemaDefaults.enabled=true`
+When a `ComponentRelease`, `ResourceRelease`, or `EndpointRelease` returns `422 Invalid`
+with `schema.DefaultBoundsRejectionSuffix`, either reduce the parameter payload size, raise
+cluster-wide `schemaDefaults.max*`, or declare an explicit higher bound on that field in the
+template's `openAPIV3Schema`.
+
+---
+
+## Onboarding a new template kind
+
+To add static admission cost enforcement and runtime guards for a new `*Type` CRD:
+
+1. **Build a schema-aware CEL environment:** Extract platform context fields via
+   `decltype.ExtractFields` (`internal/validation/decltype/extract.go`) and build the env via
+   `schemautil.BuildCELEnv` (`internal/validation/schemautil/cel_env.go`) with
+   `template.BaseCELExtensions(...)` and `cost.EnvOptions()`.
+2. **Implement a domain estimator (`Estimate(spec, paramSchema, envSchema, opts ...cost.Option)`):**
+   Construct `cost.NewSpecEstimator(roots, opts...)`, register every validation, resource
+   template (`AddWhen`, `SetForEach`, `AddTemplate`), and templated string, and return
+   `est.Result()`.
+3. **Wire the validating admission webhook (`internal/webhook/<kind>/webhook.go`):**
+   - Accept `sd limits.SchemaDefaults` (if release-enforced) and `opts ...cost.Option`, storing `cost.NewWebhookCostChecker(opts...)`.
+   - On `ValidateCreate`, run structural and CEL syntax validation first, then `CheckCreate`.
+   - On `ValidateUpdate`, delegate to the shared `webhook.ValidateTemplateUpdate` helper (`internal/webhook/template_update.go`), which handles the terminating metadata-only bypass, structural validation, `DeepEqual(old.Spec, new.Spec)` bypass, lazy `ExtractSchemasStrict` on `oldObj`, `CheckUpdate`, and warning merge.
+4. **Register in `cmd/main.go`:** Pass the shared `costOpts` (including `cost.WithSemaphore(costSem)`) and, for release-enforced kinds, `sdDefaults` directly.
+5. **Wire runtime guards:** Pass `template.WithLimits(p.celLimits)` into `template.Engine`,
+   attach `template.WithForEachBudget` in `Render` if the kind supports `forEach`, and attach
+   `template.WithReconcileBudget` in the reconciler.
+6. **Add guardrail tests:** Register the kind in `TestAllDomainCostEstimators_Contract`
+   (`internal/validation/cost/domain_contract_test.go`) and
+   `TestAllTemplateWebhooks_CostWiringGuardrail` (`internal/webhook/cost_wiring_test.go`).
+7. **Wire `schemaDefaults` across all three surfaces (only when a release webhook enforces them):**
+   Pass `sd limits.SchemaDefaults` explicitly into the template webhook (`ExtractAndValidateSchemas` / `ExtractSchemasStrict`), the paired `*Release` webhook, and the `openchoreo-api` schema service. Never inject `schemaDefaults` in a template webhook or API service without a paired release webhook.
+
+---
+
+## Known limitations
+
+- **`ProjectType` / `ClusterProjectType`:** No admission cost webhook; protected by runtime guards.
+- **Mutually exclusive `includeWhen` resources:** Conservatively summed rather than partitioned.
+- **OpenAPI composition unions (`oneOf` / `anyOf`):** Synthesizes worst-case bounds across branches (`allOf` intersections take the minimum declared bound).
+- **Authorization CEL runtime (`internal/authz`):** Separate from template rendering and not covered here.
+- **Whole-collection copy-through:** `${parameters.foo}` charges `O(1)` in CEL; payload size is bounded by Kubernetes's 1.5 MiB request limit and release OpenAPI validation.
+- **Non-cancellable `cel-go` evaluations:** `cel-go`'s `Compile` and `EstimateCost` do not accept `context.Context`; timed-out work holds its slot until completion, contained by the `2`-per-webhook cap inside the `4`-slot pod pool.
+- **UPDATE ratchet simultaneous shift + edit:** Reordering/inserting items ahead of unchanged violations succeeds, but simultaneously shifting a list index *and* rewriting the expression text is treated as a new violation.
+- **Default `budgetFactor = 1`:** Templates with many moderate expressions can breach `TOTAL_BUDGET` (`2,000,000`) even if no single expression exceeds `2,000,000`; raise `celBudgetFactor` if needed.
+- **OpenAPI map key length (`253` B static assumption):** Kubernetes `extv1.JSONSchemaProps` has no `propertyNames.maxLength` keyword, so OpenAPI v3 schemas cannot bound map key lengths. Static estimation assumes `253` bytes (`limits.MaxKubernetesNameLength`) for schema map keys and map `forEach` `item.key` so legitimate templates using `oc_generate_name(..., item.key)` or string concatenation remain usable; runtime `cel.CostLimit` and `CostBudget` (`2,000,000`) remain the backstop against adversarial megabyte keys.
+- **Non-terminating metadata edits on legacy invalid CRs:** Structural validation runs before the `DeepEqual(old.Spec, new.Spec)` cost bypass, so non-terminating metadata edits on already-invalid legacy CRs still return `422 Invalid` (terminating metadata-only updates bypass validation so finalizer removal never stalls).
