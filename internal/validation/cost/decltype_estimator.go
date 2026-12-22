@@ -50,6 +50,9 @@ type declTypeCostEstimator struct {
 	// iterVarStringBounds maps comprehension iteration variable names to their worst-case
 	// string element byte length resolved from the enclosing comprehension's IterRange.
 	iterVarStringBounds map[string]uint64
+	// iterVarTypes maps comprehension iteration variable names to their element DeclType
+	// when IterRange resolves to a known list/map in rootTypes (e.g. ep in workload.endpoints).
+	iterVarTypes map[string]*apiservercel.DeclType
 }
 
 type missingBoundsRecorder struct {
@@ -594,6 +597,21 @@ func (e *declTypeCostEstimator) EstimateCallCost(function, overloadID string, ta
 	case "string":
 		return e.estimateStringConv(args)
 
+	case "optional.none":
+		return callEstimate(1, 0, 0)
+
+	case "optional.of", "optional.ofNonZeroValue":
+		if len(args) == 1 {
+			sz := args[0].ComputedSize()
+			if sz == nil {
+				sz = e.EstimateSize(args[0])
+			}
+			return &checker.CallEstimate{
+				CostEstimate: checker.FixedCostEstimate(1),
+				ResultSize:   sz,
+			}
+		}
+
 	case operators.Equals, operators.NotEquals:
 		if len(args) == 2 && isTypeVal(args[0]) && isTypeVal(args[1]) {
 			return callEstimate(1, 0, 0)
@@ -655,7 +673,14 @@ func isTypeVal(arg checker.AstNode) bool {
 // to charge math.MaxUint64/10 even when the schema bounds x. If EstimateSize returns nil,
 // we return nil so cel-go fails closed.
 func (e *declTypeCostEstimator) estimateStringConv(args []checker.AstNode) *checker.CallEstimate {
-	if len(args) != 1 || args[0].Type() == nil || args[0].Type().Kind() != types.DynKind {
+	if len(args) != 1 || args[0].Type() == nil {
+		return nil
+	}
+	switch args[0].Type().Kind() {
+	case types.IntKind, types.UintKind, types.BoolKind, types.DoubleKind:
+		return callEstimate(1, 0, 24)
+	case types.DynKind:
+	default:
 		return nil
 	}
 	sz := e.EstimateSize(args[0])
@@ -809,17 +834,13 @@ func (e *declTypeCostEstimator) collectIterVarBounds(expr celast.Expr) {
 	case celast.ComprehensionKind:
 		comp := expr.AsComprehension()
 		elemBytes := e.listElemStringBytes(comp.IterRange(), 0)
-		varName := comp.IterVar()
 		if comp.IterVar2() != "" {
-			varName = comp.IterVar2()
-		}
-		if varName != "" {
-			if e.iterVarStringBounds == nil {
-				e.iterVarStringBounds = make(map[string]uint64)
-			}
-			if prev, ok := e.iterVarStringBounds[varName]; !ok || elemBytes > prev {
-				e.iterVarStringBounds[varName] = elemBytes
-			}
+			e.recordIterVarBound(comp.IterVar(), min(elemBytes, assumedStringLength))
+			e.recordIterVarBound(comp.IterVar2(), elemBytes)
+			e.recordIterVarType(comp.IterVar2(), comp.IterRange())
+		} else {
+			e.recordIterVarBound(comp.IterVar(), elemBytes)
+			e.recordIterVarType(comp.IterVar(), comp.IterRange())
 		}
 		e.collectIterVarBounds(comp.IterRange())
 		e.collectIterVarBounds(comp.AccuInit())
@@ -847,6 +868,18 @@ func (e *declTypeCostEstimator) collectIterVarBounds(expr celast.Expr) {
 	}
 }
 
+func (e *declTypeCostEstimator) recordIterVarBound(varName string, elemBytes uint64) {
+	if varName == "" {
+		return
+	}
+	if e.iterVarStringBounds == nil {
+		e.iterVarStringBounds = make(map[string]uint64)
+	}
+	if prev, ok := e.iterVarStringBounds[varName]; !ok || elemBytes > prev {
+		e.iterVarStringBounds[varName] = elemBytes
+	}
+}
+
 func (e *declTypeCostEstimator) stringArgCallBytes(arg checker.AstNode, call celast.CallExpr) uint64 {
 	if call.FunctionName() == "join" {
 		if sz := arg.ComputedSize(); sz != nil {
@@ -857,8 +890,39 @@ func (e *declTypeCostEstimator) stringArgCallBytes(arg checker.AstNode, call cel
 	return e.exprCallStringBytes(arg.Expr(), nil, 0)
 }
 
+func (e *declTypeCostEstimator) recordIterVarType(varName string, iterRange celast.Expr) {
+	if varName == "" || iterRange == nil {
+		return
+	}
+	path := extractExprPath(unwrapElementPreserving(iterRange))
+	if len(path) == 0 {
+		return
+	}
+	rootType := e.rootTypes[path[0]]
+	if rootType == nil {
+		return
+	}
+	node := walkDeclType(rootType, path[1:])
+	if node == nil || node.ElemType == nil {
+		return
+	}
+	if e.iterVarTypes == nil {
+		e.iterVarTypes = make(map[string]*apiservercel.DeclType)
+	}
+	e.iterVarTypes[varName] = node.ElemType
+}
+
 func (e *declTypeCostEstimator) estimatePathStringBytes(path []string) (uint64, bool) {
-	if len(path) == 0 || !e.isKnownRoot(path[0]) {
+	if len(path) == 0 {
+		return 0, false
+	}
+	if iterDT := e.iterVarTypes[path[0]]; iterDT != nil && len(path) > 1 {
+		target := walkDeclType(iterDT, path[1:])
+		if sz := estimateDeclTypeNodeSize(false, target, types.StringType); sz != nil {
+			return sz.Max, true
+		}
+	}
+	if !e.isKnownRoot(path[0]) {
 		return 0, false
 	}
 	sz := e.EstimateSize(pathAstNode{pathParts: path, nodeType: types.StringType})
@@ -929,8 +993,17 @@ func (e *declTypeCostEstimator) derivedListElemStringBytes(expr celast.Expr, dep
 	if expr.Kind() == celast.ComprehensionKind {
 		return e.mapElemStringBytes(expr.AsComprehension(), depth)
 	}
-	if expr.Kind() == celast.CallKind && isSplitMemberCall(expr.AsCall()) {
-		return e.exprStringBytes(expr.AsCall().Target(), nil, depth+1)
+	if expr.Kind() == celast.CallKind {
+		call := expr.AsCall()
+		if isSplitMemberCall(call) {
+			return e.exprStringBytes(call.Target(), nil, depth+1)
+		}
+		if call.FunctionName() == operators.Add && len(call.Args()) == 2 {
+			return max(
+				e.listElemStringBytes(call.Args()[0], depth+1),
+				e.listElemStringBytes(call.Args()[1], depth+1),
+			)
+		}
 	}
 	return DefaultMaxLength
 }
@@ -1049,6 +1122,23 @@ func (e *declTypeCostEstimator) exprCallStringBytes(expr celast.Expr, varBytes m
 		return e.addStringBytes(args, varBytes, depth)
 	case fnOrValue:
 		return e.orValueStringBytes(call, args, varBytes, depth)
+	case "lowerAscii", "upperAscii", "trim", "reverse":
+		if call.IsMemberFunction() && call.Target() != nil {
+			return e.exprStringBytes(call.Target(), varBytes, depth+1)
+		}
+		return DefaultMaxLength
+	case "strings.quote":
+		if len(args) == 1 {
+			return satAdd(satMul(e.exprStringBytes(args[0], varBytes, depth+1), 2), 2)
+		}
+		return DefaultMaxLength
+	case "string":
+		if len(args) == 1 {
+			return e.exprStringBytes(args[0], varBytes, depth+1)
+		}
+		return DefaultMaxLength
+	case "size":
+		return 24
 	default:
 		return fixedOutputStringBytes(call.FunctionName())
 	}
@@ -1181,7 +1271,143 @@ func EnvOptions() cel.EnvOption {
 		distinctCostOption(),
 		joinCostOption("list_join"),
 		joinCostOption("list_join_string"),
+		jsonEncodeCostOption(),
+		splitLimitCostOption(),
+		flattenCostOption("list_flatten"),
+		sortByStringCostOption(),
 	)
+}
+
+// flattenCostOption overrides ext.Lists's list_flatten for comprehensions that emit a small
+// literal list per iteration (e.g. workload.endpoints.transformList(..., cond ? [name] : []).flatten()),
+// where cel-go's default estimator loses the inner list size and returns unbounded.
+func flattenCostOption(overloadID string) checker.CostOption {
+	return checker.OverloadCostEstimate(overloadID, func(estimator checker.CostEstimator, target *checker.AstNode, _ []checker.AstNode) *checker.CallEstimate {
+		if target == nil || (*target).Expr() == nil {
+			return nil
+		}
+		sz := (*target).ComputedSize()
+		if sz == nil {
+			sz = estimator.EstimateSize(*target)
+		}
+		if sz == nil {
+			return nil
+		}
+		var innerMax uint64
+		if (*target).Expr().Kind() == celast.ComprehensionKind {
+			comp := (*target).Expr().AsComprehension()
+			elemExpr, ok := mapLoopStepElem(comp.LoopStep(), comp.AccuVar())
+			if !ok {
+				return nil
+			}
+			var okLen bool
+			innerMax, okLen = maxLiteralListLen(elemExpr)
+			if !okLen {
+				return nil
+			}
+		} else if dce, ok := estimator.(*declTypeCostEstimator); ok {
+			path := dce.resolveNodePath(*target)
+			if len(path) == 0 {
+				return nil
+			}
+			itemSz := dce.EstimateSize(pathAstNode{pathParts: append(slices.Clone(path), pathSegItems)})
+			if itemSz == nil {
+				return nil
+			}
+			innerMax = itemSz.Max
+		} else {
+			return nil
+		}
+		outMax := satMul(sz.Max, innerMax)
+		return callEstimate(satAdd(1, outMax), 0, outMax)
+	})
+}
+
+func maxLiteralListLen(expr celast.Expr) (uint64, bool) {
+	if expr == nil {
+		return 0, false
+	}
+	if expr.Kind() == celast.ListKind {
+		return uint64(len(expr.AsList().Elements())), true
+	}
+	if expr.Kind() == celast.CallKind && expr.AsCall().FunctionName() == operators.Conditional && len(expr.AsCall().Args()) == 3 {
+		a, okA := maxLiteralListLen(expr.AsCall().Args()[1])
+		b, okB := maxLiteralListLen(expr.AsCall().Args()[2])
+		if okA && okB {
+			return max(a, b), true
+		}
+	}
+	return 0, false
+}
+
+// sortByStringCostOption overrides ext.Lists's list_string_sortByAssociatedKeys estimator,
+// which prices string-keyed sortBy as unbounded when the key expression is a comprehension var.
+func sortByStringCostOption() checker.CostOption {
+	return checker.OverloadCostEstimate("list_string_sortByAssociatedKeys", func(estimator checker.CostEstimator, target *checker.AstNode, _ []checker.AstNode) *checker.CallEstimate {
+		if target == nil {
+			return nil
+		}
+		sz := (*target).ComputedSize()
+		if sz == nil {
+			sz = estimator.EstimateSize(*target)
+		}
+		if sz == nil {
+			return nil
+		}
+		n := sz.Max
+		var logN uint64 = 1
+		for tmp := n; tmp > 1; tmp >>= 1 {
+			logN++
+		}
+		cost := satAdd(10, satMul(satMul(n, logN), satAdd(1, traversalCost(assumedStringLength))))
+		return &checker.CallEstimate{
+			CostEstimate: checker.FixedCostEstimate(cost),
+			ResultSize:   &checker.SizeEstimate{Min: 0, Max: n},
+		}
+	})
+}
+
+// jsonEncodeCostOption overrides ext.Encoders's json_encode_dyn estimator, which is
+// unconditionally unbounded in cel-go@v0.31.0. Bounded inputs use their resolved size;
+// unbounded inputs return nil so cel-go fails closed.
+func jsonEncodeCostOption() checker.CostOption {
+	return checker.OverloadCostEstimate("json_encode_dyn", func(estimator checker.CostEstimator, _ *checker.AstNode, args []checker.AstNode) *checker.CallEstimate {
+		if len(args) != 1 {
+			return nil
+		}
+		sz := args[0].ComputedSize()
+		if sz == nil {
+			sz = estimator.EstimateSize(args[0])
+		}
+		if sz == nil {
+			return nil
+		}
+		bytes := satMul(sz.Max, assumedStringLength)
+		return callEstimate(satAdd(1, traversalCost(bytes)), 0, bytes)
+	})
+}
+
+// splitLimitCostOption overrides ext.Strings's string_split_string_int estimator so a positive
+// literal limit caps the returned list's ResultSize.Max instead of using the full string length.
+func splitLimitCostOption() checker.CostOption {
+	return checker.OverloadCostEstimate("string_split_string_int", func(estimator checker.CostEstimator, target *checker.AstNode, args []checker.AstNode) *checker.CallEstimate {
+		if target == nil || len(args) != 2 || args[1].Expr() == nil || args[1].Expr().Kind() != celast.LiteralKind {
+			return nil
+		}
+		limitVal, ok := args[1].Expr().AsLiteral().Value().(int64)
+		if !ok || limitVal < 0 {
+			return nil
+		}
+		sz := (*target).ComputedSize()
+		if sz == nil {
+			sz = estimator.EstimateSize(*target)
+		}
+		if sz == nil {
+			return nil
+		}
+		resMax := min(sz.Max, uint64(limitVal))
+		return callEstimate(satAdd(1, traversalCost(sz.Max)), 0, resMax)
+	})
 }
 
 // joinCostOption overrides ext.Strings's list_join and list_join_string estimators, which
