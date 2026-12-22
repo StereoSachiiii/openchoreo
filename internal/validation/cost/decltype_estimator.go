@@ -643,6 +643,13 @@ func (e *declTypeCostEstimator) estimateOptionalSelect(args []checker.AstNode) *
 	}
 	fullPath := append(append([]string(nil), basePath...), fieldName)
 	sz := e.EstimateSize(pathAstNode{pathParts: fullPath})
+	if sz == nil && e.isSchemaRoot(basePath[0]) {
+		if cs := args[0].ComputedSize(); cs != nil {
+			sz = cs
+		} else {
+			sz = e.EstimateSize(pathAstNode{pathParts: basePath})
+		}
+	}
 	return &checker.CallEstimate{
 		CostEstimate: checker.FixedCostEstimate(1),
 		ResultSize:   sz,
@@ -743,7 +750,21 @@ func isBoundedMapArg(arg checker.AstNode) bool {
 		return false
 	}
 	t := arg.Type()
-	return t != nil && t.Kind() == types.MapKind
+	if t == nil {
+		return false
+	}
+	if t.Kind() == types.MapKind {
+		return true
+	}
+	if t.Kind() != types.DynKind {
+		return false
+	}
+	if expr := arg.Expr(); expr != nil && expr.Kind() == celast.CallKind && expr.AsCall().FunctionName() == "dyn" {
+		if callArgs := expr.AsCall().Args(); len(callArgs) == 1 && callArgs[0].Kind() == celast.LiteralKind {
+			return false
+		}
+	}
+	return true
 }
 
 // estimateStringConcat computes the cost of string concatenation `a + b` (add_string).
