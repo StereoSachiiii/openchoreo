@@ -63,8 +63,8 @@ func applyNodeStructuralBounds(s *apiextschema.Structural, dt *apiservercel.Decl
 		}
 	}
 
-	// Map / Freeform Object bounds
-	if dt.IsMap() || (s.Type == schemaTypeObject && (hasOpenAdditionalProperties(s.AdditionalProperties) || len(s.Properties) == 0)) {
+	// Map / Freeform Object / preserve-unknown-fields Object bounds
+	if dt.IsMap() || (s.Type == schemaTypeObject && (hasOpenAdditionalProperties(s.AdditionalProperties) || len(s.Properties) == 0 || s.Extensions.XPreserveUnknownFields)) {
 		if vv != nil && vv.MaxProperties != nil {
 			dt.MaxElements = *vv.MaxProperties
 		} else {
@@ -192,10 +192,10 @@ func NormalizeForCEL(s *apiextschema.Structural) *apiextschema.Structural {
 		out.ValueValidation = &vvCopy
 	}
 
-	// Implicit array or object/map (items/properties/additionalProperties set without type)
+	// Implicit array or object/map (items/properties/additionalProperties/preserve-unknown-fields/embedded-resource without type)
 	if out.Type == "" && out.Items != nil {
 		out.Type = schemaTypeArray
-	} else if out.Type == "" && (hasOpenAdditionalProperties(out.AdditionalProperties) || len(out.Properties) > 0) {
+	} else if out.Type == "" && (hasOpenAdditionalProperties(out.AdditionalProperties) || len(out.Properties) > 0 || out.Extensions.XPreserveUnknownFields || out.Extensions.XEmbeddedResource) {
 		out.Type = schemaTypeObject
 	}
 
@@ -230,7 +230,7 @@ func NormalizeForCEL(s *apiextschema.Structural) *apiextschema.Structural {
 	// Freeform object (type: "object" with no static properties and no additionalProperties)
 	hasExplicitMaxProps := out.ValueValidation != nil && out.ValueValidation.MaxProperties != nil
 	if out.Type == schemaTypeObject && len(out.Properties) == 0 && out.AdditionalProperties == nil &&
-		(hasExplicitMaxProps || out.Extensions.XPreserveUnknownFields) {
+		(hasExplicitMaxProps || out.Extensions.XPreserveUnknownFields || out.Extensions.XEmbeddedResource) {
 		out.AdditionalProperties = &apiextschema.StructuralOrBool{
 			Structural: &apiextschema.Structural{
 				Extensions: apiextschema.Extensions{
