@@ -603,7 +603,7 @@ func (e *declTypeCostEstimator) EstimateCallCost(function, overloadID string, ta
 	case "optional.none":
 		return callEstimate(1, 0, 0)
 
-	case "optional.of", "optional.ofNonZeroValue":
+	case "optional.of", "optional.ofNonZeroValue", "dyn":
 		if len(args) == 1 {
 			sz := args[0].ComputedSize()
 			if sz == nil {
@@ -1266,8 +1266,12 @@ func extractExprPath(expr celast.Expr) []string {
 			call := expr.AsCall()
 			fn, args := call.FunctionName(), call.Args()
 			switch {
-			case !call.IsMemberFunction() && fn == "dyn" && len(args) == 1:
+			case !call.IsMemberFunction() && (fn == "dyn" || fn == "optional.of" || fn == "optional.ofNonZeroValue") && len(args) == 1:
 				expr = args[0]
+			case call.IsMemberFunction() && fn == "value" && call.Target() != nil:
+				expr = call.Target()
+			case call.IsMemberFunction() && fn == fnOrValue && call.Target() != nil && isEmptyOrLiteralFallback(args):
+				expr = call.Target()
 			case fn == operators.OptSelect && len(args) == 2 && args[1].Kind() == celast.LiteralKind:
 				field, ok := args[1].AsLiteral().Value().(string)
 				if !ok || field == "" {
@@ -1292,6 +1296,25 @@ func extractExprPath(expr celast.Expr) []string {
 		}
 	}
 	return nil
+}
+
+// isEmptyOrLiteralFallback reports whether an orValue(fallback) call's fallback is a scalar
+// literal or an empty map/list literal, so unwrapping call.Target() cannot undercount a larger
+// fallback collection.
+func isEmptyOrLiteralFallback(args []celast.Expr) bool {
+	if len(args) != 1 || args[0] == nil {
+		return false
+	}
+	switch args[0].Kind() {
+	case celast.LiteralKind:
+		return true
+	case celast.MapKind:
+		return args[0].AsMap().Size() == 0
+	case celast.ListKind:
+		return args[0].AsList().Size() == 0
+	default:
+		return false
+	}
 }
 
 // callEstimate builds an estimate costing between 1 and maxCost whose result is
