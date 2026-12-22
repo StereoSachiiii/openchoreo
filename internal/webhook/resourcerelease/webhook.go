@@ -114,8 +114,7 @@ func (v *Validator) validateParametersAgainstSnapshot(rr *openchoreodevv1alpha1.
 		return field.ErrorList{field.Invalid(fieldPath, omitValue,
 			fmt.Sprintf("ResourceType snapshot has invalid parameters schema: %v", err))}
 	}
-	jsonSchema, err := eff.JSONSchema()
-	if err != nil {
+	if _, err := eff.JSONSchema(); err != nil {
 		return field.ErrorList{field.Invalid(fieldPath, omitValue,
 			fmt.Sprintf("ResourceType snapshot has invalid parameters schema: %v", err))}
 	}
@@ -130,7 +129,7 @@ func (v *Validator) validateParametersAgainstSnapshot(rr *openchoreodevv1alpha1.
 		params = map[string]any{}
 	}
 
-	if err := schema.ValidateWithJSONSchema(params, jsonSchema); err != nil {
+	if err := eff.ValidatePayload(params); err != nil {
 		detail := fmt.Sprintf("parameters do not match ResourceType schema: %v", err)
 		if len(eff.Applied()) > 0 {
 			detail += schema.DefaultBoundsRejectionSuffix

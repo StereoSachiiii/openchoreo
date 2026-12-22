@@ -25,6 +25,7 @@ const DefaultBoundsRejectionSuffix = " (includes platform default bounds where o
 // underlying resolved and optionally defaulted schema map.
 type BoundedSchema struct {
 	raw     map[string]any
+	cfg     limits.SchemaDefaults
 	applied []AppliedDefaultBound
 
 	jsonSchema *extv1.JSONSchemaProps
@@ -50,6 +51,7 @@ func NewBoundedSchema(rawSchema map[string]any, cfg limits.SchemaDefaults) (*Bou
 
 	return &BoundedSchema{
 		raw:     resolved,
+		cfg:     cfg,
 		applied: applied,
 	}, nil
 }
@@ -146,4 +148,89 @@ func (e *BoundedSchema) Structural() (*apiextschema.Structural, error) {
 
 	e.structural = structural
 	return e.structural, nil
+}
+
+// ValidatePayload validates a decoded parameter/config map against the bounded JSONSchema
+// and, when SchemaDefaults is enabled, recursively enforces default bounds inside undeclared
+// subtrees under x-kubernetes-preserve-unknown-fields: true.
+func (e *BoundedSchema) ValidatePayload(params map[string]any) error {
+	if e == nil || e.raw == nil {
+		return nil
+	}
+	jsonSchema, err := e.JSONSchema()
+	if err != nil {
+		return err
+	}
+	if err := ValidateWithJSONSchema(params, jsonSchema); err != nil {
+		return err
+	}
+	if e.cfg.Enabled {
+		return validatePreserveUnknownBounds(params, e.raw, e.cfg, "")
+	}
+	return nil
+}
+
+func validatePreserveUnknownBounds(v any, s map[string]any, cfg limits.SchemaDefaults, path string) error {
+	if s == nil {
+		return nil
+	}
+	preserveUnknown, _ := s["x-kubernetes-preserve-unknown-fields"].(bool)
+	switch x := v.(type) {
+	case map[string]any:
+		props, _ := s["properties"].(map[string]any)
+		addProps, _ := s["additionalProperties"].(map[string]any)
+		for k, child := range x {
+			childPath := joinSchemaPath(path, k)
+			if p, ok := props[k].(map[string]any); ok {
+				if err := validatePreserveUnknownBounds(child, p, cfg, childPath); err != nil {
+					return err
+				}
+			} else if addProps != nil {
+				if err := validatePreserveUnknownBounds(child, addProps, cfg, childPath); err != nil {
+					return err
+				}
+			} else if preserveUnknown {
+				if err := validateRecursiveDefaultBounds(child, cfg, childPath); err != nil {
+					return err
+				}
+			}
+		}
+	case []any:
+		if items, ok := s["items"].(map[string]any); ok {
+			for i, child := range x {
+				if err := validatePreserveUnknownBounds(child, items, cfg, fmt.Sprintf("%s[%d]", path, i)); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func validateRecursiveDefaultBounds(v any, cfg limits.SchemaDefaults, path string) error {
+	switch x := v.(type) {
+	case map[string]any:
+		if cfg.MaxProperties > 0 && int64(len(x)) > cfg.MaxProperties {
+			return fmt.Errorf("%s: object has %d properties, exceeding limit %d", path, len(x), cfg.MaxProperties)
+		}
+		for k, child := range x {
+			if err := validateRecursiveDefaultBounds(child, cfg, joinSchemaPath(path, k)); err != nil {
+				return err
+			}
+		}
+	case []any:
+		if cfg.MaxItems > 0 && int64(len(x)) > cfg.MaxItems {
+			return fmt.Errorf("%s: array has %d items, exceeding limit %d", path, len(x), cfg.MaxItems)
+		}
+		for i, child := range x {
+			if err := validateRecursiveDefaultBounds(child, cfg, fmt.Sprintf("%s[%d]", path, i)); err != nil {
+				return err
+			}
+		}
+	case string:
+		if cfg.MaxLength > 0 && int64(len(x)) > cfg.MaxLength {
+			return fmt.Errorf("%s: string has %d bytes, exceeding limit %d", path, len(x), cfg.MaxLength)
+		}
+	}
+	return nil
 }

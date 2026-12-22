@@ -59,5 +59,5 @@ func validateValues(section *v1alpha1.SchemaSection, raw *runtime.RawExtension, 
 	}
 
 	values = schema.ApplyDefaults(values, structural)
-	return len(eff.Applied()) > 0, schema.ValidateWithJSONSchema(values, jsonSchema)
+	return len(eff.Applied()) > 0, eff.ValidatePayload(values)
 }

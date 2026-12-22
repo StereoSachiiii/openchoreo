@@ -321,8 +321,7 @@ func (v *Validator) validateParamsAgainstSchema(
 		return append(allErrs, field.Invalid(fieldPath, omitValue,
 			fmt.Sprintf("%s snapshot has invalid schema definition: %v", schemaOwner, err)))
 	}
-	jsonSchema, err := eff.JSONSchema()
-	if err != nil {
+	if _, err := eff.JSONSchema(); err != nil {
 		return append(allErrs, field.Invalid(fieldPath, omitValue,
 			fmt.Sprintf("%s snapshot has invalid schema definition: %v", schemaOwner, err)))
 	}
@@ -337,7 +336,7 @@ func (v *Validator) validateParamsAgainstSchema(
 		params = map[string]any{}
 	}
 
-	if err := schema.ValidateWithJSONSchema(params, jsonSchema); err != nil {
+	if err := eff.ValidatePayload(params); err != nil {
 		detail := fmt.Sprintf("parameters do not match %s schema: %v", schemaOwner, err)
 		if len(eff.Applied()) > 0 {
 			detail += schema.DefaultBoundsRejectionSuffix
