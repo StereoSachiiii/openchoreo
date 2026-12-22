@@ -776,7 +776,7 @@ func (e *declTypeCostEstimator) estimateJoinCall(target *checker.AstNode, args [
 			}
 		}
 	}
-	return callEstimate(satAdd(1, traversalCost(bytes)), 0, bytes)
+	return callEstimate(satAdd(1, bytes), 0, bytes)
 }
 
 // ocHashEstimate computes the cost of oc_hash, which hashes every byte of its input
