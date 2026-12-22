@@ -442,7 +442,7 @@ func stepElementPreserving(expr celast.Expr) (celast.Expr, bool) {
 			return nil, false
 		}
 		switch call.FunctionName() {
-		case "distinct", "sort", "reverse", fnOrValue:
+		case "distinct", "sort", "reverse", "slice", "flatten", fnOrValue:
 			return call.Target(), true
 		}
 	case celast.ComprehensionKind:
