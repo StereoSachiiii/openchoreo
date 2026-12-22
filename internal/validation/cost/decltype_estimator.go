@@ -585,6 +585,9 @@ func (e *declTypeCostEstimator) EstimateCallCost(function, overloadID string, ta
 	case operators.OptSelect:
 		return e.estimateOptionalSelect(args)
 
+	case operators.OptIndex:
+		return e.estimateOptionalIndex(args)
+
 	case fnOrValue:
 		return estimateOrValue(target, args)
 
@@ -640,6 +643,26 @@ func (e *declTypeCostEstimator) estimateOptionalSelect(args []checker.AstNode) *
 	}
 	fullPath := append(append([]string(nil), basePath...), fieldName)
 	sz := e.EstimateSize(pathAstNode{pathParts: fullPath})
+	return &checker.CallEstimate{
+		CostEstimate: checker.FixedCostEstimate(1),
+		ResultSize:   sz,
+	}
+}
+
+// estimateOptionalIndex prices optional indexing `a[?k]` (operator `_[?_]`), including
+// `workload.toEndpointResources(k)` which expands to `derived.endpointResources[?k]`.
+// Without this hook, cel-go drops ResultSize to nil so downstream .value()/.orValue([])
+// loses the map/list element bound (e.g. MaxEndpointResourcesPerEp = 256).
+func (e *declTypeCostEstimator) estimateOptionalIndex(args []checker.AstNode) *checker.CallEstimate {
+	if len(args) != 2 {
+		return nil
+	}
+	basePath := e.resolveNodePath(args[0])
+	if len(basePath) == 0 {
+		return nil
+	}
+	elemPath := append(append([]string(nil), basePath...), pathSegItems)
+	sz := e.EstimateSize(pathAstNode{pathParts: elemPath})
 	return &checker.CallEstimate{
 		CostEstimate: checker.FixedCostEstimate(1),
 		ResultSize:   sz,

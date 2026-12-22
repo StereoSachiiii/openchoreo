@@ -11,8 +11,8 @@ import (
 	"strings"
 )
 
-// formatUint formats a uint64 with comma thousands separators (e.g. 5000000 -> "5,000,000"),
-// or "unbounded" for math.MaxUint64.
+// formatUint formats a uint64 with comma thousands separators, such as 5000000 as "5,000,000",
+// or returns "unbounded" for math.MaxUint64.
 func formatUint(n uint64) string {
 	if n == math.MaxUint64 {
 		return "unbounded"
@@ -35,12 +35,12 @@ func formatUint(n uint64) string {
 	return b.String()
 }
 
-// formatCostDiagnostics formats diagnostic messages for over-budget or unknown cost estimates.
+// formatCostDiagnostics formats diagnostic messages for over-budget cost estimates.
 func formatCostDiagnostics(estimate TemplateEstimate) string {
 	details, missingBounds := collectExpressionViolations(estimate)
 
-	// If no individual expression or render-cap violation was found but the cumulative total exceeds budget,
-	// list the top expressions contributing to the cumulative spend.
+	// When no single expression or render cap failed but the total exceeded budget,
+	// list the top contributing expressions.
 	if len(details) == 0 && hasViolationKind(estimate.Violations, ViolationKindTotalBudget) {
 		details = formatCumulativeContributors(estimate, 5)
 	}
@@ -65,8 +65,8 @@ func hasViolationKind(violations []Violation, kind ViolationKind) bool {
 	return false
 }
 
-// collectExpressionViolations formats diagnostic messages directly from estimate.Violations and detects
-// missing OpenAPI schema constraints only on violating expressions.
+// collectExpressionViolations formats diagnostic lines from estimate.Violations
+// and collects missing OpenAPI schema bounds from violating expressions.
 func collectExpressionViolations(
 	estimate TemplateEstimate,
 ) (details []string, missingBounds []MissingBound) {
@@ -110,8 +110,8 @@ func collectExpressionViolations(
 	return details, suppressRedundantChildBounds(missingBounds)
 }
 
-// suppressRedundantChildBounds drops child element maxLength hints (e.g. "parameters.items[]")
-// when the parent collection ("parameters.items") is already missing maxItems or maxProperties.
+// suppressRedundantChildBounds drops element maxLength hints such as "parameters.items[]"
+// when the parent collection "parameters.items" already lacks maxItems or maxProperties.
 func suppressRedundantChildBounds(bounds []MissingBound) []MissingBound {
 	if len(bounds) < 2 {
 		return bounds
@@ -147,6 +147,9 @@ func hasSchemaRootRef(expr string) bool {
 }
 
 func formatOverBudgetHint(expr string, unbounded, hasMissingBounds bool) string {
+	if unbounded && !hasMissingBounds && strings.Contains(expr, "oc_merge(") {
+		return "oc_merge requires statically typed, bounded maps; avoid passing dyn() or non-map arguments"
+	}
 	if unbounded && !hasMissingBounds && !hasSchemaRootRef(expr) {
 		return "platform field has no static size bound; avoid iterating it in forEach or comprehensions"
 	}
@@ -194,7 +197,7 @@ type exprCostContribution struct {
 	totalCost uint64
 }
 
-// formatCumulativeContributors formats top-N expressions that contribute to a cumulative template budget breach.
+// formatCumulativeContributors formats the topN expressions contributing to a cumulative budget breach.
 func formatCumulativeContributors(estimate TemplateEstimate, topN int) []string {
 	var contribs []exprCostContribution
 	for _, res := range estimate.Resources {
@@ -249,7 +252,7 @@ func formatCumulativeContributors(estimate TemplateEstimate, topN int) []string 
 	return lines
 }
 
-// formatMissingBounds formats actionable remediation blocks for missing OpenAPI schema bounds.
+// formatMissingBounds formats remediation instructions for missing OpenAPI schema bounds.
 func formatMissingBounds(missingBounds []MissingBound) string {
 	lines := make([]string, 0, 1+len(missingBounds))
 	lines = append(lines, "Missing OpenAPI Schema Constraints Detected:")
