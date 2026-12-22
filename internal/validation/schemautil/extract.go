@@ -80,7 +80,7 @@ func ExtractAndValidateSchemas(
 	cfg limits.SchemaDefaults,
 ) (*apiextschema.Structural, *apiextschema.Structural, admission.Warnings, field.ErrorList) {
 	paramStructural, appliedMsgs, allErrs := extractBoundedSection(parameters, basePath.Child("parameters"), "parameters", cfg)
-	envStructural, envMsgs, envErrs := extractBoundedSection(environmentConfigs, basePath.Child("environmentConfigs"), "environmentConfigs", limits.DefaultSchemaDefaults())
+	envStructural, envMsgs, envErrs := extractBoundedSection(environmentConfigs, basePath.Child("environmentConfigs"), "environmentConfigs", cfg)
 
 	appliedMsgs = append(appliedMsgs, envMsgs...)
 	allErrs = append(allErrs, envErrs...)
