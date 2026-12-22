@@ -304,3 +304,98 @@ func TestInjectDefaultBounds_UntypedEnumSkipped(t *testing.T) {
 	assert.NotContains(t, mode, "maxProperties")
 	assert.NotContains(t, mode, "maxLength")
 }
+
+func TestBoundedSchema_ValidatePayload_PreserveUnknownRecursiveBounds(t *testing.T) {
+	cfg := limits.SchemaDefaults{
+		Enabled:       true,
+		MaxItems:      3,
+		MaxProperties: 3,
+		MaxLength:     8,
+	}
+
+	raw := map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"gatewayValues": map[string]any{
+				"type":                                 "object",
+				"x-kubernetes-preserve-unknown-fields": true,
+			},
+			"explicitBigList": map[string]any{
+				"type":     "array",
+				"maxItems": 10,
+				"items":    map[string]any{"type": "string", "maxLength": 20},
+			},
+		},
+	}
+
+	eff, err := schema.NewBoundedSchema(raw, cfg)
+	require.NoError(t, err)
+
+	t.Run("admits nested unknown subtree within bounds", func(t *testing.T) {
+		payload := map[string]any{
+			"gatewayValues": map[string]any{
+				"gateway": map[string]any{
+					"server": map[string]any{"a": "ok", "b": "fine"},
+					"list":   []any{"x", "y"},
+				},
+			},
+		}
+		assert.NoError(t, eff.ValidatePayload(payload))
+	})
+
+	t.Run("rejects nested map exceeding MaxProperties under preserve-unknown-fields", func(t *testing.T) {
+		payload := map[string]any{
+			"gatewayValues": map[string]any{
+				"gateway": map[string]any{
+					"server": map[string]any{"k1": "1", "k2": "2", "k3": "3", "k4": "4"},
+				},
+			},
+		}
+		err := eff.ValidatePayload(payload)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "exceeding limit 3")
+	})
+
+	t.Run("rejects nested array exceeding MaxItems under preserve-unknown-fields", func(t *testing.T) {
+		payload := map[string]any{
+			"gatewayValues": map[string]any{
+				"items": []any{"a", "b", "c", "d"},
+			},
+		}
+		err := eff.ValidatePayload(payload)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "exceeding limit 3")
+	})
+
+	t.Run("rejects nested string exceeding MaxLength under preserve-unknown-fields", func(t *testing.T) {
+		payload := map[string]any{
+			"gatewayValues": map[string]any{
+				"note": "123456789",
+			},
+		}
+		err := eff.ValidatePayload(payload)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "exceeding limit 8")
+	})
+
+	t.Run("does not narrow author-declared explicit bounds", func(t *testing.T) {
+		payload := map[string]any{
+			"explicitBigList": []any{"1", "2", "3", "4", "5", "longer-than-8"},
+		}
+		assert.NoError(t, eff.ValidatePayload(payload))
+	})
+
+	t.Run("skips recursive defaults when disabled", func(t *testing.T) {
+		disabledCfg := cfg
+		disabledCfg.Enabled = false
+		disabledEff, err := schema.NewBoundedSchema(raw, disabledCfg)
+		require.NoError(t, err)
+
+		payload := map[string]any{
+			"gatewayValues": map[string]any{
+				"nested": map[string]any{"k1": "1", "k2": "2", "k3": "3", "k4": "4"},
+			},
+		}
+		assert.NoError(t, disabledEff.ValidatePayload(payload))
+	})
+}

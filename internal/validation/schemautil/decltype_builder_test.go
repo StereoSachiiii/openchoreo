@@ -113,3 +113,39 @@ func TestNormalizeForCEL_OneOfAndHybridObjectBounds(t *testing.T) {
 		assert.Nil(t, norm.ValueValidation.MaxProperties, "unbounded hybrid branch must prevent synthesizing maxProperties=10")
 	})
 }
+
+func TestSchemaToDeclType_XKubernetesExtensions(t *testing.T) {
+	t.Run("hybrid object with properties and preserve-unknown-fields keeps maxProperties", func(t *testing.T) {
+		s := &apiextschema.Structural{
+			Generic:         apiextschema.Generic{Type: schemaTypeObject},
+			Extensions:      apiextschema.Extensions{XPreserveUnknownFields: true},
+			ValueValidation: &apiextschema.ValueValidation{MaxProperties: int64Ptr(501)},
+			Properties: map[string]apiextschema.Structural{
+				"known": {Generic: apiextschema.Generic{Type: schemaTypeString}},
+			},
+		}
+		dt := SchemaToDeclType(s, "HybridConfig")
+		assert.Equal(t, int64(501), dt.MaxElements)
+	})
+
+	t.Run("untyped preserve-unknown-fields normalizes to bounded map", func(t *testing.T) {
+		s := &apiextschema.Structural{
+			Extensions:      apiextschema.Extensions{XPreserveUnknownFields: true},
+			ValueValidation: &apiextschema.ValueValidation{MaxProperties: int64Ptr(500)},
+		}
+		dt := SchemaToDeclType(s, "RawMap")
+		assert.True(t, dt.IsMap(), "untyped preserve-unknown-fields should normalize to a MapType")
+		assert.Equal(t, int64(500), dt.MaxElements)
+	})
+
+	t.Run("embedded resource without preserve-unknown-fields normalizes to map", func(t *testing.T) {
+		s := &apiextschema.Structural{
+			Generic:         apiextschema.Generic{Type: schemaTypeObject},
+			Extensions:      apiextschema.Extensions{XEmbeddedResource: true},
+			ValueValidation: &apiextschema.ValueValidation{MaxProperties: int64Ptr(100)},
+		}
+		dt := SchemaToDeclType(s, "EmbeddedManifest")
+		assert.True(t, dt.IsMap(), "embedded resource without properties should normalize to a MapType")
+		assert.Equal(t, int64(100), dt.MaxElements)
+	})
+}

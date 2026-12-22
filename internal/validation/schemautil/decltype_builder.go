@@ -26,8 +26,9 @@ func SchemaToDeclType(schema *apiextschema.Structural, typeName string) *apiserv
 	if schema != nil {
 		normalized := NormalizeForCEL(schema)
 		if dt := model.SchemaDeclType(normalized, false); dt != nil {
+			dt = dt.MaybeAssignTypeName(typeName)
 			PropagateStructuralBounds(normalized, dt)
-			return dt.MaybeAssignTypeName(typeName)
+			return dt
 		}
 	}
 	return apiservercel.NewObjectType(typeName, map[string]*apiservercel.DeclField{})
