@@ -64,8 +64,10 @@ type SpecEstimator struct {
 // Without options it uses DefaultCELExpressionLimit, DefaultCELRenderBudget, and DefaultCELForEachLimit.
 func NewSpecEstimator(roots map[string]*apiservercel.DeclType, opts ...Option) *SpecEstimator {
 	cfg := resolveBudgetConfig(opts)
+	coster := newDeclTypeCostEstimator(roots)
+	coster.listsRangeLimit = cfg.limits.ListsRangeLimit
 	return &SpecEstimator{
-		coster:          newDeclTypeCostEstimator(roots),
+		coster:          coster,
 		expressionLimit: cfg.limits.ExpressionLimit,
 		budget:          cfg.budget,
 		forEachLimit:    cfg.limits.ForEachLimit,
@@ -150,6 +152,13 @@ type collectionSizeCapture struct {
 	checker.CostEstimator
 	targetID int64
 	size     *checker.SizeEstimate
+}
+
+func (c *collectionSizeCapture) declTypeEstimator() *declTypeCostEstimator {
+	if u, ok := c.CostEstimator.(declTypeEstimatorUnwrapper); ok {
+		return u.declTypeEstimator()
+	}
+	return nil
 }
 
 func (c *collectionSizeCapture) EstimateCallCost(
@@ -398,9 +407,13 @@ func (e *SpecEstimator) resolveForEachSource(env *cel.Env, rawExpr string) (*api
 	if issues != nil && issues.Err() != nil {
 		return nil, nil
 	}
-	path := extractExprPath(unwrapElementPreserving(parsed.NativeRep().Expr()))
+	unwrapped, flattenDepth := unwrapElementPreservingWithDepth(parsed.NativeRep().Expr())
+	path := extractExprPath(unwrapped)
 	if len(path) == 0 {
 		return nil, nil
+	}
+	for range flattenDepth {
+		path = append(path, pathSegItems)
 	}
 	root := e.coster.rootTypes[path[0]]
 	if root == nil {
@@ -423,15 +436,35 @@ func (e *SpecEstimator) resolveForEachSource(env *cel.Env, rawExpr string) (*api
 	return node.ElemType, elemSchemaPath
 }
 
-func unwrapElementPreserving(expr celast.Expr) celast.Expr {
+func unwrapElementPreservingWithDepth(expr celast.Expr) (celast.Expr, int) {
+	depth := 0
 	for expr != nil {
+		if expr.Kind() == celast.CallKind {
+			call := expr.AsCall()
+			if call.IsMemberFunction() && call.FunctionName() == "flatten" {
+				d := 1
+				if len(call.Args()) == 1 && call.Args()[0].Kind() == celast.LiteralKind {
+					if v, ok := call.Args()[0].AsLiteral().Value().(int64); ok && v >= 0 {
+						d = int(v)
+					}
+				}
+				depth += d
+				expr = call.Target()
+				continue
+			}
+		}
 		if next, ok := stepElementPreserving(expr); ok {
 			expr = next
 			continue
 		}
-		return expr
+		return expr, depth
 	}
-	return nil
+	return nil, depth
+}
+
+func unwrapElementPreserving(expr celast.Expr) celast.Expr {
+	inner, _ := unwrapElementPreservingWithDepth(expr)
+	return inner
 }
 
 func stepElementPreserving(expr celast.Expr) (celast.Expr, bool) {
@@ -442,7 +475,7 @@ func stepElementPreserving(expr celast.Expr) (celast.Expr, bool) {
 			return nil, false
 		}
 		switch call.FunctionName() {
-		case "distinct", "sort", "reverse", "slice", "flatten", fnOrValue:
+		case "distinct", "sort", "reverse", "slice", fnOrValue:
 			return call.Target(), true
 		}
 	case celast.ComprehensionKind:

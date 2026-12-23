@@ -13,8 +13,6 @@ import (
 
 	"github.com/openchoreo/openchoreo/internal/limits"
 	resourcepipeline "github.com/openchoreo/openchoreo/internal/pipeline/resource"
-	"github.com/openchoreo/openchoreo/internal/template"
-	"github.com/openchoreo/openchoreo/internal/validation/cost"
 	"github.com/openchoreo/openchoreo/internal/validation/decltype"
 	"github.com/openchoreo/openchoreo/internal/validation/schemautil"
 )
@@ -42,6 +40,7 @@ var resourceContextFields = decltype.ExtractFields(
 type SchemaOptions struct {
 	ParametersSchema         *apiextschema.Structural
 	EnvironmentConfigsSchema *apiextschema.Structural
+	ListsRangeLimit          int64
 }
 
 // BuildResourceCELEnv creates a schema-aware CEL environment for ResourceType
@@ -56,7 +55,7 @@ func BuildResourceCELEnv(opts SchemaOptions) (*cel.Env, error) {
 
 // BuildResourceCELEnvWithRoots creates a schema-aware CEL environment and returns the roots map.
 func BuildResourceCELEnvWithRoots(opts SchemaOptions) (*cel.Env, *apiservercel.DeclTypeProvider, map[string]*apiservercel.DeclType, error) {
-	baseEnv, err := createBaseEnv()
+	baseEnv, err := schemautil.BaseCELEnv(opts.ListsRangeLimit)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -110,13 +109,4 @@ func ExtendEnvWithApplied(env *cel.Env) (*cel.Env, error) {
 	opts = append(opts, providerOpts...)
 
 	return env.Extend(opts...)
-}
-
-// createBaseEnv creates the base CEL environment with the standard
-// template extensions (oc_omit and friends). Component-specific helpers
-// (configurations.*, dependencies.*, connections.*) are deliberately absent because
-// those are component-render-time concerns and have no meaning for resource
-// templates.
-func createBaseEnv() (*cel.Env, error) {
-	return cel.NewEnv(append(template.BaseCELExtensions(limits.CELExecutionLimits{}), cost.EnvOptions())...)
 }

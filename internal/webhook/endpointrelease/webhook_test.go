@@ -107,4 +107,37 @@ var _ = Describe("EndpointRelease Webhook", func() {
 		Expect(apierrors.IsInvalid(err)).To(BeTrue())
 		Expect(err.Error()).To(ContainSubstring("includes platform default bounds where omitted in the template schema"))
 	})
+
+	It("admits freeform object field access in snapshot when schemaDefaults is enabled", func() {
+		enforced := Validator{schemaDefaults: limits.SchemaDefaults{
+			Enabled:       true,
+			MaxItems:      2,
+			MaxProperties: 5,
+			MaxLength:     100,
+		}}
+		release := newRelease("${parameters.config.key}", `{"config":{"key":"val"}}`)
+		release.Spec.EndpointType.Spec.Parameters = &openchoreodevv1alpha1.SchemaSection{
+			OpenAPIV3Schema: &runtime.RawExtension{Raw: []byte(
+				`{"type":"object","properties":{"config":{"type":"object"}}}`)},
+		}
+		_, err := enforced.ValidateCreate(ctx, release)
+		Expect(err).ToNot(HaveOccurred())
+	})
+
+	It("omits platform default suffix when an author enum rule caused the rejection", func() {
+		enforced := Validator{schemaDefaults: limits.SchemaDefaults{
+			Enabled:       true,
+			MaxItems:      2,
+			MaxProperties: 5,
+			MaxLength:     100,
+		}}
+		release := newRelease("${metadata.name}", `{"env":"invalid","note":"ok"}`)
+		release.Spec.EndpointType.Spec.Parameters = &openchoreodevv1alpha1.SchemaSection{
+			OpenAPIV3Schema: &runtime.RawExtension{Raw: []byte(
+				`{"type":"object","properties":{"env":{"type":"string","enum":["dev","prod"]},"note":{"type":"string"}}}`)},
+		}
+		_, err := enforced.ValidateCreate(ctx, release)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).ToNot(ContainSubstring("includes platform default bounds"))
+	})
 })

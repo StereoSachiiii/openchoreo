@@ -215,22 +215,40 @@ func resolveValueDeclType(valueType *cel.Type, typeProvider *apiservercel.DeclTy
 }
 
 // shadowDeclType recursively creates a shadow copy of a DeclType with a unique
-// name prefix. Nested object-type fields are shadowed recursively; primitive
-// and other types fall back to DynType.
+// name prefix. Nested object types (including empty objects and objects inside
+// lists/maps) are shadowed recursively so registering the MapEntry type provider
+// never collides with types already registered in the base environment.
 func shadowDeclType(src *apiservercel.DeclType, shadowName string, seen map[string]bool) *apiservercel.DeclType {
-	if seen[src.TypeName()] {
-		return apiservercel.DynType
+	if typeName := src.TypeName(); typeName != "" {
+		if seen[typeName] {
+			return apiservercel.DynType
+		}
+		seen[typeName] = true
+		defer delete(seen, typeName)
 	}
-	seen[src.TypeName()] = true
-	defer delete(seen, src.TypeName())
 
 	fields := make(map[string]*apiservercel.DeclField, len(src.Fields))
 	for name, field := range src.Fields {
-		fieldType := field.Type
-		if fieldType != nil && fieldType.IsObject() && len(fieldType.Fields) > 0 {
-			fieldType = shadowDeclType(fieldType, shadowName+"."+name, seen)
-		}
+		fieldType := shadowFieldType(field.Type, shadowName+"."+name, seen)
 		fields[name] = apiservercel.NewDeclField(name, fieldType, field.Required, nil, nil)
 	}
-	return apiservercel.NewObjectType(shadowName, fields)
+	obj := apiservercel.NewObjectType(shadowName, fields)
+	obj.MaxElements = src.MaxElements
+	return obj
+}
+
+func shadowFieldType(ft *apiservercel.DeclType, shadowName string, seen map[string]bool) *apiservercel.DeclType {
+	if ft == nil {
+		return nil
+	}
+	switch {
+	case ft.IsObject():
+		return shadowDeclType(ft, shadowName, seen)
+	case ft.IsList():
+		return apiservercel.NewListType(shadowFieldType(ft.ElemType, shadowName+".@idx", seen), ft.MaxElements)
+	case ft.IsMap():
+		return apiservercel.NewMapType(ft.KeyType, shadowFieldType(ft.ElemType, shadowName+".@elem", seen), ft.MaxElements)
+	default:
+		return ft
+	}
 }

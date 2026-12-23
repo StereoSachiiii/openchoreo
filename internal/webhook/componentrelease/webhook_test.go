@@ -1342,6 +1342,78 @@ var _ = Describe("ComponentRelease Webhook", func() {
 			Expect(err.Error()).To(ContainSubstring("at most 2 items"))
 			Expect(err.Error()).NotTo(ContainSubstring("includes platform default bounds"))
 		})
+
+		It("should admit freeform object field access in snapshot when schemaDefaults is enabled", func() {
+			sdValidator := Validator{
+				schemaDefaults: limits.SchemaDefaults{
+					Enabled:       true,
+					MaxItems:      2,
+					MaxProperties: 5,
+					MaxLength:     100,
+				},
+			}
+			obj = validComponentRelease()
+			obj.Spec.ComponentType.Spec.Parameters = &openchoreodevv1alpha1.SchemaSection{
+				OpenAPIV3Schema: &runtime.RawExtension{
+					Raw: []byte(`{"type":"object","properties":{"config":{"type":"object"}}}`),
+				},
+			}
+			obj.Spec.ComponentType.Spec.Resources = append(obj.Spec.ComponentType.Spec.Resources, openchoreodevv1alpha1.ResourceTemplate{
+				ID: "cfg",
+				Template: &runtime.RawExtension{
+					Raw: []byte(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"${parameters.config.key}"}}`),
+				},
+			})
+			obj.Spec.ComponentProfile.Parameters = &runtime.RawExtension{
+				Raw: []byte(`{"config":{"key":"val"}}`),
+			}
+			_, err := sdValidator.ValidateCreate(ctx, obj)
+			Expect(err).NotTo(HaveOccurred())
+		})
+
+		It("should reject omitted array whose author default exceeds platform MaxItems", func() {
+			sdValidator := Validator{
+				schemaDefaults: limits.SchemaDefaults{
+					Enabled:       true,
+					MaxItems:      2,
+					MaxProperties: 5,
+					MaxLength:     100,
+				},
+			}
+			obj = validComponentRelease()
+			obj.Spec.ComponentType.Spec.Parameters = &openchoreodevv1alpha1.SchemaSection{
+				OpenAPIV3Schema: &runtime.RawExtension{
+					Raw: []byte(`{"type":"object","properties":{"hosts":{"type":"array","items":{"type":"string"},"default":["a","b","c"]}}}`),
+				},
+			}
+			obj.Spec.ComponentProfile.Parameters = &runtime.RawExtension{Raw: []byte(`{}`)}
+			_, err := sdValidator.ValidateCreate(ctx, obj)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("includes platform default bounds"))
+		})
+
+		It("should omit platform default suffix when an author enum rule caused the rejection", func() {
+			sdValidator := Validator{
+				schemaDefaults: limits.SchemaDefaults{
+					Enabled:       true,
+					MaxItems:      2,
+					MaxProperties: 5,
+					MaxLength:     100,
+				},
+			}
+			obj = validComponentRelease()
+			obj.Spec.ComponentType.Spec.Parameters = &openchoreodevv1alpha1.SchemaSection{
+				OpenAPIV3Schema: &runtime.RawExtension{
+					Raw: []byte(`{"type":"object","properties":{"env":{"type":"string","enum":["dev","prod"]},"note":{"type":"string"}}}`),
+				},
+			}
+			obj.Spec.ComponentProfile.Parameters = &runtime.RawExtension{
+				Raw: []byte(`{"env":"invalid","note":"ok"}`),
+			}
+			_, err := sdValidator.ValidateCreate(ctx, obj)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).NotTo(ContainSubstring("includes platform default bounds"))
+		})
 	})
 
 })

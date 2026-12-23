@@ -5,13 +5,34 @@ package schemautil
 
 import (
 	"fmt"
+	"sync"
 
 	"github.com/google/cel-go/cel"
 	apiextschema "k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
 	apiservercel "k8s.io/apiserver/pkg/cel"
 
+	"github.com/openchoreo/openchoreo/internal/limits"
+	"github.com/openchoreo/openchoreo/internal/template"
+	"github.com/openchoreo/openchoreo/internal/validation/cost"
 	"github.com/openchoreo/openchoreo/internal/validation/decltype"
 )
+
+var baseEnvCache sync.Map // map[int64]*cel.Env
+
+// BaseCELEnv returns a cached base CEL environment configured with template.BaseCELExtensions
+// and cost.EnvOptions for the given listsRangeLimit. Zero uses limits.DefaultCELListsRangeLimit.
+func BaseCELEnv(listsRangeLimit int64) (*cel.Env, error) {
+	resolved := (limits.CELExecutionLimits{ListsRangeLimit: listsRangeLimit}).Resolve()
+	if cached, ok := baseEnvCache.Load(resolved.ListsRangeLimit); ok {
+		return cached.(*cel.Env), nil
+	}
+	env, err := cel.NewEnv(append(template.BaseCELExtensions(resolved), cost.EnvOptions())...)
+	if err != nil {
+		return nil, fmt.Errorf("create base CEL env: %w", err)
+	}
+	actual, _ := baseEnvCache.LoadOrStore(resolved.ListsRangeLimit, env)
+	return actual.(*cel.Env), nil
+}
 
 // NamedSchema pairs a variable name with its structural schema and the DeclType type name.
 type NamedSchema struct {

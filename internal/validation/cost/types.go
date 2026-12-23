@@ -22,26 +22,26 @@ func WithBudget(budget uint64) Option {
 	return func(c *budgetConfig) { c.budget = budget }
 }
 
-// WithLimits applies the static CEL execution limits (expression limit, budget factor, forEach limit, patch limit) from cfg.
+// WithLimits applies the expression limit, budget factor, forEach limit, and patch limit from cfg.
 func WithLimits(cfg limits.CELExecutionLimits) Option {
 	return func(c *budgetConfig) { c.limits = cfg }
 }
 
-// WithMode sets the webhook enforcement mode (off, warn, or enforce).
-// Empty mode defaults to ModeWarn.
+// WithMode sets the webhook enforcement mode to off, warn, or enforce.
+// An empty mode defaults to ModeWarn.
 func WithMode(mode Mode) Option {
 	return func(c *budgetConfig) { c.mode = mode }
 }
 
-// WithTimeout sets the watchdog execution deadline for webhook cost evaluation.
-// Zero means DefaultCostTimeout (1s).
+// WithTimeout sets the watchdog deadline for webhook cost evaluation.
+// Zero uses DefaultCostTimeout, which is 1s.
 func WithTimeout(timeout time.Duration) Option {
 	return func(c *budgetConfig) { c.timeout = timeout }
 }
 
-// WithSemaphore shares a concurrency-limiting semaphore channel across multiple
-// WebhookCostChecker instances (e.g. manager-wide across all template webhooks).
-// When nil, each checker allocates its own DefaultMaxConcurrentEstimations semaphore.
+// WithSemaphore shares a concurrency semaphore across multiple WebhookCostChecker
+// instances, such as one channel shared by all template webhooks.
+// When nil, each checker allocates a channel with capacity DefaultMaxConcurrentEstimations.
 func WithSemaphore(sem chan struct{}) Option {
 	return func(c *budgetConfig) { c.sem = sem }
 }
@@ -55,7 +55,12 @@ type budgetConfig struct {
 	sem     chan struct{}
 }
 
-// resolveBudgetConfig applies opts and fills in defaults via limits.CELExecutionLimits.Resolve.
+// ResolveLimits resolves the CELExecutionLimits configured by opts, filling defaults.
+func ResolveLimits(opts []Option) limits.CELExecutionLimits {
+	return resolveBudgetConfig(opts).limits
+}
+
+// resolveBudgetConfig applies opts and fills defaults with limits.CELExecutionLimits.Resolve.
 func resolveBudgetConfig(opts []Option) budgetConfig {
 	var c budgetConfig
 	for _, opt := range opts {
@@ -68,7 +73,7 @@ func resolveBudgetConfig(opts []Option) budgetConfig {
 	return c
 }
 
-// EstimateFunc computes a TemplateEstimate for a concrete template object using the provided options.
+// EstimateFunc computes a TemplateEstimate for a template object with the given options.
 type EstimateFunc func(opts ...Option) (TemplateEstimate, error)
 
 // Runtime render and loop budget constants.
@@ -103,35 +108,34 @@ const (
 	ViolationKindTotalBudget    ViolationKind = "TOTAL_BUDGET"
 )
 
-// MissingBound represents an OpenAPI schema limit missing from an author's spec,
-// recorded directly during DeclType cost estimation.
+// MissingBound records an OpenAPI schema limit that is missing from a template spec.
 type MissingBound struct {
-	FieldPath    string // e.g. "parameters.tags" or "parameters.items[]"
-	YAMLPath     string // e.g. "spec.parameters.openAPIV3Schema.properties.tags"
-	MissingLimit string // "maxItems", "maxLength", or "maxProperties"
-	AssumedValue uint64 // Fallback ceiling assumed by the cost estimator
-	Remediation  string // Actionable YAML remediation snippet
+	FieldPath    string // CEL field path, such as "parameters.tags" or "parameters.items[]".
+	YAMLPath     string // Schema path, such as "spec.parameters.openAPIV3Schema.properties.tags".
+	MissingLimit string // Missing keyword: "maxItems", "maxLength", or "maxProperties".
+	AssumedValue uint64 // Fallback limit used by the cost estimator.
+	Remediation  string // YAML snippet showing how to add the limit.
 }
 
-// Violation records a concrete cost, loop, patch, or render budget violation detected during estimation.
+// Violation records a cost, loop, patch, or render budget violation found during estimation.
 type Violation struct {
-	// Key uniquely identifies this violation across UPDATE ratchet comparisons
-	// (e.g. "expr:<resourceID>:<fieldPath>", "template:budget", "template:renderCap",
-	// or "template:patchCap").
+	// Key identifies this violation across update comparisons, such as
+	// "expr:<resourceID>:<fieldPath>", "template:budget", "template:renderCap",
+	// or "template:patchCap".
 	Key string
-	// Kind classifies the violation (EXPR_OVER_BUDGET, RENDER_CAP, PATCH_CAP, TOTAL_BUDGET).
+	// Kind classifies the violation as EXPR_OVER_BUDGET, RENDER_CAP, PATCH_CAP, or TOTAL_BUDGET.
 	Kind ViolationKind
-	// ResourceID is the template resource or patch identifier (empty for template-wide caps).
+	// ResourceID is the template resource or patch ID, or empty for template-wide caps.
 	ResourceID string
-	// FieldPath is the YAML path of the offending expression (e.g. "spec.resources[0].template.spec.env").
+	// FieldPath is the YAML path of the expression, such as "spec.resources[0].template.spec.env".
 	FieldPath string
-	// Expression is the raw CEL expression string that caused the violation (if expression-scoped).
+	// Expression is the raw CEL expression that caused the violation, when expression-scoped.
 	Expression string
-	// Actual is the estimated cost, expansion count, or patch count observed (math.MaxUint64 if unbounded).
+	// Actual is the estimated cost, expansion count, or patch count, or math.MaxUint64 when unbounded.
 	Actual uint64
 	// Limit is the configured ceiling that Actual exceeded.
 	Limit uint64
-	// MissingBounds lists any unbounded schema fields encountered while estimating this expression.
+	// MissingBounds lists unbounded schema fields encountered while estimating this expression.
 	MissingBounds []MissingBound
 }
 
@@ -150,8 +154,8 @@ type ExpressionEstimate struct {
 	Cost          uint64
 	Verdict       Verdict
 	MissingBounds []MissingBound
-	// Unlooped is true for expressions evaluated once per resource (forEach, includeWhen, when)
-	// rather than once per loop iteration.
+	// Unlooped is true for expressions evaluated once per resource, such as forEach,
+	// includeWhen, and when, rather than once per loop iteration.
 	Unlooped bool
 }
 
@@ -176,28 +180,28 @@ type TemplateEstimate struct {
 	Violations             []Violation
 }
 
-// Regression captures a violation in the updated template that is newly introduced or worse than before.
+// Regression holds a violation in the updated template that is new or worse than before.
 type Regression struct {
 	Current  Violation
-	Previous *Violation // nil if newly introduced
+	Previous *Violation // nil when the violation is new
 }
 
-// Regressions compares this estimate against a previous baseline (the UPDATE ratchet)
-// and returns only violations that are newly introduced or worsened:
-//   - If the new estimate is already WITHIN BUDGET, returns nil (never blocks valid updates).
-//   - Matches new violations against prev.Violations so list shifts, reorders, simultaneous
-//     shift + edit, and resource renames never trigger false regressions while regressions
-//     and newly introduced violations keep accurate blame:
-//     1. Exact (Key, Expression, Actual) — untouched violations and unchanged singletons.
-//     2. Exact (Expression, Actual) for EXPR_OVER_BUDGET — shifted untouched expressions.
-//     3. Exact Key for singleton caps (template:budget, template:renderCap, template:patchCap).
-//     4. Sorted-descending cost dominance on remaining EXPR_OVER_BUDGET items: admitted when
-//     len(cur) <= len(prev) and every cur[k].Actual <= prev[k].Actual. When a regression
-//     exists, sameKey runs first before descending fallback so in-place edits keep exact blame.
-//   - Flags any violation that is unmatched (newly introduced) or has Actual > prev.Actual
-//     (moving from math.MaxUint64 unbounded to any finite cost is progress and allowed).
+// Regressions compares this estimate against a previous estimate and returns violations
+// that are new or worse than before.
 //
-// An empty slice means the update did not worsen cost and is admitted with a ratchet warning.
+// If this estimate is within budget, Regressions returns nil so valid updates pass.
+// Otherwise it pairs current violations with previous violations in four passes:
+//  1. Exact Key, Expression, and Actual for unchanged violations.
+//  2. Exact Expression and Actual for EXPR_OVER_BUDGET violations that moved to another index.
+//  3. Exact Key for template-wide caps: template:budget, template:renderCap, and template:patchCap.
+//  4. Descending Actual comparison on remaining EXPR_OVER_BUDGET items. The update passes
+//     when len(cur) <= len(prev) and every cur[k].Actual <= prev[k].Actual. If any item
+//     regresses, same-key matching runs before descending pairing so in-place edits report
+//     the exact previous violation.
+//
+// Any unmatched violation or violation with Actual > prev.Actual is returned as a regression.
+// Moving from math.MaxUint64 to a finite cost is an improvement and is allowed.
+// An empty slice means the update did not worsen cost.
 func (e TemplateEstimate) Regressions(prev TemplateEstimate) []Regression {
 	if e.Verdict == VerdictWithinBudget {
 		return nil
@@ -216,11 +220,10 @@ func (e TemplateEstimate) Regressions(prev TemplateEstimate) []Regression {
 		}
 	}
 
-	// When both old and new totals are saturated at math.MaxUint64, per-key Actual comparisons
-	// cannot detect additional unbounded items or newly added finite work. Compare
-	// (UnboundedCount, BoundedTotalCost) lexicographically: reducing UnboundedCount is always
-	// strict progress even when BoundedTotalCost grows (because the newly bounded expression
-	// or forEach loop moves from the unbounded bucket into the bounded bucket).
+	// When both totals saturate at math.MaxUint64, per-key Actual comparisons cannot detect
+	// added unbounded items or added finite work. Compare UnboundedCount first, then
+	// BoundedTotalCost. Reducing UnboundedCount is an improvement even if BoundedTotalCost
+	// grows, because a newly bounded item moves from unbounded to bounded.
 	if len(regs) == 0 && e.TotalCost == math.MaxUint64 && prev.TotalCost == math.MaxUint64 {
 		unboundedGrew := e.UnboundedCount > prev.UnboundedCount
 		boundedGrewAtSameUnbounded := e.UnboundedCount == prev.UnboundedCount && e.BoundedTotalCost > prev.BoundedTotalCost
@@ -300,7 +303,7 @@ func matchRemainingExprViolations(cur, prev []Violation, matched []*Violation, u
 		pairIndices(prev, matched, usedOld, curIdx, prevIdx)
 		return
 	}
-	// A regression exists; match in-place keys first so opposite-direction edits keep accurate blame.
+	// A regression exists. Match in-place keys first so opposite-direction edits report the right previous violation.
 	matchPass(cur, prev, matched, usedOld, sameKey)
 	curIdx = unmatchedExprIndices(cur, func(i int) bool { return matched[i] != nil })
 	prevIdx = unmatchedExprIndices(prev, func(j int) bool { return usedOld[j] })

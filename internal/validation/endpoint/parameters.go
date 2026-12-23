@@ -59,5 +59,15 @@ func validateValues(section *v1alpha1.SchemaSection, raw *runtime.RawExtension, 
 	}
 
 	values = schema.ApplyDefaults(values, structural)
-	return len(eff.Applied()) > 0, eff.ValidatePayload(values)
+	err = eff.ValidatePayload(values)
+	if err == nil {
+		return false, nil
+	}
+	causedByDefaults := false
+	if len(eff.Applied()) > 0 {
+		if orig, origErr := schema.NewBoundedSection(section, limits.DefaultSchemaDefaults()); origErr == nil && orig != nil {
+			causedByDefaults = orig.ValidatePayload(values) == nil
+		}
+	}
+	return causedByDefaults, err
 }

@@ -4,6 +4,7 @@
 package schemautil
 
 import (
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -148,4 +149,73 @@ func TestSchemaToDeclType_XKubernetesExtensions(t *testing.T) {
 		assert.True(t, dt.IsMap(), "embedded resource without properties should normalize to a MapType")
 		assert.Equal(t, int64(100), dt.MaxElements)
 	})
+
+	t.Run("int-or-string with and without maxLength", func(t *testing.T) {
+		bounded := &apiextschema.Structural{
+			Extensions:      apiextschema.Extensions{XIntOrString: true},
+			ValueValidation: &apiextschema.ValueValidation{MaxLength: int64Ptr(32)},
+		}
+		dtBounded := SchemaToDeclType(bounded, "BoundedPort")
+		assert.Equal(t, int64(32), dtBounded.MaxElements)
+
+		unbounded := &apiextschema.Structural{
+			Extensions: apiextschema.Extensions{XIntOrString: true},
+		}
+		dtUnbounded := SchemaToDeclType(unbounded, "UnboundedPort")
+		assert.Equal(t, int64(0), dtUnbounded.MaxElements)
+	})
+
+	t.Run("list-type and map-type preserve declared bounds", func(t *testing.T) {
+		listType := "map"
+		mapType := "granular"
+		arr := &apiextschema.Structural{
+			Generic:         apiextschema.Generic{Type: schemaTypeArray},
+			Extensions:      apiextschema.Extensions{XListType: &listType, XListMapKeys: []string{"name"}},
+			ValueValidation: &apiextschema.ValueValidation{MaxItems: int64Ptr(25)},
+			Items: &apiextschema.Structural{
+				Generic: apiextschema.Generic{Type: schemaTypeObject},
+				Properties: map[string]apiextschema.Structural{
+					"name": {Generic: apiextschema.Generic{Type: schemaTypeString}},
+				},
+			},
+		}
+		dtArr := SchemaToDeclType(arr, "MapList")
+		assert.True(t, dtArr.IsList())
+		assert.Equal(t, int64(25), dtArr.MaxElements)
+
+		m := &apiextschema.Structural{
+			Generic:         apiextschema.Generic{Type: schemaTypeObject},
+			Extensions:      apiextschema.Extensions{XMapType: &mapType},
+			ValueValidation: &apiextschema.ValueValidation{MaxProperties: int64Ptr(40)},
+			AdditionalProperties: &apiextschema.StructuralOrBool{
+				Structural: &apiextschema.Structural{Generic: apiextschema.Generic{Type: schemaTypeString}},
+			},
+		}
+		dtMap := SchemaToDeclType(m, "GranularMap")
+		assert.True(t, dtMap.IsMap())
+		assert.Equal(t, int64(40), dtMap.MaxElements)
+	})
+}
+
+func TestSchemaToDeclType_ConcurrentScalarAllOfNoRace(t *testing.T) {
+	scalarTypes := []string{"integer", "boolean", "number", "string"}
+	var wg sync.WaitGroup
+	for g := range 4 {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := range 200 {
+				typ := scalarTypes[(id+i)%len(scalarTypes)]
+				s := &apiextschema.Structural{
+					Generic: apiextschema.Generic{Type: typ},
+					ValueValidation: &apiextschema.ValueValidation{
+						AllOf: []apiextschema.NestedValueValidation{{}},
+					},
+				}
+				dt := SchemaToDeclType(s, "ScalarAllOf")
+				assert.NotNil(t, dt)
+			}
+		}(g)
+	}
+	wg.Wait()
 }

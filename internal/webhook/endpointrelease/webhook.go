@@ -55,8 +55,9 @@ func (v *Validator) ValidateCreate(_ context.Context, obj runtime.Object) (admis
 	snapshot := &release.Spec.EndpointType
 	allErrs := endpointvalidation.ValidateValuesField(snapshot.Spec.Parameters, release.Spec.Parameters,
 		field.NewPath("spec", "parameters"), fmt.Sprintf("%s %q", snapshot.Kind, snapshot.Name), v.schemaDefaults)
-	allErrs = append(allErrs, endpointvalidation.ValidateEndpointTypeSpec(
-		&snapshot.Spec, field.NewPath("spec", "endpointType", "spec"))...)
+	_, _, _, specErrs := endpointvalidation.ValidateEndpointTypeSpecWithSchemas(
+		&snapshot.Spec, field.NewPath("spec", "endpointType", "spec"), v.schemaDefaults)
+	allErrs = append(allErrs, specErrs...)
 
 	if len(allErrs) > 0 {
 		return nil, apierrors.NewInvalid(release.GroupVersionKind().GroupKind(), release.GetName(), allErrs)

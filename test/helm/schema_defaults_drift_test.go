@@ -17,7 +17,7 @@ func TestSchemaDefaults_HelmDrift(t *testing.T) {
 	helmBin, err := exec.LookPath("helm")
 	require.NoError(t, err, "helm binary must be installed and present on PATH for drift tests")
 
-	// Render both deployments with default (null) values and assert 0 --cel- and 0 --schema-defaults- flags
+	// Render both deployments with default values and assert only upstream --cel-cost-limit=2000000 and 0 --schema-defaults- flags
 	cmdDefault := exec.Command(helmBin, "template", "test", "../../install/helm/openchoreo-control-plane",
 		"-f", "../../test/e2e/k3d/values-cp.yaml",
 		"-s", "templates/controller-manager/deployment.yaml",

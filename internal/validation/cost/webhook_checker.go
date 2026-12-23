@@ -23,7 +23,7 @@ import (
 
 var costLog = ctrlLog.Log.WithName("cel-cost-webhook")
 
-// Mode determines the webhook enforcement mode (off, warn, or enforce).
+// Mode sets the webhook enforcement behavior: off, warn, or enforce.
 type Mode string
 
 const (
@@ -32,8 +32,8 @@ const (
 	ModeEnforce Mode = "enforce"
 )
 
-// ParseMode parses a webhook enforcement mode ("warn", "enforce", or "off").
-// An empty string resolves to ModeWarn.
+// ParseMode parses a webhook enforcement mode of "warn", "enforce", or "off".
+// An empty string returns ModeWarn.
 func ParseMode(raw string) (Mode, error) {
 	switch Mode(strings.ToLower(strings.TrimSpace(raw))) {
 	case "", ModeWarn:
@@ -50,9 +50,9 @@ func ParseMode(raw string) (Mode, error) {
 // DefaultCostTimeout is the internal execution deadline for admission cost evaluation.
 const DefaultCostTimeout = 1 * time.Second
 
-// DefaultMaxConcurrentEstimations caps simultaneous static cost goroutines pod-wide
-// when shared via WithSemaphore. DefaultMaxConcurrentPerWebhook caps any single webhook
-// kind inside that pod-wide pool so one noisy CRD cannot starve all other webhooks.
+// DefaultMaxConcurrentEstimations caps concurrent static cost goroutines pod-wide
+// when shared through WithSemaphore. DefaultMaxConcurrentPerWebhook caps any single
+// webhook kind in that pool so one CRD cannot starve other webhooks.
 const (
 	DefaultMaxConcurrentEstimations = 4
 	DefaultMaxConcurrentPerWebhook  = 2
@@ -65,8 +65,8 @@ const (
 	truncatedAdmissionWarningLine = "... (additional warnings truncated; see controller logs)"
 )
 
-// splitAdmissionWarnings formats a multi-line diagnostic into single-line Kubernetes
-// Warning headers within kube-apiserver's per-warning (256 B) and total (4 KiB) limits.
+// splitAdmissionWarnings turns a multi-line diagnostic into single-line Kubernetes
+// Warning headers within kube-apiserver limits of 256 bytes per warning and 4 KiB total.
 func splitAdmissionWarnings(msg string) admission.Warnings {
 	var warnings admission.Warnings
 	totalBytes := 0
@@ -149,7 +149,7 @@ func outcomeForError(err error) string {
 	return "error"
 }
 
-// WebhookCostChecker executes admission cost analysis and update ratchets.
+// WebhookCostChecker runs admission cost analysis and update ratchet checks.
 type WebhookCostChecker struct {
 	mode      Mode
 	timeout   time.Duration
@@ -159,7 +159,7 @@ type WebhookCostChecker struct {
 	globalSem chan struct{}
 }
 
-// NewWebhookCostChecker creates a cost checker configured via opts.
+// NewWebhookCostChecker creates a cost checker configured with opts.
 func NewWebhookCostChecker(opts ...Option) *WebhookCostChecker {
 	cfg := resolveBudgetConfig(opts)
 	mode := cfg.mode
@@ -220,9 +220,10 @@ func acquireSemaphore(ctx context.Context, sem chan struct{}, timeout time.Durat
 	}
 }
 
-// runWithTimeout executes fn in a goroutine guarded by per-webhook and optional pod-wide
-// concurrency semaphores, context cancellation, watchdog timeout, and panic recovery.
-// Slots are always acquired local-first, global-second and released by the worker goroutine.
+// runWithTimeout runs fn in a goroutine with per-webhook and optional pod-wide
+// concurrency semaphores, context cancellation, a timeout, and panic recovery.
+// It acquires the local semaphore before the global semaphore, and the worker
+// goroutine releases both.
 func runWithTimeout(ctx context.Context, timeout time.Duration, localSem, globalSem chan struct{}, fn func() error) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("CEL cost analysis cancelled: %w", err)
@@ -293,7 +294,7 @@ func (c *WebhookCostChecker) logAdmissionWarning(kind, name, outcome string, war
 	)
 }
 
-// CheckCreate evaluates worst-case static compute cost upon resource creation.
+// CheckCreate checks worst-case static cost when creating a resource.
 func (c *WebhookCostChecker) CheckCreate(
 	ctx context.Context,
 	kind, name string,
@@ -356,7 +357,7 @@ func (c *WebhookCostChecker) formatCreateMessage(kind, name string, est Template
 	return msg
 }
 
-// CheckUpdate evaluates worst-case static compute cost upon resource update using the non-increasing ratchet.
+// CheckUpdate checks worst-case static cost when updating a resource against its previous estimate.
 func (c *WebhookCostChecker) CheckUpdate(
 	ctx context.Context,
 	kind, name string,

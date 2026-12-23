@@ -59,7 +59,7 @@ func (v *Validator) ValidateCreate(_ context.Context, obj runtime.Object) (admis
 
 	allErrs := field.ErrorList{}
 	allErrs = append(allErrs, v.validateParametersAgainstSnapshot(rr)...)
-	allErrs = append(allErrs, validateEmbeddedResourceType(rr)...)
+	allErrs = append(allErrs, v.validateEmbeddedResourceType(rr)...)
 
 	if len(allErrs) > 0 {
 		return nil, apierrors.NewInvalid(rr.GroupVersionKind().GroupKind(), rr.GetName(), allErrs)
@@ -129,9 +129,13 @@ func (v *Validator) validateParametersAgainstSnapshot(rr *openchoreodevv1alpha1.
 		params = map[string]any{}
 	}
 
+	if st, err := eff.Structural(); err == nil && st != nil {
+		params = schema.ApplyDefaults(params, st)
+	}
+
 	if err := eff.ValidatePayload(params); err != nil {
 		detail := fmt.Sprintf("parameters do not match ResourceType schema: %v", err)
-		if len(eff.Applied()) > 0 {
+		if len(eff.Applied()) > 0 && passesWithoutDefaults(section, params) {
 			detail += schema.DefaultBoundsRejectionSuffix
 		}
 		return field.ErrorList{field.Invalid(fieldPath, omitValue, detail)}
@@ -139,16 +143,19 @@ func (v *Validator) validateParametersAgainstSnapshot(rr *openchoreodevv1alpha1.
 	return nil
 }
 
+func passesWithoutDefaults(section *openchoreodevv1alpha1.SchemaSection, params map[string]any) bool {
+	orig, err := schema.NewBoundedSection(section, limits.DefaultSchemaDefaults())
+	if err != nil || orig == nil {
+		return false
+	}
+	return orig.ValidatePayload(params) == nil
+}
+
 // validateEmbeddedResourceType re-runs the resource-type spec validator
-// against the embedded snapshot. Defends against schema drift between when
-// the release was cut and admission today: a webhook upgrade can tighten CEL
-// rules that previously admitted a permissive ResourceType, and we want
-// those releases to be rejected at admission rather than silently rendering
-// failed at runtime. Mirrors componentrelease.validateEmbeddedResourceTemplates. The
-// local-dev-addresses annotation is checked against the same snapshot.
-func validateEmbeddedResourceType(rr *openchoreodevv1alpha1.ResourceRelease) field.ErrorList {
+// against the embedded snapshot using the same schemaDefaults as type admission.
+func (v *Validator) validateEmbeddedResourceType(rr *openchoreodevv1alpha1.ResourceRelease) field.ErrorList {
 	specPath := field.NewPath("spec", "resourceType", "spec")
-	errs := resourcevalidation.ValidateResourceTypeSpec(&rr.Spec.ResourceType.Spec, specPath)
+	_, _, _, errs := resourcevalidation.ValidateResourceTypeSpecWithSchemas(&rr.Spec.ResourceType.Spec, specPath, v.schemaDefaults)
 	return append(errs, resourcevalidation.ValidateLocalDevAddressesAnnotation(
 		rr.Annotations, rr.Spec.ResourceType.Spec.Outputs, field.NewPath("metadata", "annotations"))...)
 }

@@ -9,9 +9,17 @@ import (
 	"github.com/google/cel-go/cel"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	apiextschema "k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/validation/field"
 	apiservercel "k8s.io/apiserver/pkg/cel"
 
+	"github.com/openchoreo/openchoreo/api/v1alpha1"
+	"github.com/openchoreo/openchoreo/internal/limits"
+	"github.com/openchoreo/openchoreo/internal/schema"
+	"github.com/openchoreo/openchoreo/internal/template"
 	"github.com/openchoreo/openchoreo/internal/validation/cost"
+	"github.com/openchoreo/openchoreo/internal/validation/schemautil"
 )
 
 func TestForEachType_String(t *testing.T) {
@@ -191,4 +199,164 @@ func TestResolveForEachLoop_CollectionSizePropagation(t *testing.T) {
 	assert.Equal(t, uint64(0), res.Resources[0].LoopBound)
 	assert.Equal(t, uint64(0), res.TotalForEachExpansions)
 	assert.Equal(t, cost.VerdictWithinBudget, res.Verdict)
+}
+
+func TestValidateResourcesWithSchema_MapForEachNestedObjectAndEmptyObject(t *testing.T) {
+	maxProps := int64(5)
+	maxItems := int64(5)
+	cases := []struct {
+		name string
+		xs   apiextschema.Structural
+	}{
+		{
+			name: "array of objects with string property",
+			xs: apiextschema.Structural{
+				Generic:         apiextschema.Generic{Type: "array"},
+				ValueValidation: &apiextschema.ValueValidation{MaxItems: &maxItems},
+				Items: &apiextschema.Structural{
+					Generic: apiextschema.Generic{Type: "object"},
+					Properties: map[string]apiextschema.Structural{
+						"name": {Generic: apiextschema.Generic{Type: "string"}},
+					},
+				},
+			},
+		},
+		{
+			name: "empty object schema",
+			xs: apiextschema.Structural{
+				Generic: apiextschema.Generic{Type: "object"},
+			},
+		},
+		{
+			name: "nested map of objects",
+			xs: apiextschema.Structural{
+				Generic:         apiextschema.Generic{Type: "object"},
+				ValueValidation: &apiextschema.ValueValidation{MaxProperties: &maxProps},
+				AdditionalProperties: &apiextschema.StructuralOrBool{
+					Structural: &apiextschema.Structural{
+						Generic: apiextschema.Generic{Type: "object"},
+						Properties: map[string]apiextschema.Structural{
+							"port": {Generic: apiextschema.Generic{Type: "integer"}},
+						},
+					},
+				},
+			},
+		},
+		{
+			name: "array of strings",
+			xs: apiextschema.Structural{
+				Generic:         apiextschema.Generic{Type: "array"},
+				ValueValidation: &apiextschema.ValueValidation{MaxItems: &maxItems},
+				Items:           &apiextschema.Structural{Generic: apiextschema.Generic{Type: "string"}},
+			},
+		},
+		{
+			name: "trivial scalar string",
+			xs: apiextschema.Structural{
+				Generic: apiextschema.Generic{Type: "string"},
+			},
+		},
+	}
+
+	resources := []v1alpha1.ResourceTemplate{
+		{
+			ID:      "route-cm",
+			ForEach: "${parameters.routes}",
+			Var:     "item",
+			Template: &runtime.RawExtension{
+				Raw: []byte(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"${item.key}"}}`),
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			paramsSchema := &apiextschema.Structural{
+				Generic: apiextschema.Generic{Type: "object"},
+				Properties: map[string]apiextschema.Structural{
+					"routes": {
+						Generic:         apiextschema.Generic{Type: "object"},
+						ValueValidation: &apiextschema.ValueValidation{MaxProperties: &maxProps},
+						AdditionalProperties: &apiextschema.StructuralOrBool{
+							Structural: &apiextschema.Structural{
+								Generic: apiextschema.Generic{Type: "object"},
+								Properties: map[string]apiextschema.Structural{
+									"xs": tc.xs,
+								},
+							},
+						},
+					},
+				},
+			}
+			errs := ValidateResourcesWithSchema(resources, nil, nil, nil, paramsSchema, nil, field.NewPath("spec"))
+			assert.Empty(t, errs)
+		})
+	}
+}
+
+func TestXKubernetesExtensions_EndToEndCostEstimation(t *testing.T) {
+	rawSchema := map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"portBounded": map[string]any{
+				"x-kubernetes-int-or-string": true,
+				"maxLength":                  16,
+			},
+			"rawBounded": map[string]any{
+				"type":                                 "object",
+				"x-kubernetes-preserve-unknown-fields": true,
+				"maxProperties":                        10,
+			},
+			"rawUnbounded": map[string]any{
+				"type":                                 "object",
+				"x-kubernetes-preserve-unknown-fields": true,
+			},
+			"embeddedBounded": map[string]any{
+				"type":                           "object",
+				"x-kubernetes-embedded-resource": true,
+				"maxProperties":                  12,
+			},
+			"listMapBounded": map[string]any{
+				"type":                       "array",
+				"x-kubernetes-list-type":     "map",
+				"x-kubernetes-list-map-keys": []any{"name"},
+				"maxItems":                   15,
+				"items": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"name": map[string]any{"type": "string", "maxLength": 32},
+					},
+				},
+			},
+		},
+	}
+	structural, err := schema.OpenAPIV3ToStructural(rawSchema, limits.DefaultSchemaDefaults())
+	require.NoError(t, err)
+	paramDT := schemautil.SchemaToDeclType(structural, "Parameters")
+	roots := map[string]*apiservercel.DeclType{"parameters": paramDT}
+
+	env, err := cel.NewEnv(append(
+		template.BaseCELExtensions(limits.CELExecutionLimits{}),
+		cost.EnvOptions(),
+		cel.Variable("parameters", cel.DynType),
+	)...)
+	require.NoError(t, err)
+
+	estOK := cost.NewSpecEstimator(roots)
+	r := estOK.Resource("xk")
+	r.AddExpr(env, "xk.portBounded", `${oc_hash(string(parameters.portBounded))}`)
+	r.AddExpr(env, "xk.rawBounded", `${parameters.rawBounded.all(k, k != "")}`)
+	r.AddExpr(env, "xk.embeddedBounded", `${parameters.embeddedBounded.all(k, k != "")}`)
+	r.AddExpr(env, "xk.listMap", `${parameters.listMapBounded.map(x, x.name)}`)
+	assert.Equal(t, cost.VerdictWithinBudget, estOK.Result().Verdict)
+
+	estUnb := cost.NewSpecEstimator(roots)
+	estUnb.Resource("xk").AddExpr(env, "xk.rawUnb", `${parameters.rawUnbounded.all(k, k.contains("abc"))}`)
+	outUnb := estUnb.Result()
+	assert.Equal(t, cost.VerdictOverBudget, outUnb.Verdict)
+	assert.NotEmpty(t, outUnb.Resources[0].Expressions[0].MissingBounds)
+
+	estUnbLoop := cost.NewSpecEstimator(roots)
+	estUnbLoop.Resource("xkLoop").SetForEach(env, "resources[xkLoop].forEach", "${parameters.rawUnbounded}", "item", nil)
+	assert.Equal(t, cost.VerdictOverBudget, estUnbLoop.Result().Verdict)
 }

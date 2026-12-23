@@ -13,9 +13,7 @@ import (
 	apiservercel "k8s.io/apiserver/pkg/cel"
 
 	"github.com/openchoreo/openchoreo/api/v1alpha1"
-	"github.com/openchoreo/openchoreo/internal/limits"
 	workflowpipeline "github.com/openchoreo/openchoreo/internal/pipeline/workflow"
-	"github.com/openchoreo/openchoreo/internal/template"
 	"github.com/openchoreo/openchoreo/internal/validation/cost"
 	"github.com/openchoreo/openchoreo/internal/validation/decltype"
 	"github.com/openchoreo/openchoreo/internal/validation/schemautil"
@@ -33,11 +31,12 @@ var workflowContextFields = decltype.ExtractFields(
 // SchemaOptions provides schema configuration for workflow CEL environment building.
 type SchemaOptions struct {
 	ParametersSchema *apiextschema.Structural
+	ListsRangeLimit  int64
 }
 
 // BuildWorkflowCELEnv creates a schema-aware CEL environment for Workflow and ClusterWorkflow validation.
 func BuildWorkflowCELEnv(opts SchemaOptions) (*cel.Env, *apiservercel.DeclTypeProvider, map[string]*apiservercel.DeclType, error) {
-	baseEnv, err := cel.NewEnv(append(template.BaseCELExtensions(limits.CELExecutionLimits{}), cost.EnvOptions())...)
+	baseEnv, err := schemautil.BaseCELEnv(opts.ListsRangeLimit)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("create base workflow CEL env: %w", err)
 	}
@@ -59,6 +58,7 @@ func Estimate(
 ) (cost.TemplateEstimate, error) {
 	env, _, roots, err := BuildWorkflowCELEnv(SchemaOptions{
 		ParametersSchema: paramSchema,
+		ListsRangeLimit:  cost.ResolveLimits(opts).ListsRangeLimit,
 	})
 	if err != nil {
 		return cost.TemplateEstimate{}, fmt.Errorf("build workflow CEL env: %w", err)

@@ -24,6 +24,7 @@ func EstimateComponentType(
 	baseEnv, typeProvider, roots, err := BuildComponentCELEnvWithRoots(SchemaOptions{
 		ParametersSchema:         paramSchema,
 		EnvironmentConfigsSchema: envConfigSchema,
+		ListsRangeLimit:          cost.ResolveLimits(opts).ListsRangeLimit,
 	})
 	if err != nil {
 		return cost.TemplateEstimate{}, fmt.Errorf("build component CEL env: %w", err)
@@ -71,6 +72,7 @@ func EstimateTrait(
 	baseEnv, typeProvider, roots, err := BuildTraitCELEnvWithRoots(SchemaOptions{
 		ParametersSchema:         paramSchema,
 		EnvironmentConfigsSchema: envConfigSchema,
+		ListsRangeLimit:          cost.ResolveLimits(opts).ListsRangeLimit,
 	})
 	if err != nil {
 		return cost.TemplateEstimate{}, fmt.Errorf("build trait CEL env: %w", err)

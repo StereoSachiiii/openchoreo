@@ -735,3 +735,256 @@ func TestRegressions_ThreePassShiftMatching(t *testing.T) {
 		assert.Empty(t, resA.Regressions(resB))
 	})
 }
+
+func TestReviewRegressions_FlattenSplitJoinRangeOptionalAndDifferential(t *testing.T) {
+	strWithLimit := func(n int64) *apiservercel.DeclType {
+		s := apiservercel.NewSimpleTypeWithMinSize("string", cel.StringType, types.String(""), apiservercel.MinStringSize)
+		s.MaxElements = n
+		return s
+	}
+
+	t.Run("bounded flatten in forEach resolves loop bound and element string bound", func(t *testing.T) {
+		innerList := apiservercel.NewListType(strWithLimit(42), 5)
+		outerList := apiservercel.NewListType(innerList, 10)
+		roots := map[string]*apiservercel.DeclType{
+			"parameters": apiservercel.NewObjectType("Parameters", map[string]*apiservercel.DeclField{
+				"nested": {Type: outerList},
+			}),
+		}
+		env, err := cel.NewEnv(append(
+			template.BaseCELExtensions(limits.CELExecutionLimits{}),
+			EnvOptions(),
+			cel.Variable("parameters", cel.DynType),
+		)...)
+		require.NoError(t, err)
+
+		est := NewSpecEstimator(roots)
+		res := est.Resource("flat")
+		res.SetForEach(env, "resources[flat].forEach", "${parameters.nested.flatten()}", "item", nil)
+		itemEnv, err := env.Extend(cel.Variable("item", cel.StringType))
+		require.NoError(t, err)
+		res.AddExpr(itemEnv, "resources[flat].template.hash", "${oc_hash(item)}")
+
+		out := est.Result()
+		require.Len(t, out.Resources, 1)
+		assert.Equal(t, uint64(50), out.Resources[0].LoopBound, "flatten of 10x5 list must yield loopBound 50")
+		assert.Equal(t, VerdictWithinBudget, out.Verdict)
+		for _, expr := range out.Resources[0].Expressions {
+			assert.Empty(t, expr.MissingBounds, "bounded flattened string must not report missing maxLength")
+		}
+	})
+
+	t.Run("lists.range enforces configured ListsRangeLimit statically", func(t *testing.T) {
+		cfg := limits.CELExecutionLimits{ListsRangeLimit: 5}
+		env, err := cel.NewEnv(append(
+			template.BaseCELExtensions(cfg),
+			EnvOptions(),
+		)...)
+		require.NoError(t, err)
+
+		estOK := NewSpecEstimator(nil, WithLimits(cfg))
+		estOK.Resource("ok").AddExpr(env, "ok.trivial", "${lists.range(0)}")
+		estOK.Resource("ok").AddExpr(env, "ok.atLimit", "${lists.range(5)}")
+		assert.Equal(t, VerdictWithinBudget, estOK.Result().Verdict)
+
+		estOver := NewSpecEstimator(nil, WithLimits(cfg))
+		estOver.Resource("over").AddExpr(env, "over.aboveLimit", "${lists.range(6)}")
+		assert.Equal(t, VerdictOverBudget, estOver.Result().Verdict)
+	})
+
+	t.Run("split limit bounds min(len+1, limit) and prices list allocation", func(t *testing.T) {
+		roots := map[string]*apiservercel.DeclType{
+			"parameters": apiservercel.NewObjectType("Parameters", map[string]*apiservercel.DeclField{
+				"a": {Type: strWithLimit(1)},
+			}),
+		}
+		env, err := cel.NewEnv(append(
+			template.BaseCELExtensions(limits.CELExecutionLimits{}),
+			EnvOptions(),
+			cel.Variable("parameters", cel.DynType),
+		)...)
+		require.NoError(t, err)
+
+		est := NewSpecEstimator(roots)
+		bound, _ := est.estimateCollectionSize(env, `${parameters.a.split(",", 2)}`)
+		assert.Equal(t, uint64(2), bound, `maxLength=1 split(",", 2) can produce 2 items`)
+
+		estZero := NewSpecEstimator(roots)
+		boundZero, _ := estZero.estimateCollectionSize(env, `${parameters.a.split(",", 0)}`)
+		assert.Equal(t, uint64(0), boundZero)
+	})
+
+	t.Run("differential: sortBy, distinct, json.encode, and join never underestimate runtime", func(t *testing.T) {
+		tags := make([]any, 990)
+		for i := range tags {
+			tags[i] = "abcdefghij"
+		}
+		paramObj := apiservercel.NewObjectType("Parameters", map[string]*apiservercel.DeclField{
+			"tags": {Type: apiservercel.NewListType(strWithLimit(10), 990)},
+			"s":    {Type: strWithLimit(10)},
+		})
+		roots := map[string]*apiservercel.DeclType{"parameters": paramObj}
+		provider := apiservercel.NewDeclTypeProvider(paramObj)
+		baseOpts := append(template.BaseCELExtensions(limits.CELExecutionLimits{}), EnvOptions())
+		baseEnv, err := cel.NewEnv(baseOpts...)
+		require.NoError(t, err)
+		providerOpts, err := provider.EnvOptions(baseEnv.CELTypeProvider())
+		require.NoError(t, err)
+		env, err := baseEnv.Extend(append(providerOpts, cel.Variable("parameters", paramObj.CelType()))...)
+		require.NoError(t, err)
+
+		// sortBy and distinct on 990 10-char strings exceed 2,000,000 at runtime; static must also exceed 2,000,000.
+		for _, expr := range []string{
+			`${parameters.tags.sortBy(t, string(t))}`,
+			`${parameters.tags.distinct()}`,
+			`${json.encode("a")}`,
+		} {
+			est := NewSpecEstimator(roots)
+			est.Resource("r").AddExpr(env, "r.expr", expr)
+			out := est.Result()
+			assert.Equal(t, VerdictOverBudget, out.Verdict, "static estimate must reject %s", expr)
+		}
+
+		// join("") on 990 10-char strings must be >= runtime cost (~10,003).
+		estJoin := NewSpecEstimator(roots)
+		estJoin.Resource("r").AddExpr(env, "r.join", `${parameters.tags.join("")}`)
+		outJoin := estJoin.Result()
+		assert.Equal(t, VerdictWithinBudget, outJoin.Verdict)
+		assert.GreaterOrEqual(t, outJoin.TotalCost, uint64(10_003), "join static cost must not undercut runtime traversal")
+
+		// Trivial versions on small bounded lists pass both static and runtime.
+		smallRoots := map[string]*apiservercel.DeclType{
+			"parameters": apiservercel.NewObjectType("Parameters", map[string]*apiservercel.DeclField{
+				"tags": {Type: apiservercel.NewListType(strWithLimit(10), 5)},
+			}),
+		}
+		estSmall := NewSpecEstimator(smallRoots)
+		estSmall.Resource("r").AddExpr(env, "r.sort", `${parameters.tags.sortBy(t, string(t))}`)
+		estSmall.Resource("r").AddExpr(env, "r.dist", `${parameters.tags.distinct()}`)
+		estSmall.Resource("r").AddExpr(env, "r.join", `${parameters.tags.join(",")}`)
+		assert.Equal(t, VerdictWithinBudget, estSmall.Result().Verdict)
+
+		// Verify engine runtime agrees on trivial input.
+		eng := template.NewEngine()
+		rendered, err := eng.Render(context.Background(), "${parameters.tags.join(',')}", map[string]any{
+			"parameters": map[string]any{"tags": []any{"a", "b"}},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, "a,b", rendered)
+		_ = tags
+	})
+
+	t.Run("optional chains: trivial and nested bounded optional paths", func(t *testing.T) {
+		itemObj := apiservercel.NewObjectType("Item", map[string]*apiservercel.DeclField{
+			"label": {Type: strWithLimit(32)},
+		})
+		nestedObj := apiservercel.NewObjectType("Nested", map[string]*apiservercel.DeclField{
+			"items": {Type: apiservercel.NewListType(itemObj, 10)},
+		})
+		roots := map[string]*apiservercel.DeclType{
+			"parameters": apiservercel.NewObjectType("Parameters", map[string]*apiservercel.DeclField{
+				"name":   {Type: strWithLimit(64)},
+				"count":  {Type: apiservercel.IntType},
+				"flag":   {Type: apiservercel.BoolType},
+				"nested": {Type: nestedObj},
+			}),
+		}
+		env, err := cel.NewEnv(append(
+			template.BaseCELExtensions(limits.CELExecutionLimits{}),
+			EnvOptions(),
+			cel.Variable("parameters", cel.DynType),
+		)...)
+		require.NoError(t, err)
+
+		est := NewSpecEstimator(roots)
+		r := est.Resource("opt")
+		r.AddExpr(env, "opt.trivialStr", `${parameters.?name.orValue("default")}`)
+		r.AddExpr(env, "opt.trivialInt", `${parameters.?count.orValue(1)}`)
+		r.AddExpr(env, "opt.trivialBool", `${parameters.?flag.orValue(false)}`)
+		r.AddExpr(env, "opt.chainedList", `${parameters.?nested.?items.orValue([]).map(x, x.?label.orValue(""))}`)
+		r.AddExpr(env, "opt.optIndex", `${parameters.?nested.?items[?0].?label.orValue("none")}`)
+		r.AddExpr(env, "opt.dynOpt", `${dyn(parameters).nested.?items.orValue([]).map(x, x)}`)
+
+		out := est.Result()
+		assert.Equal(t, VerdictWithinBudget, out.Verdict)
+		for _, expr := range out.Resources[0].Expressions {
+			assert.Empty(t, expr.MissingBounds)
+		}
+	})
+
+	t.Run("trivial expressions and optional operators (hasValue, or, optMap, has, unbounded optional)", func(t *testing.T) {
+		nestedObj := apiservercel.NewObjectType("Nested", map[string]*apiservercel.DeclField{
+			"bounded":   {Type: apiservercel.NewListType(strWithLimit(16), 8)},
+			"unbounded": {Type: apiservercel.NewListType(apiservercel.StringType, 0)},
+		})
+		roots := map[string]*apiservercel.DeclType{
+			"parameters": apiservercel.NewObjectType("Parameters", map[string]*apiservercel.DeclField{
+				"name":   {Type: strWithLimit(32)},
+				"count":  {Type: apiservercel.IntType},
+				"nested": {Type: nestedObj},
+			}),
+		}
+		env, err := cel.NewEnv(append(
+			template.BaseCELExtensions(limits.CELExecutionLimits{}),
+			EnvOptions(),
+			cel.Variable("parameters", cel.DynType),
+		)...)
+		require.NoError(t, err)
+
+		est := NewSpecEstimator(roots)
+		r := est.Resource("triv")
+		r.AddExpr(env, "triv.litStr", `${"hello"}`)
+		r.AddExpr(env, "triv.litInt", `${42}`)
+		r.AddExpr(env, "triv.litBool", `${true}`)
+		r.AddExpr(env, "triv.ident", `${parameters.name}`)
+		r.AddExpr(env, "triv.add", `${parameters.count + 1}`)
+		r.AddExpr(env, "triv.has", `${has(parameters.nested.bounded)}`)
+		r.AddExpr(env, "triv.hasVal", `${parameters.?name.hasValue()}`)
+		r.AddExpr(env, "triv.or", `${parameters.?name.or(optional.of("fallback")).value()}`)
+		r.AddExpr(env, "triv.optMap", `${parameters.?name.optMap(n, n + "-svc").orValue("default")}`)
+		r.AddExpr(env, "triv.optIdx2", `${parameters.?nested.?bounded[?0].orValue("")}`)
+
+		out := est.Result()
+		assert.Equal(t, VerdictWithinBudget, out.Verdict)
+		for _, expr := range out.Resources[0].Expressions {
+			assert.Empty(t, expr.MissingBounds, "bounded/trivial expr %s should have no missing bounds", expr.FieldPath)
+		}
+
+		// Optional chain over an unbounded list must still fail closed and record MissingBounds.
+		estUnb := NewSpecEstimator(roots)
+		estUnb.Resource("unb").AddExpr(env, "unb.optList", `${parameters.?nested.?unbounded.orValue([]).map(x, x)}`)
+		outUnb := estUnb.Result()
+		assert.Equal(t, VerdictOverBudget, outUnb.Verdict)
+		assert.NotEmpty(t, outUnb.Resources[0].Expressions[0].MissingBounds)
+	})
+
+	t.Run("flatten(0) preserves outer list bound and flatten(2) descends two element levels", func(t *testing.T) {
+		lvl3 := apiservercel.NewListType(strWithLimit(20), 5)
+		lvl2 := apiservercel.NewListType(lvl3, 4)
+		lvl1 := apiservercel.NewListType(lvl2, 3)
+		roots := map[string]*apiservercel.DeclType{
+			"parameters": apiservercel.NewObjectType("Parameters", map[string]*apiservercel.DeclField{
+				"cube": {Type: lvl1},
+			}),
+		}
+		env, err := cel.NewEnv(append(
+			template.BaseCELExtensions(limits.CELExecutionLimits{}),
+			EnvOptions(),
+			cel.Variable("parameters", cel.DynType),
+		)...)
+		require.NoError(t, err)
+
+		est0 := NewSpecEstimator(roots)
+		est0.Resource("f0").SetForEach(env, "resources[f0].forEach", "${parameters.cube.flatten(0)}", "item", nil)
+		// flatten(0) binds item to lvl2 (list), not string.
+		elemType0, _ := est0.resolveForEachSource(env, "${parameters.cube.flatten(0)}")
+		require.NotNil(t, elemType0)
+		assert.True(t, elemType0.IsList(), "flatten(0) must keep inner element as list")
+
+		est2 := NewSpecEstimator(roots)
+		elemType2, elemPath2 := est2.resolveForEachSource(env, "${parameters.cube.flatten(2)}")
+		require.NotNil(t, elemType2)
+		assert.Equal(t, int64(20), elemType2.MaxElements, "flatten(2) must descend to leaf string with maxLength=20")
+		assert.Equal(t, []string{"parameters", "cube", "@items", "@items", "@items"}, elemPath2)
+	})
+}

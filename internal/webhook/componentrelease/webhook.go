@@ -121,7 +121,7 @@ func (v *Validator) ValidateCreate(_ context.Context, obj runtime.Object) (admis
 	allErrs = append(allErrs, errs...)
 
 	// Validate embedded ComponentType and Trait templates have required fields
-	errs = validateEmbeddedResourceTemplates(componentrelease)
+	errs = v.validateEmbeddedResourceTemplates(componentrelease)
 	allErrs = append(allErrs, errs...)
 
 	// Validate workload container has an image
@@ -246,7 +246,7 @@ func (v *Validator) validateTraitInstanceParameters(release *openchoreodevv1alph
 
 // validateEmbeddedResourceTemplates validates that embedded ComponentType and Trait templates have required fields
 // and validates CEL expressions with schema-aware type checking.
-func validateEmbeddedResourceTemplates(release *openchoreodevv1alpha1.ComponentRelease) field.ErrorList {
+func (v *Validator) validateEmbeddedResourceTemplates(release *openchoreodevv1alpha1.ComponentRelease) field.ErrorList {
 	allErrs := field.ErrorList{}
 	ctSpecPath := field.NewPath("spec", "componentType", "spec")
 
@@ -256,9 +256,9 @@ func validateEmbeddedResourceTemplates(release *openchoreodevv1alpha1.ComponentR
 		release.Spec.ComponentType.Spec.Resources,
 		ctSpecPath.Child("resources"))...)
 
-	// Validate CEL expressions in embedded ComponentType resources
-	parametersSchema, envConfigsSchema, schemaErrs := schemautil.ExtractStructuralSchemas(
-		release.Spec.ComponentType.Spec.Parameters, release.Spec.ComponentType.Spec.EnvironmentConfigs, ctSpecPath,
+	// Validate CEL expressions in embedded ComponentType resources using the same schemaDefaults as type admission
+	parametersSchema, envConfigsSchema, _, schemaErrs := schemautil.ExtractAndValidateSchemas(
+		release.Spec.ComponentType.Spec.Parameters, release.Spec.ComponentType.Spec.EnvironmentConfigs, ctSpecPath, v.schemaDefaults,
 	)
 	allErrs = append(allErrs, schemaErrs...)
 
@@ -282,9 +282,9 @@ func validateEmbeddedResourceTemplates(release *openchoreodevv1alpha1.ComponentR
 		allErrs = append(allErrs, component.ValidateTraitCreateTemplates(
 			rt.Spec.Creates, traitSpecPath.Child("creates"))...)
 
-		// Validate CEL expressions in trait creates and patches
-		traitParamsSchema, traitEnvConfigsSchema, traitSchemaErrs := schemautil.ExtractStructuralSchemas(
-			rt.Spec.Parameters, rt.Spec.EnvironmentConfigs, traitSpecPath,
+		// Validate CEL expressions in trait creates and patches using the same schemaDefaults as type admission
+		traitParamsSchema, traitEnvConfigsSchema, _, traitSchemaErrs := schemautil.ExtractAndValidateSchemas(
+			rt.Spec.Parameters, rt.Spec.EnvironmentConfigs, traitSpecPath, v.schemaDefaults,
 		)
 		allErrs = append(allErrs, traitSchemaErrs...)
 
@@ -336,15 +336,27 @@ func (v *Validator) validateParamsAgainstSchema(
 		params = map[string]any{}
 	}
 
+	if st, err := eff.Structural(); err == nil && st != nil {
+		params = schema.ApplyDefaults(params, st)
+	}
+
 	if err := eff.ValidatePayload(params); err != nil {
 		detail := fmt.Sprintf("parameters do not match %s schema: %v", schemaOwner, err)
-		if len(eff.Applied()) > 0 {
+		if len(eff.Applied()) > 0 && passesWithoutDefaults(schemaSection, params) {
 			detail += schema.DefaultBoundsRejectionSuffix
 		}
 		allErrs = append(allErrs, field.Invalid(fieldPath, omitValue, detail))
 	}
 
 	return allErrs
+}
+
+func passesWithoutDefaults(section *openchoreodevv1alpha1.SchemaSection, params map[string]any) bool {
+	orig, err := schema.NewBoundedSection(section, limits.DefaultSchemaDefaults())
+	if err != nil || orig == nil {
+		return false
+	}
+	return orig.ValidatePayload(params) == nil
 }
 
 // buildTraitSpecMap builds a map from (kind:name) to *TraitSpec and validates uniqueness.

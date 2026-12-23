@@ -21,6 +21,7 @@ func Estimate(
 	baseEnv, _, roots, err := BuildResourceCELEnvWithRoots(SchemaOptions{
 		ParametersSchema:         paramSchema,
 		EnvironmentConfigsSchema: envConfigSchema,
+		ListsRangeLimit:          cost.ResolveLimits(opts).ListsRangeLimit,
 	})
 	if err != nil {
 		return cost.TemplateEstimate{}, fmt.Errorf("build base CEL env: %w", err)

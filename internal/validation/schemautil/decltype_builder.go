@@ -34,14 +34,28 @@ func SchemaToDeclType(schema *apiextschema.Structural, typeName string) *apiserv
 	return apiservercel.NewObjectType(typeName, map[string]*apiservercel.DeclField{})
 }
 
+func isSharedSingletonDeclType(dt *apiservercel.DeclType) bool {
+	return dt == apiservercel.StringType ||
+		dt == apiservercel.BytesType ||
+		dt == apiservercel.DynType ||
+		dt == apiservercel.IntType ||
+		dt == apiservercel.UintType ||
+		dt == apiservercel.BoolType ||
+		dt == apiservercel.DoubleType ||
+		dt == apiservercel.NullType ||
+		dt == apiservercel.TimestampType ||
+		dt == apiservercel.DurationType ||
+		dt == apiservercel.AnyType
+}
+
 // PropagateStructuralBounds walks the Structural schema and corresponding DeclType tree,
 // copying author-declared bounds (MaxProperties, MaxItems, MaxLength) onto DeclType.MaxElements.
 // When a bound is omitted, MaxElements is reset to 0 so declTypeCostEstimator applies its
 // 1.5 MiB physical fallback and records MissingBounds instead of inheriting SchemaDeclType's
 // internal defaults.
 func PropagateStructuralBounds(s *apiextschema.Structural, dt *apiservercel.DeclType) {
-	// Never mutate shared package-level singletons (StringType, BytesType, DynType).
-	if s == nil || dt == nil || dt == apiservercel.StringType || dt == apiservercel.BytesType || dt == apiservercel.DynType {
+	// Never mutate shared package-level singletons.
+	if s == nil || dt == nil || isSharedSingletonDeclType(dt) {
 		return
 	}
 	applyNodeStructuralBounds(s, dt)

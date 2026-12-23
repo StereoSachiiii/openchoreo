@@ -22,6 +22,7 @@ import (
 type SchemaOptions struct {
 	ParametersSchema         *apiextschema.Structural
 	EnvironmentConfigsSchema *apiextschema.Structural
+	ListsRangeLimit          int64
 }
 
 // BuildEndpointCELEnv creates a schema-aware CEL environment for endpoint validation.
@@ -29,6 +30,7 @@ func BuildEndpointCELEnv(opts SchemaOptions) (*cel.Env, *apiservercel.DeclTypePr
 	return component.BuildEndpointCELEnvWithRoots(component.SchemaOptions{
 		ParametersSchema:         opts.ParametersSchema,
 		EnvironmentConfigsSchema: opts.EnvironmentConfigsSchema,
+		ListsRangeLimit:          opts.ListsRangeLimit,
 	})
 }
 
@@ -41,6 +43,7 @@ func Estimate(
 	baseEnv, typeProvider, roots, err := BuildEndpointCELEnv(SchemaOptions{
 		ParametersSchema:         paramSchema,
 		EnvironmentConfigsSchema: envConfigSchema,
+		ListsRangeLimit:          cost.ResolveLimits(opts).ListsRangeLimit,
 	})
 	if err != nil {
 		return cost.TemplateEstimate{}, fmt.Errorf("build endpoint CEL env: %w", err)

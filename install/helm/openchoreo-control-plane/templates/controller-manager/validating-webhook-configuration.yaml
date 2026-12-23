@@ -233,6 +233,26 @@ webhooks:
     service:
       name: {{ .Values.controllerManager.name }}-webhook-service
       namespace: '{{ .Release.Namespace }}'
+      path: /validate-openchoreo-dev-v1alpha1-project
+  failurePolicy: Fail
+  name: vproject-v1alpha1.kb.io
+  rules:
+  - apiGroups:
+    - openchoreo.dev
+    apiVersions:
+    - v1alpha1
+    operations:
+    - CREATE
+    - UPDATE
+    resources:
+    - projects
+  sideEffects: None
+- admissionReviewVersions:
+  - v1
+  clientConfig:
+    service:
+      name: {{ .Values.controllerManager.name }}-webhook-service
+      namespace: '{{ .Release.Namespace }}'
       path: /validate-openchoreo-dev-v1alpha1-resourcetype
   failurePolicy: Fail
   name: vresourcetype-v1alpha1.kb.io
@@ -266,6 +286,26 @@ webhooks:
     - UPDATE
     resources:
     - clusterresourcetypes
+  sideEffects: None
+- admissionReviewVersions:
+  - v1
+  clientConfig:
+    service:
+      name: {{ .Values.controllerManager.name }}-webhook-service
+      namespace: '{{ .Release.Namespace }}'
+      path: /validate-openchoreo-dev-v1alpha1-clustertrait
+  failurePolicy: Fail
+  name: vclustertrait-v1alpha1.kb.io
+  rules:
+  - apiGroups:
+    - openchoreo.dev
+    apiVersions:
+    - v1alpha1
+    operations:
+    - CREATE
+    - UPDATE
+    resources:
+    - clustertraits
   sideEffects: None
 - admissionReviewVersions:
   - v1

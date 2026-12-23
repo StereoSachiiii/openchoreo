@@ -6,6 +6,7 @@ package component
 import (
 	"fmt"
 	"reflect"
+	"sync"
 
 	"github.com/google/cel-go/cel"
 	apiextschema "k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
@@ -14,8 +15,6 @@ import (
 	"github.com/openchoreo/openchoreo/internal/limits"
 	"github.com/openchoreo/openchoreo/internal/pipeline/component/context"
 	endpointpipeline "github.com/openchoreo/openchoreo/internal/pipeline/endpoint"
-	"github.com/openchoreo/openchoreo/internal/template"
-	"github.com/openchoreo/openchoreo/internal/validation/cost"
 	"github.com/openchoreo/openchoreo/internal/validation/decltype"
 	"github.com/openchoreo/openchoreo/internal/validation/schemautil"
 )
@@ -43,6 +42,9 @@ type SchemaOptions struct {
 	// EnvironmentConfigsSchema is the structural schema for environmentConfigs.
 	// If nil, an empty object type will be used.
 	EnvironmentConfigsSchema *apiextschema.Structural
+
+	// ListsRangeLimit caps lists.range() size. Zero uses limits.DefaultCELListsRangeLimit.
+	ListsRangeLimit int64
 }
 
 // BuildComponentCELEnv creates a schema-aware CEL environment for component validation (exposed for tests).
@@ -80,7 +82,7 @@ func buildTraitValidator(opts SchemaOptions) (*CELValidator, error) {
 // BuildEndpointCELEnvWithRoots creates a schema-aware CEL environment for EndpointType validation
 // and returns the root DeclType map for static cost estimation.
 func BuildEndpointCELEnvWithRoots(opts SchemaOptions) (*cel.Env, *apiservercel.DeclTypeProvider, map[string]*apiservercel.DeclType, error) {
-	baseEnv, err := cel.NewEnv(append(template.BaseCELExtensions(limits.CELExecutionLimits{}), cost.EnvOptions())...)
+	baseEnv, err := schemautil.BaseCELEnv(opts.ListsRangeLimit)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("failed to create base CEL environment: %w", err)
 	}
@@ -116,7 +118,7 @@ func buildValidatorFromFields(contextFields []decltype.FieldInfo, opts SchemaOpt
 // Schema-based fields (parameters, environmentConfigs) are derived from the provided schemas.
 // Reflection-based fields (metadata, workload, etc.) come from the contextFields slice.
 func buildCELEnv(contextFields []decltype.FieldInfo, opts SchemaOptions) (*cel.Env, *apiservercel.DeclTypeProvider, map[string]*apiservercel.DeclType, error) {
-	baseEnv, err := createBaseEnv()
+	baseEnv, err := createBaseEnv(opts.ListsRangeLimit)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -137,9 +139,22 @@ func buildCELEnvOn(
 	})
 }
 
-// createBaseEnv creates the base CEL environment with standard extensions.
-func createBaseEnv() (*cel.Env, error) {
-	baseEnvOpts := append(template.BaseCELExtensions(limits.CELExecutionLimits{}), cost.EnvOptions())
-	baseEnvOpts = append(baseEnvOpts, context.CELExtensions()...)
-	return cel.NewEnv(baseEnvOpts...)
+var componentBaseEnvCache sync.Map // map[int64]*cel.Env
+
+// createBaseEnv returns a cached base CEL environment with standard and component extensions.
+func createBaseEnv(listsRangeLimit int64) (*cel.Env, error) {
+	resolved := (limits.CELExecutionLimits{ListsRangeLimit: listsRangeLimit}).Resolve().ListsRangeLimit
+	if cached, ok := componentBaseEnvCache.Load(resolved); ok {
+		return cached.(*cel.Env), nil
+	}
+	base, err := schemautil.BaseCELEnv(resolved)
+	if err != nil {
+		return nil, err
+	}
+	env, err := base.Extend(context.CELExtensions()...)
+	if err != nil {
+		return nil, err
+	}
+	actual, _ := componentBaseEnvCache.LoadOrStore(resolved, env)
+	return actual.(*cel.Env), nil
 }
