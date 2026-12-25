@@ -986,5 +986,10 @@ func TestReviewRegressions_FlattenSplitJoinRangeOptionalAndDifferential(t *testi
 		require.NotNil(t, elemType2)
 		assert.Equal(t, int64(20), elemType2.MaxElements, "flatten(2) must descend to leaf string with maxLength=20")
 		assert.Equal(t, []string{"parameters", "cube", "@items", "@items", "@items"}, elemPath2)
+
+		// Huge flatten depth literal must be capped so it cannot OOM or hang admission.
+		estHuge := NewSpecEstimator(roots)
+		elemTypeHuge, _ := estHuge.resolveForEachSource(env, "${parameters.cube.flatten(1000000000)}")
+		assert.Nil(t, elemTypeHuge)
 	})
 }

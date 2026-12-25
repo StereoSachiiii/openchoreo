@@ -436,6 +436,8 @@ func (e *SpecEstimator) resolveForEachSource(env *cel.Env, rawExpr string) (*api
 	return node.ElemType, elemSchemaPath
 }
 
+const maxFlattenUnwrapDepth = 64
+
 func unwrapElementPreservingWithDepth(expr celast.Expr) (celast.Expr, int) {
 	depth := 0
 	for expr != nil {
@@ -445,10 +447,14 @@ func unwrapElementPreservingWithDepth(expr celast.Expr) (celast.Expr, int) {
 				d := 1
 				if len(call.Args()) == 1 && call.Args()[0].Kind() == celast.LiteralKind {
 					if v, ok := call.Args()[0].AsLiteral().Value().(int64); ok && v >= 0 {
-						d = int(v)
+						if v > maxFlattenUnwrapDepth {
+							d = maxFlattenUnwrapDepth
+						} else {
+							d = int(v)
+						}
 					}
 				}
-				depth += d
+				depth = min(depth+d, maxFlattenUnwrapDepth)
 				expr = call.Target()
 				continue
 			}

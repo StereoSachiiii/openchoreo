@@ -27,6 +27,12 @@ A controller audit showed that `WorkflowMetadataContext.Labels` copies Kubernete
 - `WorkflowMetadataContext.Labels` keeps `MaxElements = 0` (unbounded).
 - Verdicts are binary (`WITHIN BUDGET` or `OVER BUDGET`). Unestimatable costs and loop bounds use `math.MaxUint64` and render as `"unbounded"`.
 
+### 7. Embedded `Workload` CRD bounds vs `internal/limits` constants
+Static CEL cost estimation runs at `ComponentType` admission time, before any `Workload` CR exists. Unlike `parameters` and `environmentConfigs` (which come from user-authored `openAPIV3Schema`), `workload` is injected into the CEL environment by reflecting `context.ComponentContext` (`WorkloadData`) in `internal/validation/decltype/reflect.go`, and Go reflection cannot see `+kubebuilder:validation:MaxItems` / `MaxLength` tags.
+
+- **From embedded `Workload` CRD (`config/crd/bases/openchoreo.dev_workloads.yaml`):** `mustExtractWorkloadCRDBounds()` reads `ImageLength`, `Commands`, `Args`, `EnvVars`, `FileVars`, `Endpoints`, `Visibilities`, `EndpointDependencies`, and `ResourceDependencies` directly from `config/crd.FS`. Because `controller-gen` requires literal numbers in kubebuilder tags and cannot reference Go constants, the generated CRD YAML is the single source of truth and avoids maintaining duplicate numbers in Go. Missing properties or bounds panic at package init so schema renames fail loudly in `go test`.
+- **From `internal/limits/limits.go`:** Bounds that do not exist on any OpenChoreo CRD — Kubernetes-wide limits (`MaxKubernetesNameLength`, `MaxDNSLabelLength`) and renderer-synthesized context fields (`MaxMetadataLabels`, `MaxMetadataPodSelectors`, `MaxConfigVolumeMounts`, `MaxContainerEnvFromEntries`, `MaxEndpointBackendRefs`, `MaxEndpointResourcesPerEp`, `MaxWorkflowExternalRefs`) — live as Go constants in `internal/limits`.
+
 ## Known design tradeoffs
 
 1. **Un-cancellable `cel-go` worker slots.** `cel-go` does not accept `context.Context`, so a timed-out evaluation holds its semaphore slot until it finishes. The 2-tier semaphore (`2` per webhook inside `4` pod-wide) prevents one noisy CRD from starving all other webhooks.
@@ -37,6 +43,7 @@ A controller audit showed that `WorkflowMetadataContext.Labels` copies Kubernete
 6. **`warn`-mode asymmetry with `schemaDefaults`.** Enabling `schemaDefaults.enabled=true` causes the 3 release webhooks to reject oversized parameters with `422 Invalid` even when `celCostMode=warn`.
 7. **`cel-go` `EstimateCallCost` fail-closed rule.** Returning `nil` from `EstimateCallCost` for a custom function falls back to O(1) cost (`1`), not `math.MaxUint64`. Fail-closed custom call estimators must return `&checker.CallEstimate{CostEstimate: checker.CostEstimate{Min: 1, Max: math.MaxUint64}}`.
 8. **OpenAPI map keys assumed `<= 253` bytes.** `extv1.JSONSchemaProps` has no `propertyNames.maxLength` keyword, so OpenAPI v3 cannot bound map key lengths and `openchoreo-api` cannot advertise a key-length cap. Keeping `limits.MaxKubernetesNameLength` (`253` bytes) in `decltype_builder.go` and `foreach_types.go` avoids unfixable rejections on legitimate `forEach` map templates (`oc_generate_name(..., item.key)` and string concatenation); runtime `cel.CostLimit` and `CostBudget` (`2,000,000`) backstop adversarial oversized keys.
+9. **Embedded `Workload` CRD vs cluster CRD drift.** `internal/validation/decltype/reflect.go` embeds `openchoreo.dev_workloads.yaml` at build time via `config/crd.FS` (the same `embed.FS` already used by `pkg/mcp/tools/crdschema.go`). Two drift cases remain: (a) locally editing kubebuilder markers in `api/v1alpha1/workload_types.go` without running `make manifests` leaves the embedded YAML stale until regenerated (caught by CI manifest checks); (b) running a newer controller/webhook binary against an older `Workload` CRD installed in a cluster causes static estimation to assume bounds the API server does not yet enforce. As with compiled `api/v1alpha1` structs, CRDs must be upgraded before or alongside the controller binary.
 
 ## Open findings
 
