@@ -9,6 +9,12 @@ import (
 	"github.com/google/cel-go/cel"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/validation/field"
+
+	"github.com/openriti-platform/openriti/api/v1alpha1"
+	"github.com/openriti-platform/openriti/internal/limits"
+	"github.com/openriti-platform/openriti/internal/validation/schemautil"
 )
 
 func TestForEachType_String(t *testing.T) {
@@ -145,8 +151,210 @@ func TestResolveValueDeclType(t *testing.T) {
 		assert.NotNil(t, result)
 	})
 
-	t.Run("non-struct kind returns DynType", func(t *testing.T) {
+	t.Run("non-struct kind returns matching scalar DeclType", func(t *testing.T) {
 		result := resolveValueDeclType(cel.StringType, provider)
-		assert.NotNil(t, result)
+		require.NotNil(t, result)
+		assert.Equal(t, "string", result.TypeName())
+	})
+}
+
+func TestForEach_ExactTypesBoundsAndNoShadowing(t *testing.T) {
+	rawSchema := `{
+		"type": "object",
+		"properties": {
+			"stringMap": {
+				"type": "object",
+				"maxProperties": 7,
+				"additionalProperties": {"type": "string", "maxLength": 32}
+			},
+			"listMap": {
+				"type": "object",
+				"maxProperties": 7,
+				"additionalProperties": {"type": "array", "maxItems": 5, "items": {"type": "string", "maxLength": 16}}
+			},
+			"unionItems": {
+				"type": "object",
+				"maxProperties": 10,
+				"additionalProperties": {
+					"type": "object",
+					"properties": {
+						"cfg": {
+							"oneOf": [
+								{"type": "string", "maxLength": 16},
+								{"type": "object", "properties": {"a": {"type": "string"}}}
+							]
+						}
+					}
+				}
+			},
+			"tags": {"type": "array", "maxItems": 10, "items": {"type": "string", "maxLength": 64}},
+			"matrix": {
+				"type": "array",
+				"maxItems": 10,
+				"items": {"type": "array", "maxItems": 5, "items": {"type": "string", "maxLength": 32}}
+			}
+		}
+	}`
+	sec := &v1alpha1.SchemaSection{OpenAPIV3Schema: &runtime.RawExtension{Raw: []byte(rawSchema)}}
+	paramSchema, _, errs := schemautil.ExtractAndValidateSchemas(sec, nil, field.NewPath("spec"))
+	require.Empty(t, errs)
+
+	compEnv, compProv, _, err := BuildComponentCELEnvWithRoots(SchemaOptions{ParametersSchema: paramSchema})
+	require.NoError(t, err)
+	epEnv, epProv, _, err := BuildEndpointCELEnvWithRoots(SchemaOptions{})
+	require.NoError(t, err)
+
+	t.Run("map forEach preserves key and value DeclType bounds", func(t *testing.T) {
+		cases := []struct {
+			expr        string
+			wantValType string
+			wantValMax  int64
+			wantKeyMax  int64
+		}{
+			{"metadata.annotations", "string", limits.MaxAnnotationValueLength, limits.MaxQualifiedNameLength},
+			{"derived.endpointResources", "list", limits.MaxEndpointResourcesPerEp, limits.MaxKubernetesNameLength},
+			{"parameters.stringMap", "string", 32, 0},
+			{"parameters.listMap", "list", 5, 0},
+		}
+		for _, tc := range cases {
+			info, err := analyzeForEachExpression(tc.expr, "item", compEnv)
+			require.NoError(t, err)
+			_, err = extendEnvWithForEach(compEnv, info, compProv)
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantValType, info.VarDeclType.Fields["value"].Type.TypeName(), tc.expr)
+			assert.Equal(t, tc.wantValMax, info.VarDeclType.Fields["value"].Type.MaxElements, tc.expr)
+			assert.Equal(t, tc.wantKeyMax, info.VarDeclType.Fields["key"].Type.MaxElements, tc.expr)
+		}
+	})
+
+	t.Run("map forEach enforces static type checking on non-struct values and non-string keys", func(t *testing.T) {
+		annInfo, err := analyzeForEachExpression("metadata.annotations", "ann", compEnv)
+		require.NoError(t, err)
+		annExt, err := extendEnvWithForEach(compEnv, annInfo, compProv)
+		require.NoError(t, err)
+		_, iss := annExt.Compile("ann.value + 123")
+		assert.Error(t, iss.Err(), "string map value must reject + int")
+
+		intMapInfo, err := analyzeForEachExpression(`{1: "a", 2: "b"}`, "item", compEnv)
+		require.NoError(t, err)
+		intMapExt, err := extendEnvWithForEach(compEnv, intMapInfo, compProv)
+		require.NoError(t, err)
+		_, iss = intMapExt.Compile("item.key + 1")
+		assert.NoError(t, iss.Err(), "int map key must allow + 1")
+	})
+
+	t.Run("map forEach preserves nominal equality and dyn oneOf fields", func(t *testing.T) {
+		ct := &v1alpha1.ComponentType{
+			Spec: v1alpha1.ComponentTypeSpec{
+				Resources: []v1alpha1.ResourceTemplate{
+					{
+						ID:       "oneof-scalar",
+						ForEach:  "${parameters.unionItems}",
+						Var:      "item",
+						Template: &runtime.RawExtension{Raw: []byte(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"cm1"},"data":{"ok":"${item.value.cfg == 'foo'}"}}`)},
+					},
+					{
+						ID:       "endpoint-eq",
+						ForEach:  "${workload.endpoints}",
+						Var:      "ep",
+						Template: &runtime.RawExtension{Raw: []byte(`{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"cm2"},"data":{"same":"${ep.value == workload.endpoints['http']}"}}`)},
+					},
+				},
+			},
+		}
+		assert.Empty(t, ValidateComponentTypeResourcesWithSchema(ct, paramSchema, nil))
+	})
+
+	t.Run("list forEach preserves scalar bounds and nested list/map DeclTypes", func(t *testing.T) {
+		tagsInfo, err := analyzeForEachExpression("parameters.tags", "tag", compEnv)
+		require.NoError(t, err)
+		_, err = extendEnvWithForEach(compEnv, tagsInfo, compProv)
+		require.NoError(t, err)
+		require.NotNil(t, tagsInfo.VarDeclType)
+		assert.Equal(t, int64(64), tagsInfo.VarDeclType.MaxElements)
+
+		matInfo, err := analyzeForEachExpression("parameters.matrix", "row", compEnv)
+		require.NoError(t, err)
+		_, err = extendEnvWithForEach(compEnv, matInfo, compProv)
+		require.NoError(t, err)
+		require.NotNil(t, matInfo.VarDeclType)
+		assert.True(t, matInfo.VarDeclType.IsList())
+		assert.Equal(t, int64(5), matInfo.VarDeclType.MaxElements)
+		assert.Equal(t, int64(32), matInfo.VarDeclType.ElemType.MaxElements)
+
+		rulesBackendsInfo, err := analyzeForEachExpression("rules.map(r, r.backends)", "bs", epEnv)
+		require.NoError(t, err)
+		_, err = extendEnvWithForEach(epEnv, rulesBackendsInfo, epProv)
+		require.NoError(t, err)
+		require.NotNil(t, rulesBackendsInfo.VarDeclType)
+		assert.True(t, rulesBackendsInfo.VarDeclType.IsList())
+		assert.Equal(t, limits.MaxEndpointBackendRefs, rulesBackendsInfo.VarDeclType.MaxElements)
+
+		selectorsInfo, err := analyzeForEachExpression("backends.map(b, b.podSelectors)", "sel", epEnv)
+		require.NoError(t, err)
+		_, err = extendEnvWithForEach(epEnv, selectorsInfo, epProv)
+		require.NoError(t, err)
+		require.NotNil(t, selectorsInfo.VarDeclType)
+		assert.True(t, selectorsInfo.VarDeclType.IsMap())
+		assert.Equal(t, limits.MaxMetadataPodSelectors, selectorsInfo.VarDeclType.MaxElements)
+	})
+
+	t.Run("orValue, flatten(depth), transformList shadowing, and list literals preserve unbounded ceilings", func(t *testing.T) {
+		sec := &v1alpha1.SchemaSection{OpenAPIV3Schema: &runtime.RawExtension{Raw: []byte(`{
+			"type": "object",
+			"properties": {
+				"small": {"type": "array", "maxItems": 2, "items": {"type": "string", "maxLength": 4}},
+				"huge": {"type": "array", "maxItems": 2, "items": {"type": "string"}},
+				"hugeMap": {"type": "object", "maxProperties": 2, "additionalProperties": {"type": "string"}},
+				"matrix": {"type": "array", "maxItems": 2, "items": {"type": "array", "items": {"type": "string", "maxLength": 4}}},
+				"cube": {"type": "array", "maxItems": 2, "items": {"type": "array", "maxItems": 2, "items": {"type": "array", "maxItems": 2, "items": {"type": "string"}}}}
+			}
+		}`)}}
+		schemaWithUnbounded, _, errs := schemautil.ExtractAndValidateSchemas(sec, nil, field.NewPath("spec"))
+		require.Empty(t, errs)
+		env2, prov2, _, err := BuildComponentCELEnvWithRoots(SchemaOptions{ParametersSchema: schemaWithUnbounded})
+		require.NoError(t, err)
+
+		// orValue with unbounded fallback widens element MaxElements to 0 (unbounded).
+		orInfo, err := analyzeForEachExpression("parameters.?small.orValue(parameters.huge)", "s", env2)
+		require.NoError(t, err)
+		_, err = extendEnvWithForEach(env2, orInfo, prov2)
+		require.NoError(t, err)
+		require.NotNil(t, orInfo.VarDeclType)
+		assert.Equal(t, int64(0), orInfo.VarDeclType.MaxElements)
+
+		// flatten(0) keeps inner list (MaxElements == 0), NOT inner string(4).
+		flat0, err := analyzeForEachExpression("parameters.matrix.flatten(0)", "row", env2)
+		require.NoError(t, err)
+		_, err = extendEnvWithForEach(env2, flat0, prov2)
+		require.NoError(t, err)
+		require.NotNil(t, flat0.VarDeclType)
+		assert.True(t, flat0.VarDeclType.IsList())
+		assert.Equal(t, int64(0), flat0.VarDeclType.MaxElements)
+
+		// flatten(2) descends two levels to leaf unbounded string (MaxElements == 0).
+		flat2, err := analyzeForEachExpression("parameters.cube.flatten(2)", "s", env2)
+		require.NoError(t, err)
+		_, err = extendEnvWithForEach(env2, flat2, prov2)
+		require.NoError(t, err)
+		require.NotNil(t, flat2.VarDeclType)
+		assert.False(t, flat2.VarDeclType.IsList())
+		assert.Equal(t, int64(0), flat2.VarDeclType.MaxElements)
+
+		// 2-var transformList shadows outer IterVar `v` with map value (unbounded).
+		tlInfo, err := analyzeForEachExpression("parameters.small.map(v, parameters.hugeMap.transformList(k, v, v))[0]", "s", env2)
+		require.NoError(t, err)
+		_, err = extendEnvWithForEach(env2, tlInfo, prov2)
+		require.NoError(t, err)
+		require.NotNil(t, tlInfo.VarDeclType)
+		assert.Equal(t, int64(0), tlInfo.VarDeclType.MaxElements)
+
+		// List literal over platform unbounded file value preserves 1.5 MiB MaxElements.
+		litInfo, err := analyzeForEachExpression("[configurations.configs.files[0].value]", "big", env2)
+		require.NoError(t, err)
+		_, err = extendEnvWithForEach(env2, litInfo, prov2)
+		require.NoError(t, err)
+		require.NotNil(t, litInfo.VarDeclType)
+		assert.Equal(t, int64(limits.MaxKubernetesObjectSize), litInfo.VarDeclType.MaxElements)
 	})
 }

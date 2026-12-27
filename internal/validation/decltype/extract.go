@@ -17,26 +17,20 @@ type FieldInfo struct {
 }
 
 // ExtractFields extracts field metadata from a struct type for CEL registration.
+// Embedded/inline struct fields are promoted to match encoding/json.
 // Fields in skip are excluded from the result.
 func ExtractFields(t reflect.Type, skip map[string]bool) []FieldInfo {
-	var fields []FieldInfo
-	for i := 0; i < t.NumField(); i++ {
-		field := t.Field(i)
-		if !field.IsExported() {
+	reflected := collectStructFields(t)
+	fields := make([]FieldInfo, 0, len(reflected))
+	for _, rf := range reflected {
+		if skip[rf.jsonName] {
 			continue
 		}
 
-		jsonName := getJSONFieldName(field)
-		if jsonName == "" || jsonName == "-" || skip[jsonName] {
-			continue
-		}
+		fieldType := applyFieldBounds(rf.ownerType, rf.field, rf.jsonName, FromGoType(rf.field.Type))
+		fieldType = fieldType.MaybeAssignTypeName(capitalizeFirst(rf.jsonName))
 
-		fieldType := fromGoType(field.Type)
-		if fieldType.IsObject() {
-			fieldType = fieldType.MaybeAssignTypeName(capitalizeFirst(jsonName))
-		}
-
-		fields = append(fields, FieldInfo{Name: jsonName, DeclType: fieldType})
+		fields = append(fields, FieldInfo{Name: rf.jsonName, DeclType: fieldType})
 	}
 	return fields
 }

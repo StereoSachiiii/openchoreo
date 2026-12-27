@@ -5,16 +5,17 @@ package resource
 
 import (
 	"fmt"
+	"maps"
 	"reflect"
 
 	"github.com/google/cel-go/cel"
 	apiextschema "k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
-	"k8s.io/apiextensions-apiserver/pkg/apiserver/schema/cel/model"
 	apiservercel "k8s.io/apiserver/pkg/cel"
 
+	"github.com/openriti-platform/openriti/internal/limits"
 	resourcepipeline "github.com/openriti-platform/openriti/internal/pipeline/resource"
-	"github.com/openriti-platform/openriti/internal/template"
-	"github.com/openriti-platform/openriti/internal/validation/component/decltype"
+	"github.com/openriti-platform/openriti/internal/validation/decltype"
+	"github.com/openriti-platform/openriti/internal/validation/schemautil"
 )
 
 // schemaBasedFields are populated from user-provided schemas, not reflection.
@@ -27,7 +28,7 @@ var schemaBasedFields = map[string]bool{
 
 // resourceContextFields are the CEL variables declared from the pipeline's
 // BaseContext via reflection. Mirrors internal/validation/component.cel_env's
-// componentContextFields — single source of truth for the CEL surface lives
+// componentContextFields: the single source of truth for the CEL surface lives
 // on the pipeline's BaseContext type.
 var resourceContextFields = decltype.ExtractFields(
 	reflect.TypeFor[resourcepipeline.BaseContext](),
@@ -40,58 +41,75 @@ var resourceContextFields = decltype.ExtractFields(
 type SchemaOptions struct {
 	ParametersSchema         *apiextschema.Structural
 	EnvironmentConfigsSchema *apiextschema.Structural
+	ListsRangeLimit          int64
 }
 
-// buildResourceCELEnv creates a schema-aware CEL environment for ResourceType
+// BuildResourceCELEnv creates a schema-aware CEL environment for ResourceType
 // and ClusterResourceType validation. The base env exposes metadata,
 // parameters, environmentConfigs, and dataplane as top-level variables.
-// applied.<id> is intentionally not in scope; extendEnvWithApplied layers it
+// applied.<id> is intentionally not in scope; ExtendEnvWithApplied layers it
 // on for outputs and readyWhen validation.
-func buildResourceCELEnv(opts SchemaOptions) (*cel.Env, error) {
-	baseEnv, err := createBaseEnv()
-	if err != nil {
-		return nil, err
-	}
-
-	numFields := len(resourceContextFields) + len(schemaBasedFields)
-	declTypes := make([]*apiservercel.DeclType, 0, numFields)
-	varOpts := make([]cel.EnvOption, 0, numFields)
-
-	paramType := schemaToTypeOrEmpty(opts.ParametersSchema, "Parameters")
-	declTypes = append(declTypes, paramType)
-	varOpts = append(varOpts, cel.Variable("parameters", paramType.CelType()))
-
-	envConfigsType := schemaToTypeOrEmpty(opts.EnvironmentConfigsSchema, "EnvironmentConfigs")
-	declTypes = append(declTypes, envConfigsType)
-	varOpts = append(varOpts, cel.Variable("environmentConfigs", envConfigsType.CelType()))
-
-	for _, f := range resourceContextFields {
-		declTypes = append(declTypes, f.DeclType)
-		varOpts = append(varOpts, cel.Variable(f.Name, f.DeclType.CelType()))
-	}
-
-	provider := apiservercel.NewDeclTypeProvider(declTypes...)
-	providerOpts, err := provider.EnvOptions(baseEnv.CELTypeProvider())
-	if err != nil {
-		return nil, err
-	}
-	varOpts = append(varOpts, providerOpts...)
-
-	return baseEnv.Extend(varOpts...)
+func BuildResourceCELEnv(opts SchemaOptions) (*cel.Env, error) {
+	env, _, _, err := BuildResourceCELEnvWithRoots(opts)
+	return env, err
 }
 
-// extendEnvWithApplied returns a new env with applied in scope as
+// BuildResourceCELEnvWithRoots creates a schema-aware base CEL environment and returns
+// its matching DeclTypeProvider and roots map (without applied; call
+// ExtendEnvWithAppliedWithRoots to layer applied in scope).
+func BuildResourceCELEnvWithRoots(opts SchemaOptions) (*cel.Env, *apiservercel.DeclTypeProvider, map[string]*apiservercel.DeclType, error) {
+	baseEnv, err := schemautil.BaseCELEnv(opts.ListsRangeLimit)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+
+	return schemautil.BuildCELEnv(schemautil.EnvSpec{
+		BaseEnv: baseEnv,
+		Schemas: []schemautil.NamedSchema{
+			{Name: "parameters", Schema: opts.ParametersSchema, TypeName: "Parameters"},
+			{Name: "environmentConfigs", Schema: opts.EnvironmentConfigsSchema, TypeName: "EnvironmentConfigs"},
+		},
+		ContextFields: resourceContextFields,
+	})
+}
+
+func newAppliedDeclTypes(maxEntries int64) (*apiservercel.DeclType, *apiservercel.DeclType) {
+	if maxEntries < 0 {
+		maxEntries = 0
+	}
+	appliedEntryType := apiservercel.NewObjectType("AppliedEntry", map[string]*apiservercel.DeclField{
+		"status": apiservercel.NewDeclField("status", apiservercel.DynType, true, nil, nil),
+	})
+	appliedType := apiservercel.NewMapType(
+		decltype.StringTypeWithLimit(limits.MaxKubernetesNameLength),
+		appliedEntryType,
+		maxEntries,
+	)
+	return appliedEntryType, appliedType
+}
+
+// ExtendEnvWithApplied returns a new env with applied in scope as
 // map<string, AppliedEntry>. AppliedEntry has a single Dyn-typed status field;
 // the schema beneath status is not type-checked because operators populate it
 // freely. Verifying that an applied.<id> reference matches a declared
 // resources[].id is a separate AST-walk concern handled by the caller.
-func extendEnvWithApplied(env *cel.Env) (*cel.Env, error) {
-	appliedEntryType := apiservercel.NewObjectType("AppliedEntry", map[string]*apiservercel.DeclField{
-		"status": apiservercel.NewDeclField("status", apiservercel.DynType, true, nil, nil),
-	})
+func ExtendEnvWithApplied(env *cel.Env) (*cel.Env, error) {
+	appliedEnv, _, _, err := ExtendEnvWithAppliedWithRoots(env, nil, 0)
+	return appliedEnv, err
+}
+
+// ExtendEnvWithAppliedWithRoots extends env with applied (map<string, AppliedEntry>)
+// and returns the extended env, the AppliedEntry provider overlay, and a cloned roots
+// map containing "applied" bounded to maxEntries (e.g., len(spec.Resources)).
+func ExtendEnvWithAppliedWithRoots(
+	env *cel.Env,
+	baseRoots map[string]*apiservercel.DeclType,
+	maxEntries int64,
+) (*cel.Env, *apiservercel.DeclTypeProvider, map[string]*apiservercel.DeclType, error) {
+	appliedEntryType, appliedType := newAppliedDeclTypes(maxEntries)
 
 	// Only the named Object value type goes through the DeclTypeProvider.
-	// The map wrapper is constructed inline at the cel.Type level — registering
+	// The map wrapper is constructed inline at the cel.Type level: registering
 	// a fresh apiservercel.MapType against an env that already carries
 	// map<string, string> (from metadata.labels / metadata.annotations) would
 	// trigger "type map definition differs between CEL environment and type
@@ -99,32 +117,23 @@ func extendEnvWithApplied(env *cel.Env) (*cel.Env, error) {
 	provider := apiservercel.NewDeclTypeProvider(appliedEntryType)
 	providerOpts, err := provider.EnvOptions(env.CELTypeProvider())
 	if err != nil {
-		return nil, fmt.Errorf("create applied type provider: %w", err)
+		return nil, nil, nil, fmt.Errorf("create applied type provider: %w", err)
 	}
 
 	opts := make([]cel.EnvOption, 0, 1+len(providerOpts))
 	opts = append(opts, cel.Variable("applied", cel.MapType(cel.StringType, appliedEntryType.CelType())))
 	opts = append(opts, providerOpts...)
 
-	return env.Extend(opts...)
-}
-
-// createBaseEnv creates the base CEL environment with the standard
-// template extensions (riti_omit and friends). Component-specific helpers
-// (configurations.*, dependencies.*, connections.*) are deliberately absent —
-// those are component-render-time concerns and have no meaning for resource
-// templates.
-func createBaseEnv() (*cel.Env, error) {
-	return cel.NewEnv(template.BaseCELExtensions()...)
-}
-
-// schemaToTypeOrEmpty converts a structural schema to a DeclType, returning
-// an empty object type if the schema is nil or unconvertible.
-func schemaToTypeOrEmpty(schema *apiextschema.Structural, typeName string) *apiservercel.DeclType {
-	if schema != nil {
-		if dt := model.SchemaDeclType(schema, false); dt != nil {
-			return dt.MaybeAssignTypeName(typeName)
-		}
+	extended, err := env.Extend(opts...)
+	if err != nil {
+		return nil, nil, nil, err
 	}
-	return apiservercel.NewObjectType(typeName, map[string]*apiservercel.DeclField{})
+
+	var roots map[string]*apiservercel.DeclType
+	if baseRoots != nil {
+		roots = maps.Clone(baseRoots)
+		roots["applied"] = appliedType
+	}
+
+	return extended, provider, roots, nil
 }
