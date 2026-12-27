@@ -26,6 +26,7 @@ import (
 	"github.com/openriti-platform/openriti/internal/componentrelease"
 	"github.com/openriti-platform/openriti/internal/controller"
 	"github.com/openriti-platform/openriti/internal/releaseline"
+	"github.com/openriti-platform/openriti/internal/template"
 	componentvalidation "github.com/openriti-platform/openriti/internal/validation/component"
 )
 
@@ -182,13 +183,13 @@ func (r *Reconciler) reconcileWithComponentType(ctx context.Context, comp *openr
 		latest, err := r.handleAutoDeploy(ctx, comp, ct, workload, traits, clusterTraits, firstEnv, "", comp.Status.LatestRelease)
 		comp.Status.LatestRelease = latest
 		if err != nil {
-			msg := fmt.Sprintf("Failed to handle autoDeploy: %v", err)
+			msg := FormatAutoDeployError(comp, ct, err)
 			controller.MarkFalseCondition(comp, ConditionReady, ReasonAutoDeployFailed, msg)
 			logger.Error(err, "Failed to handle autoDeploy")
 			// Do not retry permanent admission/validation errors; emit an event so the
 			// user can discover the rejection reason via kubectl describe / kubectl get events.
-			if apierrors.IsInvalid(err) || apierrors.IsBadRequest(err) {
-				r.Recorder.Event(comp, corev1.EventTypeWarning, string(ReasonAutoDeployFailed), msg)
+			if controller.IsPermanentAdmissionRejection(err) {
+				r.Recorder.Event(comp, corev1.EventTypeWarning, string(ReasonAutoDeployFailed), template.TruncateTo(msg, 1024))
 				return ctrl.Result{}, nil
 			}
 			return ctrl.Result{}, err

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 
+	apiextschema "k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -18,7 +19,10 @@ import (
 
 	openritidevv1alpha1 "github.com/openriti-platform/openriti/api/v1alpha1"
 	"github.com/openriti-platform/openriti/internal/validation/component"
+	"github.com/openriti-platform/openriti/internal/validation/cost"
 	"github.com/openriti-platform/openriti/internal/validation/schemautil"
+	workflowvalidation "github.com/openriti-platform/openriti/internal/validation/workflow"
+	webhookutil "github.com/openriti-platform/openriti/internal/webhook"
 )
 
 // nolint:unused
@@ -26,9 +30,9 @@ import (
 var workflowlog = logf.Log.WithName("workflow-resource")
 
 // SetupWorkflowWebhookWithManager registers the webhook for Workflow in the manager.
-func SetupWorkflowWebhookWithManager(mgr ctrl.Manager) error {
+func SetupWorkflowWebhookWithManager(mgr ctrl.Manager, opts ...cost.Option) error {
 	return ctrl.NewWebhookManagedBy(mgr, &openritidevv1alpha1.Workflow{}).
-		WithCustomValidator(&Validator{}).
+		WithCustomValidator(NewValidator(opts...)).
 		WithCustomDefaulter(&Defaulter{}).
 		Complete()
 }
@@ -37,42 +41,64 @@ func SetupWorkflowWebhookWithManager(mgr ctrl.Manager) error {
 
 // Validator validates Workflow resources
 // +kubebuilder:object:generate=false
-type Validator struct{}
+type Validator struct {
+	costChecker *cost.WebhookCostChecker
+}
+
+// NewValidator constructs a Validator configured with the given cost options.
+func NewValidator(opts ...cost.Option) *Validator {
+	return &Validator{
+		costChecker: cost.NewWebhookCostChecker(opts...),
+	}
+}
 
 var _ webhook.CustomValidator = &Validator{}
 
 // ValidateCreate implements webhook.CustomValidator so a webhook will be registered for the type Workflow.
-func (v *Validator) ValidateCreate(_ context.Context, obj runtime.Object) (admission.Warnings, error) {
+func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (admission.Warnings, error) {
 	wf, ok := obj.(*openritidevv1alpha1.Workflow)
 	if !ok {
 		return nil, fmt.Errorf("expected a Workflow object but got %T", obj)
 	}
 	workflowlog.Info("Validation for Workflow upon creation", "name", wf.GetName())
 
-	allErrs := ValidateWorkflowSpec(wf.Spec.RunTemplate, wf.Spec.Resources, wf.Spec.ExternalRefs, wf.Spec.Parameters)
+	paramSchema, allErrs := ValidateWorkflowSpecWithSchema(wf.Spec.RunTemplate, wf.Spec.Resources, wf.Spec.ExternalRefs, wf.Spec.Parameters)
 
 	if len(allErrs) > 0 {
 		return nil, apierrors.NewInvalid(wf.GroupVersionKind().GroupKind(), wf.GetName(), allErrs)
 	}
 
-	return nil, nil
+	costWarnings, err := v.costChecker.CheckCreate(ctx, "Workflow", wf.GetName(),
+		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
+			return workflowvalidation.Estimate(wf.Spec, paramSchema, opts...)
+		})
+	return costWarnings, err
 }
 
 // ValidateUpdate implements webhook.CustomValidator so a webhook will be registered for the type Workflow.
-func (v *Validator) ValidateUpdate(_ context.Context, oldObj, newObj runtime.Object) (admission.Warnings, error) {
-	newWf, ok := newObj.(*openritidevv1alpha1.Workflow)
-	if !ok {
-		return nil, fmt.Errorf("expected a Workflow object for the newObj but got %T", newObj)
-	}
-	workflowlog.Info("Validation for Workflow upon update", "name", newWf.GetName())
-
-	allErrs := ValidateWorkflowSpec(newWf.Spec.RunTemplate, newWf.Spec.Resources, newWf.Spec.ExternalRefs, newWf.Spec.Parameters)
-
-	if len(allErrs) > 0 {
-		return nil, apierrors.NewInvalid(newWf.GroupVersionKind().GroupKind(), newWf.GetName(), allErrs)
-	}
-
-	return nil, nil
+func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.Object) (admission.Warnings, error) {
+	var paramSchema *apiextschema.Structural
+	return webhookutil.ValidateTemplateUpdate(ctx, oldObj, newObj, webhookutil.TemplateUpdateHooks[*openritidevv1alpha1.Workflow, openritidevv1alpha1.WorkflowSpec]{
+		Kind:    "Workflow",
+		Checker: v.costChecker,
+		SpecOf:  func(wf *openritidevv1alpha1.Workflow) openritidevv1alpha1.WorkflowSpec { return wf.Spec },
+		ValidateNew: func(newWf *openritidevv1alpha1.Workflow) (admission.Warnings, field.ErrorList) {
+			workflowlog.Info("Validation for Workflow upon update", "name", newWf.GetName())
+			var allErrs field.ErrorList
+			paramSchema, allErrs = ValidateWorkflowSpecWithSchema(newWf.Spec.RunTemplate, newWf.Spec.Resources, newWf.Spec.ExternalRefs, newWf.Spec.Parameters)
+			return nil, allErrs
+		},
+		EstimateOld: func(oldWf *openritidevv1alpha1.Workflow, opts ...cost.Option) (cost.TemplateEstimate, error) {
+			oldParamSchema, _, err := schemautil.ExtractSchemasStrict(oldWf.Spec.Parameters, nil)
+			if err != nil {
+				return cost.TemplateEstimate{}, err
+			}
+			return workflowvalidation.Estimate(oldWf.Spec, oldParamSchema, opts...)
+		},
+		EstimateNew: func(newWf *openritidevv1alpha1.Workflow, opts ...cost.Option) (cost.TemplateEstimate, error) {
+			return workflowvalidation.Estimate(newWf.Spec, paramSchema, opts...)
+		},
+	})
 }
 
 // ValidateDelete implements webhook.CustomValidator so a webhook will be registered for the type Workflow.
@@ -100,6 +126,10 @@ func (d *Defaulter) Default(_ context.Context, obj runtime.Object) error {
 	if !ok {
 		return fmt.Errorf("expected a Workflow object but got %T", obj)
 	}
+	// Never mutate or reject terminating objects so finalizer removal always succeeds.
+	if !wf.DeletionTimestamp.IsZero() {
+		return nil
+	}
 	workflowlog.Info("Defaulting for Workflow", "name", wf.GetName())
 
 	return InjectServiceAccountName(wf.Spec.RunTemplate)
@@ -113,7 +143,19 @@ func ValidateWorkflowSpec(
 	externalRefs []openritidevv1alpha1.ExternalRef,
 	parameters *openritidevv1alpha1.SchemaSection,
 ) field.ErrorList {
+	_, errs := ValidateWorkflowSpecWithSchema(runTemplate, resources, externalRefs, parameters)
+	return errs
+}
+
+// ValidateWorkflowSpecWithSchema performs validation and returns the structural parameters schema and bound warnings.
+func ValidateWorkflowSpecWithSchema(
+	runTemplate *runtime.RawExtension,
+	resources []openritidevv1alpha1.WorkflowResource,
+	externalRefs []openritidevv1alpha1.ExternalRef,
+	parameters *openritidevv1alpha1.SchemaSection,
+) (*apiextschema.Structural, field.ErrorList) {
 	allErrs := field.ErrorList{}
+	var paramSchema *apiextschema.Structural
 
 	// Validate runTemplate structure and namespace
 	runTemplatePath := field.NewPath("spec", "runTemplate")
@@ -163,12 +205,21 @@ func ValidateWorkflowSpec(
 	}
 
 	// Validate parameters schema
+	var schemaErrs field.ErrorList
 	if parameters != nil {
-		_, _, schemaErrs := schemautil.ExtractAndValidateSchemas(parameters, nil, field.NewPath("spec"))
+		paramSchema, _, schemaErrs = schemautil.ExtractAndValidateSchemas(parameters, nil, field.NewPath("spec"))
 		allErrs = append(allErrs, schemaErrs...)
 	}
 
-	return allErrs
+	// Validate CEL syntax and types whenever the parameters schema is absent, empty/null,
+	// or parsed into a structural schema (only skip if schema parsing itself failed completely).
+	if paramSchema != nil || len(schemaErrs) == 0 {
+		allErrs = append(allErrs, workflowvalidation.ValidateWorkflowCEL(
+			runTemplate, resources, externalRefs, paramSchema, field.NewPath("spec"),
+		)...)
+	}
+
+	return paramSchema, allErrs
 }
 
 // templateMetadata is used to extract metadata.namespace from a raw template
@@ -231,6 +282,12 @@ func InjectServiceAccountName(runTemplate *runtime.RawExtension) error {
 	} else {
 		spec = make(map[string]any)
 		raw["spec"] = spec
+	}
+
+	if existing, ok := spec["serviceAccountName"].(string); ok && existing == "workflow-sa" {
+		// Preserve original Raw bytes when already defaulted so metadata-only updates
+		// keep DeepEqual(old.Spec, new.Spec) true.
+		return nil
 	}
 
 	spec["serviceAccountName"] = "workflow-sa"

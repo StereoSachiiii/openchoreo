@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 
+	apiextschema "k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -17,7 +18,9 @@ import (
 
 	openritidevv1alpha1 "github.com/openriti-platform/openriti/api/v1alpha1"
 	"github.com/openriti-platform/openriti/internal/validation/component"
+	"github.com/openriti-platform/openriti/internal/validation/cost"
 	"github.com/openriti-platform/openriti/internal/validation/schemautil"
+	webhookutil "github.com/openriti-platform/openriti/internal/webhook"
 )
 
 // nolint:unused
@@ -25,9 +28,9 @@ import (
 var clustercomponenttypelog = logf.Log.WithName("clustercomponenttype-resource")
 
 // SetupClusterComponentTypeWebhookWithManager registers the webhook for ClusterComponentType in the manager.
-func SetupClusterComponentTypeWebhookWithManager(mgr ctrl.Manager) error {
+func SetupClusterComponentTypeWebhookWithManager(mgr ctrl.Manager, opts ...cost.Option) error {
 	return ctrl.NewWebhookManagedBy(mgr, &openritidevv1alpha1.ClusterComponentType{}).
-		WithCustomValidator(&Validator{}).
+		WithCustomValidator(NewValidator(opts...)).
 		Complete()
 }
 
@@ -35,49 +38,66 @@ func SetupClusterComponentTypeWebhookWithManager(mgr ctrl.Manager) error {
 
 // Validator validates ClusterComponentType resources
 // +kubebuilder:object:generate=false
-type Validator struct{}
+type Validator struct {
+	costChecker *cost.WebhookCostChecker
+}
+
+// NewValidator constructs a Validator configured with the given cost options.
+func NewValidator(opts ...cost.Option) *Validator {
+	return &Validator{
+		costChecker: cost.NewWebhookCostChecker(opts...),
+	}
+}
 
 var _ webhook.CustomValidator = &Validator{}
 
 // ValidateCreate implements webhook.CustomValidator so a webhook will be registered for the type ClusterComponentType.
-func (v *Validator) ValidateCreate(_ context.Context, obj runtime.Object) (admission.Warnings, error) {
+func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (admission.Warnings, error) {
 	clustercomponenttype, ok := obj.(*openritidevv1alpha1.ClusterComponentType)
 	if !ok {
 		return nil, fmt.Errorf("expected a ClusterComponentType object but got %T", obj)
 	}
 	clustercomponenttypelog.Info("Validation for ClusterComponentType upon creation", "name", clustercomponenttype.GetName())
 
-	allErrs := validateClusterComponentType(clustercomponenttype)
+	paramSchema, envSchema, allErrs := validateClusterComponentType(clustercomponenttype)
 
 	if len(allErrs) > 0 {
 		return nil, apierrors.NewInvalid(clustercomponenttype.GroupVersionKind().GroupKind(), clustercomponenttype.GetName(), allErrs)
 	}
 
-	return nil, nil
+	costWarnings, err := v.costChecker.CheckCreate(ctx, "ClusterComponentType", clustercomponenttype.GetName(),
+		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
+			return component.EstimateComponentType(clustercomponenttype.Spec.ToComponentTypeSpec(), paramSchema, envSchema, opts...)
+		})
+	return costWarnings, err
 }
 
 // ValidateUpdate implements webhook.CustomValidator so a webhook will be registered for the type ClusterComponentType.
-func (v *Validator) ValidateUpdate(_ context.Context, oldObj, newObj runtime.Object) (admission.Warnings, error) {
-	_, ok := oldObj.(*openritidevv1alpha1.ClusterComponentType)
-	if !ok {
-		return nil, fmt.Errorf("expected a ClusterComponentType object for the oldObj but got %T", oldObj)
-	}
-
-	newClusterComponentType, ok := newObj.(*openritidevv1alpha1.ClusterComponentType)
-	if !ok {
-		return nil, fmt.Errorf("expected a ClusterComponentType object for the newObj but got %T", newObj)
-	}
-	clustercomponenttypelog.Info("Validation for ClusterComponentType upon update", "name", newClusterComponentType.GetName())
-
-	// Note: spec.workloadType immutability is enforced by CEL rules in the CRD schema
-
-	allErrs := validateClusterComponentType(newClusterComponentType)
-
-	if len(allErrs) > 0 {
-		return nil, apierrors.NewInvalid(newClusterComponentType.GroupVersionKind().GroupKind(), newClusterComponentType.GetName(), allErrs)
-	}
-
-	return nil, nil
+func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.Object) (admission.Warnings, error) {
+	var paramSchema, envSchema *apiextschema.Structural
+	return webhookutil.ValidateTemplateUpdate(ctx, oldObj, newObj, webhookutil.TemplateUpdateHooks[*openritidevv1alpha1.ClusterComponentType, openritidevv1alpha1.ClusterComponentTypeSpec]{
+		Kind:    "ClusterComponentType",
+		Checker: v.costChecker,
+		SpecOf:  func(cct *openritidevv1alpha1.ClusterComponentType) openritidevv1alpha1.ClusterComponentTypeSpec { return cct.Spec },
+		ValidateNew: func(newCCT *openritidevv1alpha1.ClusterComponentType) (admission.Warnings, field.ErrorList) {
+			clustercomponenttypelog.Info("Validation for ClusterComponentType upon update", "name", newCCT.GetName())
+			var allErrs field.ErrorList
+			paramSchema, envSchema, allErrs = validateClusterComponentType(newCCT)
+			return nil, allErrs
+		},
+		EstimateOld: func(oldCCT *openritidevv1alpha1.ClusterComponentType, opts ...cost.Option) (cost.TemplateEstimate, error) {
+			oldParamSchema, oldEnvSchema, err := schemautil.ExtractSchemasStrict(
+				oldCCT.Spec.Parameters, oldCCT.Spec.EnvironmentConfigs,
+			)
+			if err != nil {
+				return cost.TemplateEstimate{}, err
+			}
+			return component.EstimateComponentType(oldCCT.Spec.ToComponentTypeSpec(), oldParamSchema, oldEnvSchema, opts...)
+		},
+		EstimateNew: func(newCCT *openritidevv1alpha1.ClusterComponentType, opts ...cost.Option) (cost.TemplateEstimate, error) {
+			return component.EstimateComponentType(newCCT.Spec.ToComponentTypeSpec(), paramSchema, envSchema, opts...)
+		},
+	})
 }
 
 // ValidateDelete implements webhook.CustomValidator so a webhook will be registered for the type ClusterComponentType.
@@ -93,18 +113,18 @@ func (v *Validator) ValidateDelete(_ context.Context, obj runtime.Object) (admis
 }
 
 // validateClusterComponentType performs all validation for a ClusterComponentType.
-func validateClusterComponentType(cct *openritidevv1alpha1.ClusterComponentType) field.ErrorList {
+func validateClusterComponentType(cct *openritidevv1alpha1.ClusterComponentType) (*apiextschema.Structural, *apiextschema.Structural, field.ErrorList) {
 	allErrs := field.ErrorList{}
 
 	// Extract and validate schemas, getting structural schemas for CEL validation
-	parametersSchema, envConfigsSchema, schemaErrs := schemautil.ExtractAndValidateSchemas(
+	paramSchema, envSchema, schemaErrs := schemautil.ExtractAndValidateSchemas(
 		cct.Spec.Parameters, cct.Spec.EnvironmentConfigs, field.NewPath("spec"),
 	)
 	allErrs = append(allErrs, schemaErrs...)
 
 	// Validate CEL expressions with schema-aware type checking
 	allErrs = append(allErrs, component.ValidateClusterComponentTypeResourcesWithSchema(
-		cct, parametersSchema, envConfigsSchema,
+		cct, paramSchema, envSchema,
 	)...)
 
 	// Validate resource IDs and workloadType
@@ -128,7 +148,7 @@ func validateClusterComponentType(cct *openritidevv1alpha1.ClusterComponentType)
 		cct.Spec.AllowedEndpoints, field.NewPath("spec", "allowedEndpoints"),
 	)...)
 
-	return allErrs
+	return paramSchema, envSchema, allErrs
 }
 
 // validateEmbeddedTraits validates the embedded traits in a ClusterComponentType.

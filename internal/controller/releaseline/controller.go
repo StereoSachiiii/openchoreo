@@ -24,6 +24,7 @@ import (
 	"github.com/openriti-platform/openriti/internal/controller"
 	"github.com/openriti-platform/openriti/internal/controller/component"
 	rlconfig "github.com/openriti-platform/openriti/internal/releaseline"
+	"github.com/openriti-platform/openriti/internal/template"
 )
 
 // Reconciler reconciles a ReleaseLine: it applies the line's overrides to its Component, releases the
@@ -166,10 +167,10 @@ func (r *Reconciler) reconcileLine(ctx context.Context, line *openritiv1alpha1.R
 	latest, err := r.steps.AutoDeploy(ctx, effective, ct, workload, traits, clusterTraits, firstEnv, line.Name, line.Status.LatestRelease)
 	line.Status.LatestRelease = latest
 	if err != nil {
-		msg := fmt.Sprintf("Failed to handle autoDeploy: %v", err)
+		msg := component.FormatAutoDeployError(effective, ct, err)
 		controller.MarkFalseCondition(line, ConditionReady, ReasonAutoDeployFailed, msg)
-		if apierrors.IsInvalid(err) || apierrors.IsBadRequest(err) {
-			r.Recorder.Event(line, corev1.EventTypeWarning, string(ReasonAutoDeployFailed), msg)
+		if controller.IsPermanentAdmissionRejection(err) {
+			r.Recorder.Event(line, corev1.EventTypeWarning, string(ReasonAutoDeployFailed), template.TruncateTo(msg, 1024))
 			return nil
 		}
 		return err

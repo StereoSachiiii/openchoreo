@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/openriti-platform/openriti/internal/limits"
+	"github.com/openriti-platform/openriti/internal/validation/cost"
 )
 
 func TestGetEnvDuration(t *testing.T) {
@@ -195,4 +196,50 @@ func TestCELLimitFlags(t *testing.T) {
 			t.Fatal("expected out-of-range env var to fail resolution even when flag is passed")
 		}
 	})
+}
+
+func TestGetEnvCostMode(t *testing.T) {
+	t.Run("unset uses default", func(t *testing.T) {
+		t.Setenv("TEST_CEL_COST_MODE", "")
+		got, err := getEnvCostMode("TEST_CEL_COST_MODE", cost.ModeWarn)
+		if err != nil || got != "warn" {
+			t.Fatalf("getEnvCostMode() = %q, %v; want %q, nil", got, err, "warn")
+		}
+	})
+
+	t.Run("valid mode", func(t *testing.T) {
+		for _, mode := range []string{"warn", "enforce", "off", "ENFORCE"} {
+			t.Setenv("TEST_CEL_COST_MODE", mode)
+			if _, err := getEnvCostMode("TEST_CEL_COST_MODE", cost.ModeWarn); err != nil {
+				t.Fatalf("getEnvCostMode(%q) returned unexpected error: %v", mode, err)
+			}
+		}
+	})
+
+	t.Run("malformed mode is rejected", func(t *testing.T) {
+		t.Setenv("TEST_CEL_COST_MODE", "enforec")
+		if _, err := getEnvCostMode("TEST_CEL_COST_MODE", cost.ModeWarn); err == nil {
+			t.Fatal("getEnvCostMode() accepted a malformed mode")
+		}
+	})
+
+	t.Run("whitespace-only env var is rejected", func(t *testing.T) {
+		t.Setenv("TEST_CEL_COST_MODE", "   ")
+		if _, err := getEnvCostMode("TEST_CEL_COST_MODE", cost.ModeWarn); err == nil {
+			t.Fatal("getEnvCostMode() accepted a whitespace-only mode")
+		}
+	})
+}
+
+func TestParseCostModeFlag(t *testing.T) {
+	for _, valid := range []string{"warn", "enforce", "off", "ENFORCE"} {
+		if _, err := parseCostModeFlag(valid); err != nil {
+			t.Fatalf("parseCostModeFlag(%q) returned unexpected error: %v", valid, err)
+		}
+	}
+	for _, invalid := range []string{"", "   ", "invalid"} {
+		if _, err := parseCostModeFlag(invalid); err == nil {
+			t.Fatalf("parseCostModeFlag(%q) accepted invalid value", invalid)
+		}
+	}
 }

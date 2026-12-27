@@ -825,6 +825,12 @@ controllerManager:
     # @schema
     celCostLimit: null
     # @schema
+    # description: Admission enforcement mode for static CEL template cost validation. When null, the controller uses its built-in default ("warn") or CEL_COST_MODE env var.
+    # enum: ["warn", "enforce", "off", null]
+    # default: null
+    # @schema
+    celCostMode: null
+    # @schema
     # type: ["integer", "null"]
     # minimum: 0
     # maximum: 9007199254740991

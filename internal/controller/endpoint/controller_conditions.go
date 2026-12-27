@@ -48,6 +48,10 @@ const (
 	// cannot all express the same way.
 	ReasonInvalidMatch controller.ConditionReason = "InvalidMatch"
 
+	// ReasonReleaseAdmissionFailed indicates EndpointRelease creation was permanently
+	// rejected by admission validation.
+	ReasonReleaseAdmissionFailed controller.ConditionReason = "ReleaseAdmissionFailed"
+
 	// ReasonFinalizing indicates the Endpoint is being finalized.
 	ReasonFinalizing controller.ConditionReason = "Finalizing"
 )

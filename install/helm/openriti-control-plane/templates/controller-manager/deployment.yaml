@@ -89,6 +89,9 @@ spec:
         {{- /* int64: Helm decodes YAML numbers as float64, so bare renders emit 2e+06. */}}
         - --cel-cost-limit={{ int64 .Values.controllerManager.manager.celCostLimit }}
         {{- end }}
+        {{- if .Values.controllerManager.manager.celCostMode }}
+        - --cel-cost-mode={{ .Values.controllerManager.manager.celCostMode }}
+        {{- end }}
         {{- if not (kindIs "invalid" .Values.controllerManager.manager.celBudgetFactor) }}
         - --cel-budget-factor={{ int64 .Values.controllerManager.manager.celBudgetFactor }}
         {{- end }}

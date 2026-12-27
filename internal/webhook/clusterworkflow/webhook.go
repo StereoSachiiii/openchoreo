@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 
+	apiextschema "k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -16,6 +17,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	openritidevv1alpha1 "github.com/openriti-platform/openriti/api/v1alpha1"
+	"github.com/openriti-platform/openriti/internal/validation/cost"
+	"github.com/openriti-platform/openriti/internal/validation/schemautil"
+	workflowvalidation "github.com/openriti-platform/openriti/internal/validation/workflow"
+	webhookutil "github.com/openriti-platform/openriti/internal/webhook"
 	workflowwebhook "github.com/openriti-platform/openriti/internal/webhook/workflow"
 )
 
@@ -24,9 +29,9 @@ import (
 var clusterworkflowlog = logf.Log.WithName("clusterworkflow-resource")
 
 // SetupClusterWorkflowWebhookWithManager registers the webhook for ClusterWorkflow in the manager.
-func SetupClusterWorkflowWebhookWithManager(mgr ctrl.Manager) error {
+func SetupClusterWorkflowWebhookWithManager(mgr ctrl.Manager, opts ...cost.Option) error {
 	return ctrl.NewWebhookManagedBy(mgr, &openritidevv1alpha1.ClusterWorkflow{}).
-		WithCustomValidator(&Validator{}).
+		WithCustomValidator(NewValidator(opts...)).
 		WithCustomDefaulter(&Defaulter{}).
 		Complete()
 }
@@ -35,42 +40,74 @@ func SetupClusterWorkflowWebhookWithManager(mgr ctrl.Manager) error {
 
 // Validator validates ClusterWorkflow resources
 // +kubebuilder:object:generate=false
-type Validator struct{}
+type Validator struct {
+	costChecker *cost.WebhookCostChecker
+}
+
+// NewValidator constructs a Validator configured with the given cost options.
+func NewValidator(opts ...cost.Option) *Validator {
+	return &Validator{
+		costChecker: cost.NewWebhookCostChecker(opts...),
+	}
+}
 
 var _ webhook.CustomValidator = &Validator{}
 
+func toWorkflowSpec(s openritidevv1alpha1.ClusterWorkflowSpec) openritidevv1alpha1.WorkflowSpec {
+	return openritidevv1alpha1.WorkflowSpec{
+		Parameters:         s.Parameters,
+		RunTemplate:        s.RunTemplate,
+		Resources:          s.Resources,
+		ExternalRefs:       s.ExternalRefs,
+		TTLAfterCompletion: s.TTLAfterCompletion,
+	}
+}
+
 // ValidateCreate implements webhook.CustomValidator so a webhook will be registered for the type ClusterWorkflow.
-func (v *Validator) ValidateCreate(_ context.Context, obj runtime.Object) (admission.Warnings, error) {
+func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (admission.Warnings, error) {
 	cwf, ok := obj.(*openritidevv1alpha1.ClusterWorkflow)
 	if !ok {
 		return nil, fmt.Errorf("expected a ClusterWorkflow object but got %T", obj)
 	}
 	clusterworkflowlog.Info("Validation for ClusterWorkflow upon creation", "name", cwf.GetName())
 
-	allErrs := validateClusterWorkflow(cwf)
+	paramSchema, allErrs := validateClusterWorkflowWithSchema(cwf)
 
 	if len(allErrs) > 0 {
 		return nil, apierrors.NewInvalid(cwf.GroupVersionKind().GroupKind(), cwf.GetName(), allErrs)
 	}
 
-	return nil, nil
+	costWarnings, err := v.costChecker.CheckCreate(ctx, "ClusterWorkflow", cwf.GetName(),
+		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
+			return workflowvalidation.Estimate(toWorkflowSpec(cwf.Spec), paramSchema, opts...)
+		})
+	return costWarnings, err
 }
 
 // ValidateUpdate implements webhook.CustomValidator so a webhook will be registered for the type ClusterWorkflow.
-func (v *Validator) ValidateUpdate(_ context.Context, oldObj, newObj runtime.Object) (admission.Warnings, error) {
-	newCwf, ok := newObj.(*openritidevv1alpha1.ClusterWorkflow)
-	if !ok {
-		return nil, fmt.Errorf("expected a ClusterWorkflow object for the newObj but got %T", newObj)
-	}
-	clusterworkflowlog.Info("Validation for ClusterWorkflow upon update", "name", newCwf.GetName())
-
-	allErrs := validateClusterWorkflow(newCwf)
-
-	if len(allErrs) > 0 {
-		return nil, apierrors.NewInvalid(newCwf.GroupVersionKind().GroupKind(), newCwf.GetName(), allErrs)
-	}
-
-	return nil, nil
+func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.Object) (admission.Warnings, error) {
+	var paramSchema *apiextschema.Structural
+	return webhookutil.ValidateTemplateUpdate(ctx, oldObj, newObj, webhookutil.TemplateUpdateHooks[*openritidevv1alpha1.ClusterWorkflow, openritidevv1alpha1.ClusterWorkflowSpec]{
+		Kind:    "ClusterWorkflow",
+		Checker: v.costChecker,
+		SpecOf:  func(cwf *openritidevv1alpha1.ClusterWorkflow) openritidevv1alpha1.ClusterWorkflowSpec { return cwf.Spec },
+		ValidateNew: func(newCwf *openritidevv1alpha1.ClusterWorkflow) (admission.Warnings, field.ErrorList) {
+			clusterworkflowlog.Info("Validation for ClusterWorkflow upon update", "name", newCwf.GetName())
+			var allErrs field.ErrorList
+			paramSchema, allErrs = validateClusterWorkflowWithSchema(newCwf)
+			return nil, allErrs
+		},
+		EstimateOld: func(oldCwf *openritidevv1alpha1.ClusterWorkflow, opts ...cost.Option) (cost.TemplateEstimate, error) {
+			oldParamSchema, _, err := schemautil.ExtractSchemasStrict(oldCwf.Spec.Parameters, nil)
+			if err != nil {
+				return cost.TemplateEstimate{}, err
+			}
+			return workflowvalidation.Estimate(toWorkflowSpec(oldCwf.Spec), oldParamSchema, opts...)
+		},
+		EstimateNew: func(newCwf *openritidevv1alpha1.ClusterWorkflow, opts ...cost.Option) (cost.TemplateEstimate, error) {
+			return workflowvalidation.Estimate(toWorkflowSpec(newCwf.Spec), paramSchema, opts...)
+		},
+	})
 }
 
 // ValidateDelete implements webhook.CustomValidator so a webhook will be registered for the type ClusterWorkflow.
@@ -93,13 +130,17 @@ func (d *Defaulter) Default(_ context.Context, obj runtime.Object) error {
 	if !ok {
 		return fmt.Errorf("expected a ClusterWorkflow object but got %T", obj)
 	}
+	// Never mutate or reject terminating objects so finalizer removal always succeeds.
+	if !cwf.DeletionTimestamp.IsZero() {
+		return nil
+	}
 	clusterworkflowlog.Info("Defaulting for ClusterWorkflow", "name", cwf.GetName())
 
 	return workflowwebhook.InjectServiceAccountName(cwf.Spec.RunTemplate)
 }
 
-// validateClusterWorkflow performs all validation for a ClusterWorkflow.
-func validateClusterWorkflow(cwf *openritidevv1alpha1.ClusterWorkflow) field.ErrorList {
+// validateClusterWorkflowWithSchema performs validation and returns the parameters schema.
+func validateClusterWorkflowWithSchema(cwf *openritidevv1alpha1.ClusterWorkflow) (*apiextschema.Structural, field.ErrorList) {
 	allErrs := field.ErrorList{}
 
 	// ClusterWorkflow scoping constraint: workflowPlaneRef.kind must be ClusterWorkflowPlane
@@ -113,9 +154,10 @@ func validateClusterWorkflow(cwf *openritidevv1alpha1.ClusterWorkflow) field.Err
 	}
 
 	// Reuse shared validation logic
-	allErrs = append(allErrs, workflowwebhook.ValidateWorkflowSpec(
+	paramSchema, sharedErrs := workflowwebhook.ValidateWorkflowSpecWithSchema(
 		cwf.Spec.RunTemplate, cwf.Spec.Resources, cwf.Spec.ExternalRefs, cwf.Spec.Parameters,
-	)...)
+	)
+	allErrs = append(allErrs, sharedErrs...)
 
-	return allErrs
+	return paramSchema, allErrs
 }

@@ -133,6 +133,11 @@ func (r *Reconciler) reconcile(ctx context.Context, old, ep *openritiv1alpha1.En
 	if ep.Status.LatestRelease == nil || ep.Status.LatestRelease.Hash != releaseHash {
 		releaseName := fmt.Sprintf("%s-%s", ep.Name, releaseHash)
 		if err := r.ensureEndpointRelease(ctx, ep, snapshot, releaseName); err != nil {
+			if controller.IsPermanentAdmissionRejection(err) {
+				controller.MarkFalseCondition(ep, ConditionReady, ReasonReleaseAdmissionFailed,
+					fmt.Sprintf("EndpointRelease admission failed: %v", err))
+				return ctrl.Result{}, nil
+			}
 			return ctrl.Result{}, err
 		}
 		ep.Status.LatestRelease = &openritiv1alpha1.LatestEndpointRelease{

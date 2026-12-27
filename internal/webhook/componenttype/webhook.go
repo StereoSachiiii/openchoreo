@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 
+	apiextschema "k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -17,7 +18,9 @@ import (
 
 	openritidevv1alpha1 "github.com/openriti-platform/openriti/api/v1alpha1"
 	"github.com/openriti-platform/openriti/internal/validation/component"
+	"github.com/openriti-platform/openriti/internal/validation/cost"
 	"github.com/openriti-platform/openriti/internal/validation/schemautil"
+	webhookutil "github.com/openriti-platform/openriti/internal/webhook"
 )
 
 // nolint:unused
@@ -25,9 +28,9 @@ import (
 var componenttypelog = logf.Log.WithName("componenttype-resource")
 
 // SetupComponentTypeWebhookWithManager registers the webhook for ComponentType in the manager.
-func SetupComponentTypeWebhookWithManager(mgr ctrl.Manager) error {
+func SetupComponentTypeWebhookWithManager(mgr ctrl.Manager, opts ...cost.Option) error {
 	return ctrl.NewWebhookManagedBy(mgr, &openritidevv1alpha1.ComponentType{}).
-		WithCustomValidator(&Validator{}).
+		WithCustomValidator(NewValidator(opts...)).
 		Complete()
 }
 
@@ -35,49 +38,66 @@ func SetupComponentTypeWebhookWithManager(mgr ctrl.Manager) error {
 
 // Validator validates ComponentType resources
 // +kubebuilder:object:generate=false
-type Validator struct{}
+type Validator struct {
+	costChecker *cost.WebhookCostChecker
+}
+
+// NewValidator constructs a Validator configured with the given cost options.
+func NewValidator(opts ...cost.Option) *Validator {
+	return &Validator{
+		costChecker: cost.NewWebhookCostChecker(opts...),
+	}
+}
 
 var _ webhook.CustomValidator = &Validator{}
 
 // ValidateCreate implements webhook.CustomValidator so a webhook will be registered for the type ComponentType.
-func (v *Validator) ValidateCreate(_ context.Context, obj runtime.Object) (admission.Warnings, error) {
+func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (admission.Warnings, error) {
 	componenttype, ok := obj.(*openritidevv1alpha1.ComponentType)
 	if !ok {
 		return nil, fmt.Errorf("expected a ComponentType object but got %T", obj)
 	}
 	componenttypelog.Info("Validation for ComponentType upon creation", "name", componenttype.GetName())
 
-	allErrs := validateComponentType(componenttype)
+	paramSchema, envSchema, allErrs := validateComponentType(componenttype)
 
 	if len(allErrs) > 0 {
 		return nil, apierrors.NewInvalid(componenttype.GroupVersionKind().GroupKind(), componenttype.GetName(), allErrs)
 	}
 
-	return nil, nil
+	costWarnings, err := v.costChecker.CheckCreate(ctx, "ComponentType", componenttype.GetName(),
+		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
+			return component.EstimateComponentType(componenttype.Spec, paramSchema, envSchema, opts...)
+		})
+	return costWarnings, err
 }
 
 // ValidateUpdate implements webhook.CustomValidator so a webhook will be registered for the type ComponentType.
-func (v *Validator) ValidateUpdate(_ context.Context, oldObj, newObj runtime.Object) (admission.Warnings, error) {
-	_, ok := oldObj.(*openritidevv1alpha1.ComponentType)
-	if !ok {
-		return nil, fmt.Errorf("expected a ComponentType object for the oldObj but got %T", oldObj)
-	}
-
-	newComponentType, ok := newObj.(*openritidevv1alpha1.ComponentType)
-	if !ok {
-		return nil, fmt.Errorf("expected a ComponentType object for the newObj but got %T", newObj)
-	}
-	componenttypelog.Info("Validation for ComponentType upon update", "name", newComponentType.GetName())
-
-	// Note: spec.workloadType immutability is enforced by CEL rules in the CRD schema
-
-	allErrs := validateComponentType(newComponentType)
-
-	if len(allErrs) > 0 {
-		return nil, apierrors.NewInvalid(newComponentType.GroupVersionKind().GroupKind(), newComponentType.GetName(), allErrs)
-	}
-
-	return nil, nil
+func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.Object) (admission.Warnings, error) {
+	var paramSchema, envSchema *apiextschema.Structural
+	return webhookutil.ValidateTemplateUpdate(ctx, oldObj, newObj, webhookutil.TemplateUpdateHooks[*openritidevv1alpha1.ComponentType, openritidevv1alpha1.ComponentTypeSpec]{
+		Kind:    "ComponentType",
+		Checker: v.costChecker,
+		SpecOf:  func(ct *openritidevv1alpha1.ComponentType) openritidevv1alpha1.ComponentTypeSpec { return ct.Spec },
+		ValidateNew: func(newCT *openritidevv1alpha1.ComponentType) (admission.Warnings, field.ErrorList) {
+			componenttypelog.Info("Validation for ComponentType upon update", "name", newCT.GetName())
+			var allErrs field.ErrorList
+			paramSchema, envSchema, allErrs = validateComponentType(newCT)
+			return nil, allErrs
+		},
+		EstimateOld: func(oldCT *openritidevv1alpha1.ComponentType, opts ...cost.Option) (cost.TemplateEstimate, error) {
+			oldParamSchema, oldEnvSchema, err := schemautil.ExtractSchemasStrict(
+				oldCT.Spec.Parameters, oldCT.Spec.EnvironmentConfigs,
+			)
+			if err != nil {
+				return cost.TemplateEstimate{}, err
+			}
+			return component.EstimateComponentType(oldCT.Spec, oldParamSchema, oldEnvSchema, opts...)
+		},
+		EstimateNew: func(newCT *openritidevv1alpha1.ComponentType, opts ...cost.Option) (cost.TemplateEstimate, error) {
+			return component.EstimateComponentType(newCT.Spec, paramSchema, envSchema, opts...)
+		},
+	})
 }
 
 // ValidateDelete implements webhook.CustomValidator so a webhook will be registered for the type ComponentType.
@@ -93,18 +113,18 @@ func (v *Validator) ValidateDelete(ctx context.Context, obj runtime.Object) (adm
 }
 
 // validateComponentType performs all validation for a ComponentType.
-func validateComponentType(ct *openritidevv1alpha1.ComponentType) field.ErrorList {
+func validateComponentType(ct *openritidevv1alpha1.ComponentType) (*apiextschema.Structural, *apiextschema.Structural, field.ErrorList) {
 	allErrs := field.ErrorList{}
 
 	// Extract and validate schemas, getting structural schemas for CEL validation
-	parametersSchema, envConfigsSchema, schemaErrs := schemautil.ExtractAndValidateSchemas(
+	paramSchema, envSchema, schemaErrs := schemautil.ExtractAndValidateSchemas(
 		ct.Spec.Parameters, ct.Spec.EnvironmentConfigs, field.NewPath("spec"),
 	)
 	allErrs = append(allErrs, schemaErrs...)
 
 	// Validate CEL expressions with schema-aware type checking
 	allErrs = append(allErrs, component.ValidateComponentTypeResourcesWithSchema(
-		ct, parametersSchema, envConfigsSchema,
+		ct, paramSchema, envSchema,
 	)...)
 
 	// Validate resource IDs and workloadType
@@ -128,7 +148,7 @@ func validateComponentType(ct *openritidevv1alpha1.ComponentType) field.ErrorLis
 		ct.Spec.AllowedEndpoints, field.NewPath("spec", "allowedEndpoints"),
 	)...)
 
-	return allErrs
+	return paramSchema, envSchema, allErrs
 }
 
 // validateResourceStructure validates resource templates and ensures workloadType matches a resource kind

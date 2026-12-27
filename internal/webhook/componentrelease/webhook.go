@@ -257,17 +257,13 @@ func validateEmbeddedResourceTemplates(release *openritidevv1alpha1.ComponentRel
 		ctSpecPath.Child("resources"))...)
 
 	// Validate CEL expressions in embedded ComponentType resources
-	parametersSchema, envConfigsSchema, schemaErrs := schemautil.ExtractStructuralSchemas(
+	parametersSchema, envConfigsSchema, schemaErrs := schemautil.ExtractAndValidateSchemas(
 		release.Spec.ComponentType.Spec.Parameters, release.Spec.ComponentType.Spec.EnvironmentConfigs, ctSpecPath,
 	)
 	allErrs = append(allErrs, schemaErrs...)
 
-	allErrs = append(allErrs, component.ValidateResourcesWithSchema(
-		release.Spec.ComponentType.Spec.Resources,
-		//nolint:staticcheck // deprecated field still validated for backward compatibility
-		release.Spec.ComponentType.Spec.Validations,
-		release.Spec.ComponentType.Spec.PreRenderValidations,
-		release.Spec.ComponentType.Spec.PostRenderValidations,
+	allErrs = append(allErrs, component.ValidateComponentTypeSpecWithSchema(
+		release.Spec.ComponentType.Spec,
 		parametersSchema, envConfigsSchema,
 		ctSpecPath,
 	)...)
@@ -283,7 +279,7 @@ func validateEmbeddedResourceTemplates(release *openritidevv1alpha1.ComponentRel
 			rt.Spec.Creates, traitSpecPath.Child("creates"))...)
 
 		// Validate CEL expressions in trait creates and patches
-		traitParamsSchema, traitEnvConfigsSchema, traitSchemaErrs := schemautil.ExtractStructuralSchemas(
+		traitParamsSchema, traitEnvConfigsSchema, traitSchemaErrs := schemautil.ExtractAndValidateSchemas(
 			rt.Spec.Parameters, rt.Spec.EnvironmentConfigs, traitSpecPath,
 		)
 		allErrs = append(allErrs, traitSchemaErrs...)
