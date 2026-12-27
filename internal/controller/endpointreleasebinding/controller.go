@@ -20,6 +20,7 @@ import (
 
 	openritiv1alpha1 "github.com/openriti-platform/openriti/api/v1alpha1"
 	"github.com/openriti-platform/openriti/internal/controller"
+	"github.com/openriti-platform/openriti/internal/limits"
 	endpointpipeline "github.com/openriti-platform/openriti/internal/pipeline/endpoint"
 	"github.com/openriti-platform/openriti/internal/template"
 	endpointvalidation "github.com/openriti-platform/openriti/internal/validation/endpoint"
@@ -34,9 +35,9 @@ type Reconciler struct {
 	// program caches; reuse it across reconciles to keep them warm.
 	Pipeline *endpointpipeline.Pipeline
 
-	// CELCostLimit bounds the accumulated cost of a single CEL expression.
-	// Zero selects the template engine's built-in default.
-	CELCostLimit uint64
+	// CELLimits configures CEL execution ceilings for rendering.
+	// Zero fields select the built-in defaults.
+	CELLimits limits.CELExecutionLimits
 
 	// RenderTimeout bounds each render call. Zero disables the deadline. It is
 	// handed to the pipeline at construction.
@@ -136,7 +137,7 @@ func (r *Reconciler) reconcile(ctx context.Context, old, binding *openritiv1alph
 	}
 
 	// One CEL cost budget per reconcile, shared by rendering and URLs.
-	ctx = template.WithReconcileBudget(ctx, r.CELCostLimit)
+	ctx = template.WithReconcileBudget(ctx, r.CELLimits.ExpressionLimit, r.CELLimits.BudgetFactor)
 	rules := endpointpipeline.BuildRules(in.release.Spec.BackendRefs, resolved.backends, resolved.matches, resolved.statuses)
 	input := buildRenderInput(binding, in, md, resolved.backends, rules)
 	policies, err := networkPolicyManifests(binding, in, md, resolved.policyTargets)
@@ -264,7 +265,7 @@ func (r *Reconciler) getOrMark(
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.Pipeline == nil {
 		r.Pipeline = endpointpipeline.NewPipeline(
-			endpointpipeline.WithCostLimit(r.CELCostLimit),
+			endpointpipeline.WithLimits(r.CELLimits),
 			endpointpipeline.WithRenderTimeout(r.RenderTimeout),
 		)
 	}

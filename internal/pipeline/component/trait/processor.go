@@ -11,31 +11,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
+	"math"
 	"strings"
 
 	"github.com/openriti-platform/openriti/api/v1alpha1"
+	"github.com/openriti-platform/openriti/internal/limits"
 	"github.com/openriti-platform/openriti/internal/patch"
 	"github.com/openriti-platform/openriti/internal/pipeline/component/renderer"
 	"github.com/openriti-platform/openriti/internal/template"
 )
-
-// maxPatchOperations bounds the total number of rendered JSON Patch operations applied
-// across all target resources in one component render.
-//
-// forEach multiplies on both sides of a patch: a ComponentType can expand to hundreds of
-// resources, and a trait patch with its own forEach applies once per item to every matching
-// target, so items x targets grows as a product. That product is JSON-Patch work, not CEL
-// evaluation, so neither the per-expression cost limit nor the reconcile cost budget can see
-// it - each iteration renders the same cheap operations and then does unmetered work
-// proportional to the size of the resource it patches.
-//
-// The bound is per render because the counter lives on the Processor, which the component
-// pipeline builds fresh for each RenderComponent call, so every trait on a component draws
-// from the same allowance. Real samples measure in the tens of operations; 10,000 leaves
-// two orders of magnitude of headroom while capping the cross product well below the
-// million-application shape a hostile pair of forEach expressions can otherwise reach.
-const maxPatchOperations uint64 = 10_000
 
 // Processor handles trait creates and patches.
 //
@@ -45,7 +29,8 @@ const maxPatchOperations uint64 = 10_000
 type Processor struct {
 	templateEngine *template.Engine
 
-	patchOperations uint64
+	maxPatchOperations uint64
+	patchOperations    uint64
 }
 
 // TargetSpec describes how to locate a resource when applying patches.
@@ -57,10 +42,16 @@ type TargetSpec struct {
 	TargetPlane string
 }
 
-// NewProcessor creates a new trait processor.
-func NewProcessor(templateEngine *template.Engine) *Processor {
+// NewProcessor creates a new trait processor with an optional patch operations limit.
+// Zero or omitted selects limits.DefaultCELPatchLimit.
+func NewProcessor(templateEngine *template.Engine, patchLimit ...uint64) *Processor {
+	limit := limits.DefaultCELPatchLimit
+	if len(patchLimit) > 0 && patchLimit[0] > 0 {
+		limit = patchLimit[0]
+	}
 	return &Processor{
-		templateEngine: templateEngine,
+		templateEngine:     templateEngine,
+		maxPatchOperations: limit,
 	}
 }
 
@@ -123,12 +114,16 @@ func (p *Processor) ApplyTraitCreates(
 
 		// Handle forEach or single render
 		if createTemplate.ForEach != "" {
-			itemContexts, err := renderer.EvalForEach(ctx, p.templateEngine, createTemplate.ForEach, createTemplate.Var, traitContext)
+			itemContexts, err := p.templateEngine.RenderForEach(ctx, createTemplate.ForEach, createTemplate.Var, traitContext)
 			if err != nil {
 				return nil, fmt.Errorf("failed to evaluate forEach for %s: %w", createPath, err)
 			}
+			var templateData any
+			if err := json.Unmarshal(createTemplate.Template.Raw, &templateData); err != nil {
+				return nil, fmt.Errorf("failed to unmarshal create template for %s: %w", createPath, err)
+			}
 			for _, itemContext := range itemContexts {
-				rendered, err := p.renderSingleCreate(ctx, createTemplate, itemContext, createPath)
+				rendered, err := p.renderParsedCreate(ctx, createTemplate.TargetPlane, templateData, itemContext, createPath)
 				if err != nil {
 					return nil, err
 				}
@@ -157,7 +152,16 @@ func (p *Processor) renderSingleCreate(
 	if err := json.Unmarshal(create.Template.Raw, &templateData); err != nil {
 		return renderer.RenderedResource{}, fmt.Errorf("failed to unmarshal create template for %s: %w", path, err)
 	}
+	return p.renderParsedCreate(ctx, create.TargetPlane, templateData, celContext, path)
+}
 
+func (p *Processor) renderParsedCreate(
+	ctx context.Context,
+	targetPlane string,
+	templateData any,
+	celContext map[string]any,
+	path string,
+) (renderer.RenderedResource, error) {
 	rendered, err := p.templateEngine.Render(ctx, templateData, celContext)
 	if err != nil {
 		return renderer.RenderedResource{}, fmt.Errorf("failed to render create template for %s: %w", path, err)
@@ -176,7 +180,7 @@ func (p *Processor) renderSingleCreate(
 
 	return renderer.RenderedResource{
 		Resource:    cleaned,
-		TargetPlane: create.TargetPlane,
+		TargetPlane: targetPlane,
 	}, nil
 }
 
@@ -237,34 +241,17 @@ func (p *Processor) applyPatchWithForEach(
 	traitPatch v1alpha1.TraitPatch,
 	baseContext map[string]any,
 ) error {
-	// Evaluate the forEach expression to get the list of items
-	itemsRaw, err := p.templateEngine.Render(ctx, traitPatch.ForEach, baseContext)
+	// Evaluate the forEach expression to get per-iteration contexts
+	itemContexts, err := p.templateEngine.RenderForEach(ctx, traitPatch.ForEach, traitPatch.Var, baseContext)
 	if err != nil {
 		return fmt.Errorf("failed to evaluate forEach expression '%s' for trait %s patch #%d: %w", template.TruncateFragment(traitPatch.ForEach), traitName, patchIndex, err)
 	}
 
-	// Convert result to iterable items (supports arrays and maps)
-	items, err := renderer.ToIterableItems(ctx, itemsRaw)
-	if err != nil {
-		return fmt.Errorf("invalid forEach result for trait %s patch #%d: %w", traitName, patchIndex, err)
-	}
-
-	// Determine the variable name for each iteration (defaults to "item")
-	varName := traitPatch.Var
-	if varName == "" {
-		varName = "item"
-	}
-
-	// Iterate through each item
-	for i, item := range items {
-		// Shallow clone context for this iteration to avoid cross-iteration contamination.
-		// A shallow copy is sufficient because:
-		//   - We only add one new key (the loop variable)
-		//   - The template engine doesn't mutate map values (only reads them)
-		//   - We need isolation so one iteration's loop variable doesn't affect another
-		iterContext := maps.Clone(baseContext)
-		iterContext[varName] = item
-
+	// Iterate through each item context
+	for i, iterContext := range itemContexts {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("trait %s patch #%d forEach interrupted: %w", traitName, patchIndex, err)
+		}
 		// Apply patch operations with this iteration's context
 		if err := p.applyPatchOnce(ctx, resources, traitName, patchIndex, traitPatch, iterContext); err != nil {
 			return fmt.Errorf("forEach iteration %d failed: %w", i, err)
@@ -315,16 +302,16 @@ func (p *Processor) applyPatchOnce(
 		return nil
 	}
 
+	// Charge targets x operations BEFORE rendering patch operations with CEL so
+	// rejected batches do not waste CEL evaluations.
+	if err := p.chargePatchOperations(uint64(len(targets)), uint64(len(traitPatch.Operations))); err != nil {
+		return fmt.Errorf("trait %s patch #%d: %w", traitName, patchIndex, err)
+	}
+
 	// Render patch operations with CEL
 	renderedOps, err := p.renderOperations(ctx, traitPatch.Operations, celContext, traitName, patchIndex)
 	if err != nil {
 		return err
-	}
-
-	// Every patch application in this render funnels through the loop below. Charge each
-	// operation for every target before applying the batch.
-	if err := p.chargePatchOperations(uint64(len(targets)), uint64(len(renderedOps))); err != nil {
-		return fmt.Errorf("trait %s patch #%d: %w", traitName, patchIndex, err)
 	}
 
 	// Apply rendered operations to each target using the simple patch function
@@ -368,10 +355,20 @@ func (p *Processor) chargePatchOperations(targets, operations uint64) error {
 
 	// Divide rather than multiply: targets x operations is compared against what is left,
 	// so the check itself cannot overflow the counter it is protecting.
-	remaining := maxPatchOperations - p.patchOperations
+	limit := p.maxPatchOperations
+	if limit == 0 {
+		limit = limits.DefaultCELPatchLimit
+	}
+	remaining := limit - p.patchOperations
 	if targets > remaining/operations {
+		var attempted uint64
+		if targets > math.MaxUint64/operations || targets*operations > math.MaxUint64-p.patchOperations {
+			attempted = math.MaxUint64
+		} else {
+			attempted = p.patchOperations + targets*operations
+		}
 		return fmt.Errorf("%w: trait patches would apply %d operations in one render, exceeding the limit of %d",
-			template.ErrExpansionLimitExceeded, p.patchOperations+targets*operations, maxPatchOperations)
+			template.ErrExpansionLimitExceeded, attempted, limit)
 	}
 	p.patchOperations += targets * operations
 	return nil
@@ -450,12 +447,12 @@ func (p *Processor) renderOperations(
 		// Render the path (which may contain CEL expressions)
 		pathValue, err := p.templateEngine.Render(ctx, op.Path, celContext)
 		if err != nil {
-			return nil, fmt.Errorf("failed to render path '%s' for trait %s patch #%d operation #%d: %w", op.Path, traitName, patchIndex, i, err)
+			return nil, fmt.Errorf("failed to render path '%s' for trait %s patch #%d operation #%d: %w", template.TruncateFragment(op.Path), traitName, patchIndex, i, err)
 		}
 
 		pathStr, ok := pathValue.(string)
 		if !ok {
-			return nil, fmt.Errorf("path '%s' must evaluate to string for trait %s patch #%d operation #%d, got %T", op.Path, traitName, patchIndex, i, pathValue)
+			return nil, fmt.Errorf("path '%s' must evaluate to string for trait %s patch #%d operation #%d, got %T", template.TruncateFragment(op.Path), traitName, patchIndex, i, pathValue)
 		}
 
 		// Render the value (unless this is a remove operation)
@@ -594,25 +591,15 @@ func (p *Processor) collectRemovalsForEntry(
 		return p.collectRemovalsOnce(ctx, resources, traitName, removeIndex, remove, baseContext, toRemove)
 	}
 
-	itemsRaw, err := p.templateEngine.Render(ctx, remove.ForEach, baseContext)
+	itemContexts, err := p.templateEngine.RenderForEach(ctx, remove.ForEach, remove.Var, baseContext)
 	if err != nil {
 		return fmt.Errorf("failed to evaluate forEach expression '%s' for trait %s remove #%d: %w", template.TruncateFragment(remove.ForEach), traitName, removeIndex, err)
 	}
 
-	items, err := renderer.ToIterableItems(ctx, itemsRaw)
-	if err != nil {
-		return fmt.Errorf("invalid forEach result for trait %s remove #%d: %w", traitName, removeIndex, err)
-	}
-
-	varName := remove.Var
-	if varName == "" {
-		varName = "item"
-	}
-
-	for i, item := range items {
-		iterContext := maps.Clone(baseContext)
-		iterContext[varName] = item
-
+	for i, iterContext := range itemContexts {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("trait %s remove #%d forEach interrupted: %w", traitName, removeIndex, err)
+		}
 		if err := p.collectRemovalsOnce(ctx, resources, traitName, removeIndex, remove, iterContext, toRemove); err != nil {
 			return fmt.Errorf("forEach iteration %d failed: %w", i, err)
 		}

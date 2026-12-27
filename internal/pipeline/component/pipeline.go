@@ -24,6 +24,7 @@ import (
 
 	"github.com/openriti-platform/openriti/api/v1alpha1"
 	"github.com/openriti-platform/openriti/internal/labels"
+	"github.com/openriti-platform/openriti/internal/limits"
 	pipelinecontext "github.com/openriti-platform/openriti/internal/pipeline/component/context"
 	"github.com/openriti-platform/openriti/internal/pipeline/component/renderer"
 	"github.com/openriti-platform/openriti/internal/pipeline/component/trait"
@@ -54,12 +55,10 @@ const externalSecretsGroup = "external-secrets.io"
 // Option is a function that configures a Pipeline.
 type Option func(*Pipeline)
 
-// WithCostLimit sets the maximum accumulated cost for a single CEL expression
-// evaluated by this pipeline's template engine. Zero selects the engine's
-// built-in safe default; it never means unlimited.
-func WithCostLimit(limit uint64) Option {
+// WithLimits sets all configurable CEL execution limits for this pipeline.
+func WithLimits(cfg limits.CELExecutionLimits) Option {
 	return func(p *Pipeline) {
-		p.celCostLimit = limit
+		p.celLimits = cfg
 	}
 }
 
@@ -93,7 +92,7 @@ func NewPipeline(opts ...Option) *Pipeline {
 	if p.templateEngine == nil {
 		p.templateEngine = template.NewEngineWithOptions(
 			template.WithCELExtensions(pipelinecontext.CELExtensions()...),
-			template.WithCostLimit(p.celCostLimit),
+			template.WithLimits(p.celLimits),
 		)
 	}
 	return p
@@ -114,7 +113,7 @@ func (p *Pipeline) Render(ctx context.Context, input *RenderInput) (*RenderOutpu
 	ctx, cancel := template.WithRenderTimeout(ctx, p.renderTimeout)
 	defer cancel()
 
-	ctx = renderer.WithForEachBudget(ctx)
+	ctx = template.WithForEachBudget(ctx, p.celLimits.ForEachLimit)
 
 	// Validate input
 	if err := p.validateInput(input); err != nil {
@@ -212,7 +211,7 @@ func (p *Pipeline) Render(ctx context.Context, input *RenderInput) (*RenderOutpu
 	metadata.BaseResourceCount = len(renderedResources)
 
 	// Process traits
-	traitProcessor := trait.NewProcessor(p.templateEngine)
+	traitProcessor := trait.NewProcessor(p.templateEngine, p.celLimits.PatchLimit)
 
 	// Build trait map keyed by "Kind:Name" to support same-name Trait and ClusterTrait coexisting.
 	traitMap := make(map[string]*v1alpha1.Trait)

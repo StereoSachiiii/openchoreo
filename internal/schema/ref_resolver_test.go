@@ -769,3 +769,35 @@ func TestResolveRefs_RefInIfThenElse(t *testing.T) {
 		t.Fatalf("expected else type=string, got %v", elseSchema["type"])
 	}
 }
+
+func TestResolveRefs_RejectsExponentialDAGExpansion(t *testing.T) {
+	defs := map[string]any{
+		"d24": map[string]any{"type": "string"},
+	}
+	for i := 23; i >= 0; i-- {
+		nextRef := map[string]any{"$ref": fmt.Sprintf("#/$defs/d%d", i+1)}
+		nextRef2 := map[string]any{"$ref": fmt.Sprintf("#/$defs/d%d", i+1)}
+		defs[fmt.Sprintf("d%d", i)] = map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"a": nextRef,
+				"b": nextRef2,
+			},
+		}
+	}
+	schema := map[string]any{
+		"$defs": defs,
+		"type":  "object",
+		"properties": map[string]any{
+			"root": map[string]any{"$ref": "#/$defs/d0"},
+		},
+	}
+
+	_, err := ResolveRefs(schema)
+	if err == nil {
+		t.Fatal("expected exponential $ref DAG to be rejected")
+	}
+	if !strings.Contains(err.Error(), "exceeded maximum size") {
+		t.Fatalf("expected maximum size error, got: %v", err)
+	}
+}

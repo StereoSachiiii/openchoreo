@@ -58,7 +58,7 @@ func (r *Reconciler) renderAndEmit(
 	// render entry point. The budget is an inert context value - no deadline of its own -
 	// so it can ride the reconcile's own ctx: the pipeline derives the render deadline
 	// internally, and the CreateOrUpdate that follows is unaffected by either.
-	ctx = template.WithReconcileBudget(ctx, r.CELCostLimit)
+	ctx = template.WithReconcileBudget(ctx, r.CELLimits.ExpressionLimit, r.CELLimits.BudgetFactor)
 	output, err := r.Pipeline.Render(ctx, input)
 	if err != nil {
 		markSyncedFalse(binding, ReasonRenderingFailed,

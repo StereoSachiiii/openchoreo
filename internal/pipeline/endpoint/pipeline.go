@@ -25,6 +25,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 
 	"github.com/openriti-platform/openriti/api/v1alpha1"
+	"github.com/openriti-platform/openriti/internal/limits"
 	"github.com/openriti-platform/openriti/internal/pipeline/component/renderer"
 	"github.com/openriti-platform/openriti/internal/schema"
 	"github.com/openriti-platform/openriti/internal/template"
@@ -33,12 +34,10 @@ import (
 // Option is a function that configures a Pipeline.
 type Option func(*Pipeline)
 
-// WithCostLimit sets the maximum accumulated cost for a single CEL expression
-// evaluated by this pipeline's template engine. Zero selects the engine's
-// built-in safe default; it never means unlimited.
-func WithCostLimit(limit uint64) Option {
+// WithLimits sets all configurable CEL execution limits for this pipeline.
+func WithLimits(cfg limits.CELExecutionLimits) Option {
 	return func(p *Pipeline) {
-		p.celCostLimit = limit
+		p.celLimits = cfg
 	}
 }
 
@@ -61,7 +60,7 @@ func NewPipeline(opts ...Option) *Pipeline {
 	}
 	if p.templateEngine == nil {
 		p.templateEngine = template.NewEngineWithOptions(
-			template.WithCostLimit(p.celCostLimit),
+			template.WithLimits(p.celLimits),
 		)
 	}
 	return p
@@ -77,7 +76,7 @@ func (p *Pipeline) Render(ctx context.Context, input *RenderInput) (*RenderOutpu
 	ctx, cancel := template.WithRenderTimeout(ctx, p.renderTimeout)
 	defer cancel()
 
-	ctx = renderer.WithForEachBudget(ctx)
+	ctx = template.WithForEachBudget(ctx, p.celLimits.ForEachLimit)
 
 	if err := validateInput(input); err != nil {
 		return nil, err
@@ -138,14 +137,27 @@ func (p *Pipeline) expandForEach(
 	tmpl *v1alpha1.ResourceTemplate,
 	celContext map[string]any,
 ) ([]RenderedEntry, error) {
-	itemContexts, err := renderer.EvalForEach(ctx, p.templateEngine, tmpl.ForEach, tmpl.Var, celContext)
+	itemContexts, err := p.templateEngine.RenderForEach(ctx, tmpl.ForEach, tmpl.Var, celContext)
 	if err != nil {
 		return nil, fmt.Errorf("evaluate forEach for resource %q: %w", tmpl.ID, err)
+	}
+	if len(itemContexts) == 0 {
+		return []RenderedEntry{}, nil
+	}
+	if tmpl.Template == nil || len(tmpl.Template.Raw) == 0 {
+		return nil, fmt.Errorf("template is empty for resource %q", tmpl.ID)
+	}
+	var data any
+	if err := json.Unmarshal(tmpl.Template.Raw, &data); err != nil {
+		return nil, fmt.Errorf("unmarshal template for resource %q: %w", tmpl.ID, err)
 	}
 
 	entries := make([]RenderedEntry, 0, len(itemContexts))
 	for idx, itemCtx := range itemContexts {
-		object, err := p.renderSingleTemplate(ctx, tmpl, itemCtx)
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("forEach interrupted for resource %q: %w", tmpl.ID, err)
+		}
+		object, err := p.renderParsedTemplate(ctx, tmpl.ID, data, itemCtx)
 		if err != nil {
 			return nil, err
 		}
@@ -174,18 +186,27 @@ func (p *Pipeline) renderSingleTemplate(
 		return nil, fmt.Errorf("unmarshal template for resource %q: %w", tmpl.ID, err)
 	}
 
+	return p.renderParsedTemplate(ctx, tmpl.ID, data, celContext)
+}
+
+func (p *Pipeline) renderParsedTemplate(
+	ctx context.Context,
+	resourceID string,
+	data any,
+	celContext map[string]any,
+) (map[string]any, error) {
 	rendered, err := p.templateEngine.Render(ctx, data, celContext)
 	if err != nil {
-		return nil, fmt.Errorf("render template for resource %q: %w", tmpl.ID, err)
+		return nil, fmt.Errorf("render template for resource %q: %w", resourceID, err)
 	}
 
 	cleaned := template.RemoveOmittedFields(rendered)
 	object, ok := cleaned.(map[string]any)
 	if !ok {
-		return nil, fmt.Errorf("rendered template for resource %q is not a map (got %T)", tmpl.ID, cleaned)
+		return nil, fmt.Errorf("rendered template for resource %q is not a map (got %T)", resourceID, cleaned)
 	}
 
-	if err := validateRenderedManifest(object, tmpl.ID); err != nil {
+	if err := validateRenderedManifest(object, resourceID); err != nil {
 		return nil, err
 	}
 	return object, nil
@@ -262,6 +283,11 @@ func buildBaseContext(input *RenderInput) (map[string]any, error) {
 		rules = []Rule{}
 	}
 
+	gateway := input.Environment.Gateway
+	if gateway == nil {
+		gateway = &GatewayData{}
+	}
+
 	return structToMap(BaseContext{
 		Metadata:           md,
 		Parameters:         parameters,
@@ -271,7 +297,7 @@ func buildBaseContext(input *RenderInput) (map[string]any, error) {
 		Rules:              rules,
 		DataPlane:          input.DataPlane,
 		Environment:        input.Environment,
-		Gateway:            input.Environment.Gateway,
+		Gateway:            gateway,
 	})
 }
 

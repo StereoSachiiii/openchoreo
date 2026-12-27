@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/openriti-platform/openriti/internal/limits"
 )
 
 // hostileExpr is the denial-of-service proof of concept: 2,000 outer iterations each
@@ -56,13 +58,13 @@ func TestCostLimitDefaultsOnEveryConstructor(t *testing.T) {
 		engine *Engine
 	}{
 		{name: "NewEngine", engine: NewEngine()},
-		{name: "NewEngineWithOptions without WithCostLimit", engine: NewEngineWithOptions(DisableCache())},
-		{name: "WithCostLimit(0) selects the default", engine: NewEngineWithOptions(WithCostLimit(0))},
+		{name: "NewEngineWithOptions without WithLimits", engine: NewEngineWithOptions(DisableCache())},
+		{name: "WithLimits(0) selects the default", engine: NewEngineWithOptions(WithLimits(limits.CELExecutionLimits{}))},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if tt.engine.costLimit != defaultCELCostLimit {
-				t.Fatalf("expected cost limit %d, got %d", defaultCELCostLimit, tt.engine.costLimit)
+			if tt.engine.costLimit != limits.DefaultCELExpressionLimit {
+				t.Fatalf("expected cost limit %d, got %d", limits.DefaultCELExpressionLimit, tt.engine.costLimit)
 			}
 		})
 	}
@@ -73,8 +75,8 @@ func TestCostLimitDefaultsOnEveryConstructor(t *testing.T) {
 // typed sentinel rather than merely failing.
 func TestNewEngineWithOptionsDefaultsCostLimit(t *testing.T) {
 	e := NewEngineWithOptions(WithCELExtensions())
-	if e.costLimit != defaultCELCostLimit {
-		t.Fatalf("expected the default cost limit %d, got %d", defaultCELCostLimit, e.costLimit)
+	if e.costLimit != limits.DefaultCELExpressionLimit {
+		t.Fatalf("expected the default cost limit %d, got %d", limits.DefaultCELExpressionLimit, e.costLimit)
 	}
 	_, err := e.Render(t.Context(), hostileExpr, map[string]any{"spec": map[string]any{}})
 	if !errors.Is(err, ErrCostLimitExceeded) {
@@ -82,8 +84,8 @@ func TestNewEngineWithOptionsDefaultsCostLimit(t *testing.T) {
 	}
 }
 
-func TestWithCostLimitOverridesDefault(t *testing.T) {
-	e := NewEngineWithOptions(WithCostLimit(50))
+func TestWithLimitsOverridesDefault(t *testing.T) {
+	e := NewEngineWithOptions(WithLimits(limits.CELExecutionLimits{ExpressionLimit: 50}))
 	if e.costLimit != 50 {
 		t.Fatalf("expected cost limit 50, got %d", e.costLimit)
 	}
@@ -125,7 +127,7 @@ func TestBudgetIsChargedOnEveryEvaluationPath(t *testing.T) {
 	}
 	// A breach must report the cost it actually burned rather than being skipped, so the
 	// reconcile budget still sees the work an aborted evaluation did.
-	if burned := budget.Spent() - afterOmit; burned <= defaultCELCostLimit {
-		t.Fatalf("expected the breach to charge more than the limit %d, got %d", defaultCELCostLimit, burned)
+	if burned := budget.Spent() - afterOmit; burned <= limits.DefaultCELExpressionLimit {
+		t.Fatalf("expected the breach to charge more than the limit %d, got %d", limits.DefaultCELExpressionLimit, burned)
 	}
 }

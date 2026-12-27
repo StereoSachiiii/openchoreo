@@ -13,10 +13,10 @@ import (
 	"strings"
 	"time"
 
-	apiextschema "k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
 	"k8s.io/apimachinery/pkg/runtime"
 
 	"github.com/openriti-platform/openriti/api/v1alpha1"
+	"github.com/openriti-platform/openriti/internal/limits"
 	"github.com/openriti-platform/openriti/internal/schema"
 	"github.com/openriti-platform/openriti/internal/template"
 )
@@ -24,12 +24,10 @@ import (
 // Option is a function that configures a Pipeline.
 type Option func(*Pipeline)
 
-// WithCostLimit sets the maximum accumulated cost for a single CEL expression
-// evaluated by this pipeline's template engine. Zero selects the engine's
-// built-in safe default; it never means unlimited.
-func WithCostLimit(limit uint64) Option {
+// WithLimits sets all configurable CEL execution limits for this pipeline.
+func WithLimits(cfg limits.CELExecutionLimits) Option {
 	return func(p *Pipeline) {
-		p.celCostLimit = limit
+		p.celLimits = cfg
 	}
 }
 
@@ -54,7 +52,7 @@ func NewPipeline(opts ...Option) *Pipeline {
 	// benchmarking) is not silently overwritten here.
 	if p.templateEngine == nil {
 		p.templateEngine = template.NewEngineWithOptions(
-			template.WithCostLimit(p.celCostLimit),
+			template.WithLimits(p.celLimits),
 		)
 	}
 	return p
@@ -284,20 +282,22 @@ func (p *Pipeline) BuildCELContext(input *RenderInput) (map[string]any, error) {
 		"workflowplane": workflowplane,
 	}
 
-	// Inject resolved externalRefs as a container map accessible via externalRefs['id']
-	if len(input.Context.ExternalRefs) > 0 {
-		celContext["externalRefs"] = input.Context.ExternalRefs
+	// Always expose externalRefs (empty map when none resolved) so expressions like
+	// `'id' in externalRefs` compile at runtime just like in static validation.
+	externalRefs := input.Context.ExternalRefs
+	if externalRefs == nil {
+		externalRefs = map[string]any{}
 	}
+	celContext["externalRefs"] = externalRefs
 
 	return celContext, nil
 }
 
 // buildParameters builds the developer parameters with defaults applied from the Workflow schema.
 func (p *Pipeline) buildParameters(input *RenderInput) (map[string]any, error) {
-	// Build structural schema from Workflow for applying defaults
-	structural, err := p.buildStructuralSchema(input.Workflow)
+	structural, err := schema.ResolveSectionToStructural(input.Workflow.Spec.Parameters)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to build structural schema: %w", err)
 	}
 
 	// Extract developer parameters from WorkflowRun
@@ -306,21 +306,11 @@ func (p *Pipeline) buildParameters(input *RenderInput) (map[string]any, error) {
 		return nil, fmt.Errorf("failed to extract workflow run parameters: %w", err)
 	}
 
-	// Apply defaults from schema
 	if structural != nil {
 		return schema.ApplyDefaults(developerParams, structural), nil
 	}
 
 	return developerParams, nil
-}
-
-// buildStructuralSchema builds the structural schema from Workflow for applying defaults.
-func (p *Pipeline) buildStructuralSchema(wf *v1alpha1.Workflow) (*apiextschema.Structural, error) {
-	structural, err := schema.ResolveSectionToStructural(wf.Spec.Parameters)
-	if err != nil {
-		return nil, fmt.Errorf("failed to build structural schema: %w", err)
-	}
-	return structural, nil
 }
 
 // validateRenderedResource ensures the rendered resource has required Kubernetes fields.

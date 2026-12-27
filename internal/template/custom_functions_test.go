@@ -11,6 +11,8 @@ import (
 	"github.com/google/cel-go/common/types/ref"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/openriti-platform/openriti/internal/limits"
 )
 
 func TestOmitCELValue(t *testing.T) {
@@ -167,7 +169,7 @@ func TestGenerateK8sDNSLabel_InputTypes(t *testing.T) {
 }
 
 // TestListsRangeCeiling verifies the lowered lists.range guard: a range within
-// maxListsRangeSize still materializes, while a larger one is refused by cel-go
+// limits.DefaultCELListsRangeLimit still materializes, while a larger one is refused by cel-go
 // before any allocation.
 func TestListsRangeCeiling(t *testing.T) {
 	t.Parallel()
@@ -179,9 +181,65 @@ func TestListsRangeCeiling(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, got, 10)
 
-	oversized := fmt.Sprintf("${lists.range(%d)}", maxListsRangeSize*2)
+	oversized := fmt.Sprintf("${lists.range(%d)}", limits.DefaultCELListsRangeLimit*2)
 	_, err = e.Render(t.Context(), oversized, inputs)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "exceeds maximum allowed")
-	assert.Contains(t, err.Error(), fmt.Sprintf("(%d)", maxListsRangeSize))
+	assert.Contains(t, err.Error(), fmt.Sprintf("(%d)", limits.DefaultCELListsRangeLimit))
+}
+
+func TestCustomFunctions_EmptyNamePartsAndMergeSafety(t *testing.T) {
+	t.Parallel()
+
+	e := NewEngine()
+
+	t.Run("riti_generate_name and riti_dns_label return CEL error instead of divide-by-zero panic on empty inputs", func(t *testing.T) {
+		for _, expr := range []string{
+			`${riti_generate_name()}`,
+			`${riti_generate_name([])}`,
+			`${riti_dns_label()}`,
+			`${riti_dns_label([])}`,
+		} {
+			_, err := e.Render(t.Context(), expr, map[string]any{})
+			require.Error(t, err, "expr %s must error cleanly", expr)
+			assert.NotContains(t, err.Error(), "divide by zero")
+			assert.Contains(t, err.Error(), "requires at least one name part")
+		}
+	})
+
+	t.Run("riti_generate_name handles native Go []string", func(t *testing.T) {
+		got, err := e.Render(t.Context(), `${riti_generate_name(parts)}`, map[string]any{
+			"parts": []string{"app", "prod"},
+		})
+		require.NoError(t, err)
+		assert.Contains(t, got.(string), "app-prod")
+	})
+
+	t.Run("riti_merge preserves Go map[string]string and rejects non-string keys without panicking", func(t *testing.T) {
+		got, err := e.Render(t.Context(), `${riti_merge(labels, {"env": "prod"})}`, map[string]any{
+			"labels": map[string]string{"app": "demo"},
+		})
+		require.NoError(t, err)
+		m, ok := got.(map[string]any)
+		require.True(t, ok)
+		assert.Equal(t, "demo", m["app"])
+		assert.Equal(t, "prod", m["env"])
+
+		// Direct invocation with a non-string CEL map key must return an error, never panic.
+		badMap := types.NewDynamicMap(types.DefaultTypeAdapter, map[ref.Val]ref.Val{
+			types.Int(1): types.String("a"),
+		})
+		goodMap := types.NewDynamicMap(types.DefaultTypeAdapter, map[ref.Val]ref.Val{
+			types.String("b"): types.String("c"),
+		})
+		errVal := mergeMapFunction(badMap, goodMap)
+		require.True(t, types.IsError(errVal), "expected CEL error for non-string map key")
+		assert.Contains(t, errVal.Value().(error).Error(), "requires string map keys")
+
+		// Via Engine.Render with a mixed-key map literal (map<dyn, dyn>), which passes
+		// overload dispatch and enters mergeMapFunction.
+		_, err = e.Render(t.Context(), `${riti_merge({"a": 1, 2: "b"}, {"c": "d"})}`, map[string]any{})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "requires string map keys")
+	})
 }

@@ -120,6 +120,9 @@ func makeTraitContext(input *TraitContextInput, parameters, envConfigs map[strin
 	ctx.DataPlane = extractDataPlaneData(base.DataPlane)
 	ctx.Environment = extractEnvironmentData(base.Environment, base.DataPlane, base.DefaultNotificationChannel)
 	ctx.Gateway = ctx.Environment.Gateway
+	if ctx.Gateway == nil {
+		ctx.Gateway = &GatewayData{}
+	}
 	ctx.Workload = base.WorkloadData
 	ctx.Configurations = base.Configurations
 	ctx.Dependencies = newDependenciesContextData(base.Dependencies)

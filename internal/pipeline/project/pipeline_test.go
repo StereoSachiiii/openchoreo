@@ -4,6 +4,7 @@
 package projectpipeline
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
 
@@ -310,8 +311,9 @@ func TestRender_GatewayNilGuardFallsBack(t *testing.T) {
 						"kind":       "ConfigMap",
 						"metadata":   map[string]any{"name": "guarded"},
 						"data": map[string]any{
-							"egressHost":  "${has(environment.gateway) ? environment.gateway.egress.external.https.host : 'no-gateway'}",
-							"secretStore": "${has(dataplane.secretStore) ? dataplane.secretStore : 'no-store'}",
+							"egressHost":    "${has(environment.gateway) ? environment.gateway.egress.external.https.host : 'no-gateway'}",
+							"topLevelCheck": "${has(gateway.egress) ? gateway.egress.external.https.host : 'no-gateway'}",
+							"secretStore":   "${has(dataplane.secretStore) ? dataplane.secretStore : 'no-store'}",
 						},
 					}),
 				},
@@ -327,7 +329,38 @@ func TestRender_GatewayNilGuardFallsBack(t *testing.T) {
 
 	data := out.Entries[1].Object["data"].(map[string]any)
 	assert.Equal(t, "no-gateway", data["egressHost"])
+	assert.Equal(t, "no-gateway", data["topLevelCheck"])
 	assert.Equal(t, "no-store", data["secretStore"])
+}
+
+func TestRender_ForEachRespectsCancelledContext(t *testing.T) {
+	p := NewPipeline()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	input := &RenderInput{
+		ProjectTypeSpec: &v1alpha1.ProjectTypeSpec{
+			Resources: []v1alpha1.ResourceTemplate{
+				{
+					ID:      "allow-egress-cidr",
+					ForEach: "${environmentConfigs.allowedEgressCidrs}",
+					Var:     "cidr",
+					Template: rawExt(t, map[string]any{
+						"apiVersion": "networking.k8s.io/v1",
+						"kind":       "NetworkPolicy",
+						"metadata":   map[string]any{"name": "allow-egress-${cidr}"},
+					}),
+				},
+			},
+		},
+		EnvironmentConfigs: rawExt(t, map[string]any{
+			"allowedEgressCidrs": []any{"10.0.0.0/8"},
+		}),
+		Metadata: fixtureMetadata(),
+	}
+
+	_, err := p.Render(ctx, input)
+	require.ErrorIs(t, err, context.Canceled)
 }
 
 func TestBuildEnvironmentContext_EnvOverridesDataPlaneByLeaf(t *testing.T) {

@@ -68,6 +68,11 @@ func BuildComponentContext(input *ComponentContextInput) (*ComponentContext, err
 	ctx.DataPlane = extractDataPlaneData(input.DataPlane)
 	ctx.Environment = extractEnvironmentData(input.Environment, input.DataPlane, input.DefaultNotificationChannel)
 	ctx.Gateway = ctx.Environment.Gateway
+	if ctx.Gateway == nil {
+		// Always expose top-level "gateway" in the CEL map so expressions like has(gateway.ingress)
+		// compile at runtime even when no gateway is configured (matching static validation).
+		ctx.Gateway = &GatewayData{}
+	}
 
 	ctx.Metadata.ComponentLineName = releaseline.ComponentLineName(ctx.Metadata.ComponentName, ctx.Metadata.ReleaseLineName)
 	prefix := ctx.Metadata.ComponentLineName + "-" + input.Metadata.EnvironmentName

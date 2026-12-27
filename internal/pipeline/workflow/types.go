@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/openriti-platform/openriti/api/v1alpha1"
+	"github.com/openriti-platform/openriti/internal/limits"
 	"github.com/openriti-platform/openriti/internal/template"
 )
 
@@ -15,9 +16,9 @@ import (
 type Pipeline struct {
 	templateEngine *template.Engine
 
-	// celCostLimit bounds the accumulated cost of a single CEL expression.
-	// Zero selects the template engine's built-in default.
-	celCostLimit uint64
+	// celLimits configures CEL execution ceilings for this pipeline.
+	// Zero fields select the built-in defaults.
+	celLimits limits.CELExecutionLimits
 
 	// renderTimeout bounds the wall-clock duration of each public entry point on this
 	// pipeline. The deadline is derived per call, so a caller that renders more than once
@@ -91,5 +92,23 @@ type WorkflowContext struct {
 type WorkflowPlaneData struct {
 	// SecretStore is the name of the ESO ClusterSecretStore configured on the workflow plane.
 	// Exposed as ${workflowplane.secretStore}.
-	SecretStore string
+	SecretStore string `json:"secretStore,omitempty"`
+}
+
+// WorkflowMetadataContext represents the metadata object exposed to CEL as ${metadata.*}.
+type WorkflowMetadataContext struct {
+	Namespace       string            `json:"namespace"`
+	NamespaceName   string            `json:"namespaceName"`
+	WorkflowRunName string            `json:"workflowRunName"`
+	Labels          map[string]string `json:"labels"`
+}
+
+// WorkflowCELContext represents the root CEL evaluation context for Workflow templates.
+// Reflected by WorkflowCostAggregator via decltype.ExtractFields so the static cost
+// environment stays synchronized with BuildCELContext.
+type WorkflowCELContext struct {
+	Metadata      WorkflowMetadataContext `json:"metadata"`
+	WorkflowPlane WorkflowPlaneData       `json:"workflowplane"`
+	Parameters    map[string]any          `json:"parameters"`
+	ExternalRefs  map[string]any          `json:"externalRefs"`
 }

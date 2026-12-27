@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
@@ -26,6 +27,7 @@ import (
 	"github.com/openriti-platform/openriti/internal/cmdutil"
 	"github.com/openriti-platform/openriti/internal/controller"
 	argoproj "github.com/openriti-platform/openriti/internal/dataplane/kubernetes/types/argoproj.io/workflow/v1alpha1"
+	"github.com/openriti-platform/openriti/internal/limits"
 	workflowpipeline "github.com/openriti-platform/openriti/internal/pipeline/workflow"
 	"github.com/openriti-platform/openriti/internal/template"
 )
@@ -40,9 +42,9 @@ type Reconciler struct {
 	// This enables CEL environment caching across different workflow runs and reconciliations.
 	Pipeline *workflowpipeline.Pipeline
 
-	// CELCostLimit bounds the accumulated cost of a single CEL expression.
-	// Zero selects the template engine's built-in default.
-	CELCostLimit uint64
+	// CELLimits configures CEL execution ceilings for rendering.
+	// Zero fields select the built-in defaults.
+	CELLimits limits.CELExecutionLimits
 
 	// RenderTimeout bounds each rendering step of a reconcile separately, not the
 	// reconcile as a whole: a reconcile that renders more than once spends the
@@ -50,6 +52,16 @@ type Reconciler struct {
 	// pipeline at construction; this reconciler also applies it directly around the
 	// externalRef name evaluations, which run on the template engine, not the pipeline.
 	RenderTimeout time.Duration
+
+	externalRefEngineOnce sync.Once
+	externalRefEngine     *template.Engine
+}
+
+func (r *Reconciler) getExternalRefEngine() *template.Engine {
+	r.externalRefEngineOnce.Do(func() {
+		r.externalRefEngine = template.NewEngineWithOptions(template.WithLimits(r.CELLimits))
+	})
+	return r.externalRefEngine
 }
 
 // +kubebuilder:rbac:groups=openriti.dev,resources=workflowruns,verbs=get;list;watch;create;update;patch;delete
@@ -230,7 +242,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 	// those renders and the pipeline render below share a single pool. The budget is an
 	// inert context value carrying no deadline - each render derives its own - so it
 	// rides ctx and the cluster reads interleaved with rendering are unaffected.
-	ctx = template.WithReconcileBudget(ctx, r.CELCostLimit)
+	ctx = template.WithReconcileBudget(ctx, r.CELLimits.ExpressionLimit, r.CELLimits.BudgetFactor)
 
 	// Resolve externalRefs if declared in the Workflow spec.
 	if len(workflow.Spec.ExternalRefs) > 0 {
@@ -490,7 +502,7 @@ func (r *Reconciler) getWorkflowPlaneClient(workflowPlaneResult *controller.Work
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.Pipeline == nil {
 		r.Pipeline = workflowpipeline.NewPipeline(
-			workflowpipeline.WithCostLimit(r.CELCostLimit),
+			workflowpipeline.WithLimits(r.CELLimits),
 			workflowpipeline.WithRenderTimeout(r.RenderTimeout),
 		)
 	}

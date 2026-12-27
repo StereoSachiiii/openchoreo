@@ -292,7 +292,7 @@ func oversizedForEachList(t *testing.T) []any {
 		for i := range items {
 			items[i] = i
 		}
-		if _, err := renderer.ToIterableItems(t.Context(), items); err != nil {
+		if _, err := template.ToIterableItems(t.Context(), items); err != nil {
 			return items
 		}
 	}

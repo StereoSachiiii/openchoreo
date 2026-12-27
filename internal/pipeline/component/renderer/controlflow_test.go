@@ -135,7 +135,7 @@ func TestEvaluateValidationRules(t *testing.T) {
 func TestEvalForEach_EvalError(t *testing.T) {
 	engine := template.NewEngine()
 
-	_, err := EvalForEach(t.Context(), engine, "${nonexistent.list}", "item", map[string]any{})
+	_, err := engine.RenderForEach(t.Context(), "${nonexistent.list}", "item", map[string]any{})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "nonexistent")
 }
@@ -144,7 +144,7 @@ func TestEvalForEach_ConversionError(t *testing.T) {
 	engine := template.NewEngine()
 
 	// forEach expression evaluates to an integer, which is not iterable
-	_, err := EvalForEach(t.Context(), engine, "${parameters.count}", "item", map[string]any{
+	_, err := engine.RenderForEach(t.Context(), "${parameters.count}", "item", map[string]any{
 		"parameters": map[string]any{
 			"count": 42,
 		},
@@ -160,7 +160,7 @@ func TestEvalForEach_DefaultVarName(t *testing.T) {
 		"items": []any{"a", "b"},
 	}
 	// Pass empty varName to use the default "item"
-	contexts, err := EvalForEach(t.Context(), engine, "${items}", "", ctx)
+	contexts, err := engine.RenderForEach(t.Context(), "${items}", "", ctx)
 	require.NoError(t, err)
 	require.Len(t, contexts, 2)
 

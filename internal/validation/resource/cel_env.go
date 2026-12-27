@@ -12,6 +12,7 @@ import (
 	"k8s.io/apiextensions-apiserver/pkg/apiserver/schema/cel/model"
 	apiservercel "k8s.io/apiserver/pkg/cel"
 
+	"github.com/openriti-platform/openriti/internal/limits"
 	resourcepipeline "github.com/openriti-platform/openriti/internal/pipeline/resource"
 	"github.com/openriti-platform/openriti/internal/template"
 	"github.com/openriti-platform/openriti/internal/validation/component/decltype"
@@ -115,7 +116,7 @@ func extendEnvWithApplied(env *cel.Env) (*cel.Env, error) {
 // those are component-render-time concerns and have no meaning for resource
 // templates.
 func createBaseEnv() (*cel.Env, error) {
-	return cel.NewEnv(template.BaseCELExtensions()...)
+	return cel.NewEnv(template.BaseCELExtensions(limits.CELExecutionLimits{})...)
 }
 
 // schemaToTypeOrEmpty converts a structural schema to a DeclType, returning

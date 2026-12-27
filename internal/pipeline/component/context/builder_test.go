@@ -69,6 +69,7 @@ metadata:
 				"environmentConfigs": map[string]any{}, // No environmentConfigs schema defined
 				"dataplane":          map[string]any{},
 				"environment":        map[string]any{},
+				"gateway":            map[string]any{},
 				"metadata": map[string]any{
 					"name":               "test-component-dev-12345678",
 					"namespace":          "test-namespace",
@@ -170,6 +171,7 @@ spec:
 				},
 				"dataplane":   map[string]any{},
 				"environment": map[string]any{},
+				"gateway":     map[string]any{},
 				"metadata": map[string]any{
 					"name":               "test-component-dev-12345678",
 					"namespace":          "test-namespace",
@@ -271,6 +273,7 @@ metadata:
 				},
 				"dataplane":   map[string]any{},
 				"environment": map[string]any{},
+				"gateway":     map[string]any{},
 				"metadata": map[string]any{
 					"name":               "test-component-dev-12345678",
 					"namespace":          "test-namespace",
@@ -468,6 +471,7 @@ metadata:
 					"secretStore": "test-secret-store",
 				},
 				"environment": map[string]any{},
+				"gateway":     map[string]any{},
 				"metadata": map[string]any{
 					"name":               "test-component-dev-12345678",
 					"namespace":          "test-namespace",
@@ -579,6 +583,7 @@ spec:
 					"secretStore": "test-secret-store",
 				},
 				"environment": map[string]any{},
+				"gateway":     map[string]any{},
 				"metadata": map[string]any{
 					"name":               "test-component-dev-12345678",
 					"namespace":          "test-namespace",

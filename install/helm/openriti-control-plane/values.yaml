@@ -817,12 +817,45 @@ controllerManager:
     # @schema
     logLevel: ""
     # @schema
-    # type: integer
+    # type: ["integer", "null"]
     # minimum: 0
-    # description: Maximum accumulated cost for a single CEL template expression. This is the controller's own built-in default, stated here so the bound is visible rather than implied; 0 also selects it. Raising it weakens the guard proportionally - the per-reconcile cost budget is derived from it - so treat it as an escape hatch for a legitimate template, not a tuning knob.
+    # maximum: 9007199254740991
+    # description: Maximum accumulated cost for a single CEL template expression. Preserved from upstream (2000000); null omits the flag so the controller uses its built-in default (2000000) or CEL_COST_LIMIT env var, while 0 explicitly selects the built-in default (2000000). Raising it weakens the guard proportionally - the per-reconcile cost budget is derived from it - so treat it as an escape hatch for a legitimate template, not a tuning knob.
     # default: 2000000
     # @schema
     celCostLimit: 2000000
+    # @schema
+    # type: ["integer", "null"]
+    # minimum: 0
+    # maximum: 9007199254740991
+    # description: Multiplier scaling celCostLimit into the cumulative reconcile render budget; when null, the controller uses its built-in default (1) or CEL_BUDGET_FACTOR env var; 0 explicitly selects the built-in default.
+    # default: null
+    # @schema
+    celBudgetFactor: null
+    # @schema
+    # type: ["integer", "null"]
+    # minimum: 0
+    # maximum: 9007199254740991
+    # description: Maximum cumulative forEach expansions across a single render pass; when null, the controller uses its built-in default (10000) or CEL_FOREACH_LIMIT env var; 0 explicitly selects the built-in default.
+    # default: null
+    # @schema
+    celForEachLimit: null
+    # @schema
+    # type: ["integer", "null"]
+    # minimum: 0
+    # maximum: 9007199254740991
+    # description: Maximum cumulative trait JSON Patch operations applied across a single render pass; when null, the controller uses its built-in default (10000) or CEL_PATCH_LIMIT env var; 0 explicitly selects the built-in default.
+    # default: null
+    # @schema
+    celPatchLimit: null
+    # @schema
+    # type: ["integer", "null"]
+    # minimum: 0
+    # maximum: 9007199254740991
+    # description: Maximum slice size allowed in CEL lists.range(); when null, the controller uses its built-in default (10000) or CEL_LISTS_RANGE_LIMIT env var; 0 explicitly selects the built-in default.
+    # default: null
+    # @schema
+    celListsRangeLimit: null
     # @schema
     # type: string
     # description: Deadline for each rendering step of a reconcile (Go duration, e.g. "30s"), applied to every step separately - a reconcile that renders more than once (manifests, outputs, each readyWhen) may spend it at each. "0" disables the deadline; CEL cost limits remain the primary bound. Invalid or negative durations are rejected.

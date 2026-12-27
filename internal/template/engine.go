@@ -16,6 +16,8 @@ import (
 	"github.com/google/cel-go/common/types"
 	"github.com/google/cel-go/common/types/ref"
 	"github.com/google/cel-go/interpreter"
+
+	"github.com/openriti-platform/openriti/internal/limits"
 )
 
 // Engine evaluates CEL backed templates that can contain inline expressions, map keys, and nested structures.
@@ -23,6 +25,9 @@ type Engine struct {
 	cache                *EngineCache
 	celExtensions        []cel.EnvOption
 	costLimit            uint64
+	budgetFactor         uint64
+	forEachLimit         uint64
+	listsRangeLimit      int64
 	cacheDisabled        bool
 	programCacheDisabled bool
 }
@@ -59,12 +64,19 @@ func NewEngineWithOptions(opts ...EngineOption) *Engine {
 	return e
 }
 
-// applyCostDefaults installs the built-in cost limit unless a caller supplied one.
+// applyCostDefaults installs the built-in cost limits unless a caller supplied them.
 // Every engine is bounded: a zero limit selects the default, it never means "unlimited".
 func (e *Engine) applyCostDefaults() {
-	if e.costLimit == 0 {
-		e.costLimit = defaultCELCostLimit
-	}
+	resolved := (limits.CELExecutionLimits{
+		ExpressionLimit: e.costLimit,
+		BudgetFactor:    e.budgetFactor,
+		ForEachLimit:    e.forEachLimit,
+		ListsRangeLimit: e.listsRangeLimit,
+	}).Resolve()
+	e.costLimit = resolved.ExpressionLimit
+	e.budgetFactor = resolved.BudgetFactor
+	e.forEachLimit = resolved.ForEachLimit
+	e.listsRangeLimit = resolved.ListsRangeLimit
 }
 
 // WithCELExtensions adds custom CEL environment options to the engine.
@@ -406,18 +418,18 @@ func (e *Engine) evaluateCEL(rs *renderState, expression string, inputs map[stri
 		return nil, fmt.Errorf("CEL evaluation skipped for expression '%s': %w", TruncateFragment(expression), budgetErr)
 	}
 
-	env, err := e.getOrCreateEnv(inputs)
-	if err != nil {
-		return nil, fmt.Errorf("failed to build CEL environment: %w", err)
-	}
-
-	// Try to get compiled program from cache
+	// Try to get compiled program from cache before touching envCache.
 	envKey := envCacheKey(inputs)
 
 	var program cel.Program
 	if cached, ok := e.cache.GetProgram(envKey, expression); ok {
 		program = cached
 	} else {
+		env, err := e.getOrCreateEnv(inputs, envKey)
+		if err != nil {
+			return nil, fmt.Errorf("failed to build CEL environment: %w", err)
+		}
+
 		// Compile and cache the program
 		ast, issues := env.Compile(expression)
 		if issues != nil && issues.Err() != nil {
@@ -486,16 +498,14 @@ func (e *Engine) evaluateCEL(rs *renderState, expression string, inputs map[stri
 	return convertCELValue(result), nil
 }
 
-func (e *Engine) getOrCreateEnv(inputs map[string]any) (*cel.Env, error) {
-	cacheKey := envCacheKey(inputs)
-
+func (e *Engine) getOrCreateEnv(inputs map[string]any, cacheKey string) (*cel.Env, error) {
 	// Try to get from cache
 	if cached, ok := e.cache.GetEnv(cacheKey); ok {
 		return cached, nil
 	}
 
 	// Build new environment
-	env, err := buildEnv(inputs, e.celExtensions)
+	env, err := buildEnv(inputs, e.celExtensions, e.listsRangeLimit)
 	if err != nil {
 		return nil, err
 	}
@@ -507,8 +517,8 @@ func (e *Engine) getOrCreateEnv(inputs map[string]any) (*cel.Env, error) {
 
 // buildEnv wires up CEL with the helper surface area expected by our templating story so authors
 // can reuse common snippets like `omit`, `merge`, and `sanitizeK8sResourceName`.
-func buildEnv(inputs map[string]any, celExtensions []cel.EnvOption) (*cel.Env, error) {
-	envOptions := BaseCELExtensions()
+func buildEnv(inputs map[string]any, celExtensions []cel.EnvOption, listsRangeLimit int64) (*cel.Env, error) {
+	envOptions := BaseCELExtensions(limits.CELExecutionLimits{ListsRangeLimit: listsRangeLimit})
 
 	// Add variables for all inputs
 	for key := range inputs {

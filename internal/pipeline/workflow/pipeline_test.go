@@ -2241,3 +2241,37 @@ func TestRenderTimeoutOptionInterruptsRender(t *testing.T) {
 		t.Fatalf("a deadline is load-dependent and must not classify as terminal: %v", err)
 	}
 }
+
+func TestPipeline_Render_EmptyExternalRefsExposed(t *testing.T) {
+	input := &RenderInput{
+		WorkflowRun: &v1alpha1.WorkflowRun{
+			ObjectMeta: metav1.ObjectMeta{Name: "test-run", Namespace: "default"},
+			Spec: v1alpha1.WorkflowRunSpec{
+				Workflow: v1alpha1.WorkflowRunConfig{Name: "test-workflow"},
+			},
+		},
+		Workflow: &v1alpha1.Workflow{
+			ObjectMeta: metav1.ObjectMeta{Name: "test-workflow", Namespace: "default"},
+			Spec: v1alpha1.WorkflowSpec{
+				RunTemplate: mustRawExtension(t, map[string]interface{}{
+					"apiVersion": "v1",
+					"kind":       "ConfigMap",
+					"metadata":   map[string]interface{}{"name": "${metadata.workflowRunName}"},
+					"data": map[string]interface{}{
+						"hasOpt": "${'opt' in externalRefs ? 'yes' : 'no'}",
+					},
+				}),
+			},
+		},
+		Context: WorkflowContext{NamespaceName: "default", WorkflowRunName: "test-run"},
+	}
+
+	out, err := NewPipeline().Render(t.Context(), input)
+	if err != nil {
+		t.Fatalf("expected render with empty externalRefs to succeed, got: %v", err)
+	}
+	data := out.Resource["data"].(map[string]any)
+	if data["hasOpt"] != "no" {
+		t.Fatalf("expected hasOpt == 'no', got %v", data["hasOpt"])
+	}
+}

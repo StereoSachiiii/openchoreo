@@ -18,6 +18,7 @@ import (
 	"strings"
 
 	"github.com/openriti-platform/openriti/api/v1alpha1"
+	"github.com/openriti-platform/openriti/internal/limits"
 )
 
 // EndpointResource is one renderable route extracted from an endpoint's API
@@ -100,6 +101,10 @@ func Extract(epType v1alpha1.EndpointProtocol, schema *v1alpha1.Schema) ([]Endpo
 	}
 	if res == nil {
 		res = empty()
+	}
+	if int64(len(res)) > limits.MaxEndpointResourcesPerEp {
+		return empty(), fmt.Errorf("extracted %d endpoint resources exceeds maximum of %d; falling back to catch-all routing",
+			len(res), limits.MaxEndpointResourcesPerEp)
 	}
 	sortResources(res)
 	return res, nil

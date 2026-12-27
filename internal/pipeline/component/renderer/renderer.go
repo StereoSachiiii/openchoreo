@@ -105,14 +105,19 @@ func (r *Renderer) renderWithForEach(
 	tmpl v1alpha1.ResourceTemplate,
 	celContext map[string]any,
 ) ([]map[string]any, error) {
-	itemContexts, err := EvalForEach(ctx, r.templateEngine, tmpl.ForEach, tmpl.Var, celContext)
+	itemContexts, err := r.templateEngine.RenderForEach(ctx, tmpl.ForEach, tmpl.Var, celContext)
 	if err != nil {
 		return nil, fmt.Errorf("failed to evaluate forEach for resource %s: %w", tmpl.ID, err)
 	}
 
+	var templateData any
+	if err := json.Unmarshal(tmpl.Template.Raw, &templateData); err != nil {
+		return nil, fmt.Errorf("failed to unmarshal template for resource %s: %w", tmpl.ID, err)
+	}
+
 	resources := make([]map[string]any, 0, len(itemContexts))
 	for _, itemContext := range itemContexts {
-		rendered, err := r.renderSingleResource(ctx, tmpl, itemContext)
+		rendered, err := r.renderParsedResource(ctx, tmpl.ID, templateData, itemContext)
 		if err != nil {
 			return nil, err
 		}
@@ -140,27 +145,36 @@ func (r *Renderer) renderSingleResource(
 		return nil, fmt.Errorf("failed to unmarshal template for resource %s: %w", tmpl.ID, err)
 	}
 
+	return r.renderParsedResource(ctx, tmpl.ID, templateData, celContext)
+}
+
+func (r *Renderer) renderParsedResource(
+	ctx context.Context,
+	resourceID string,
+	templateData any,
+	celContext map[string]any,
+) (map[string]any, error) {
 	// Render template
 	rendered, err := r.templateEngine.Render(ctx, templateData, celContext)
 	if err != nil {
-		return nil, fmt.Errorf("failed to render template for resource %s: %w", tmpl.ID, err)
+		return nil, fmt.Errorf("failed to render template for resource %s: %w", resourceID, err)
 	}
 
 	// Ensure result is an object
 	resourceMap, ok := rendered.(map[string]any)
 	if !ok {
-		return nil, fmt.Errorf("template must render to object for resource %s, got %T", tmpl.ID, rendered)
+		return nil, fmt.Errorf("template must render to object for resource %s, got %T", resourceID, rendered)
 	}
 
 	// Remove omitted fields
 	cleanedAny := template.RemoveOmittedFields(resourceMap)
 	cleaned, ok := cleanedAny.(map[string]any)
 	if !ok {
-		return nil, fmt.Errorf("RemoveOmittedFields returned unexpected type %T for resource %s", cleanedAny, tmpl.ID)
+		return nil, fmt.Errorf("RemoveOmittedFields returned unexpected type %T for resource %s", cleanedAny, resourceID)
 	}
 
 	// Validate basic structure
-	if err := validateResource(cleaned, tmpl.ID); err != nil {
+	if err := validateResource(cleaned, resourceID); err != nil {
 		return nil, err
 	}
 

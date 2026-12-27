@@ -97,6 +97,9 @@ func buildK8sName(limit int, hashInput string, names []string) string {
 	// Calculate the maximum allowed length for the base name
 	// Subtract length for separators and hash
 	numberOfNames := len(cleanedNames)
+	if numberOfNames == 0 {
+		return hashString
+	}
 	numberOfSeparatorsInBaseName := numberOfNames - 1
 	totalSeparatorLength := len(separator) * numberOfSeparatorsInBaseName
 	// Separator before the hash

@@ -15,4 +15,5 @@ import "embed"
 //go:embed bases/openriti.dev_clusterworkflows.yaml
 //go:embed bases/openriti.dev_endpointtypes.yaml
 //go:embed bases/openriti.dev_clusterendpointtypes.yaml
+//go:embed bases/openriti.dev_workloads.yaml
 var FS embed.FS

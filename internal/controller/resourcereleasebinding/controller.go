@@ -30,6 +30,7 @@ import (
 	"github.com/openriti-platform/openriti/internal/controller/renderedrelease"
 	dpkubernetes "github.com/openriti-platform/openriti/internal/dataplane/kubernetes"
 	"github.com/openriti-platform/openriti/internal/labels"
+	"github.com/openriti-platform/openriti/internal/limits"
 	"github.com/openriti-platform/openriti/internal/localdevaddresses"
 	resourcepipeline "github.com/openriti-platform/openriti/internal/pipeline/resource"
 	"github.com/openriti-platform/openriti/internal/template"
@@ -47,9 +48,9 @@ type Reconciler struct {
 	// to keep them warm.
 	Pipeline *resourcepipeline.Pipeline
 
-	// CELCostLimit bounds the accumulated cost of a single CEL expression.
-	// Zero selects the template engine's built-in default.
-	CELCostLimit uint64
+	// CELLimits configures CEL execution ceilings for rendering.
+	// Zero fields select the built-in defaults.
+	CELLimits limits.CELExecutionLimits
 
 	// RenderTimeout bounds each rendering step of a reconcile separately, not the
 	// reconcile as a whole: a reconcile that renders more than once spends the
@@ -221,7 +222,7 @@ func (r *Reconciler) reconcile(ctx context.Context, old, binding *openritiv1alph
 	// resolution and every readyWhen evaluation draw from the same pool. The budget is an
 	// inert context value carrying no deadline, so it rides ctx from here on rather than
 	// needing a second context threaded to whatever renders.
-	ctx = template.WithReconcileBudget(ctx, r.CELCostLimit)
+	ctx = template.WithReconcileBudget(ctx, r.CELLimits.ExpressionLimit, r.CELLimits.BudgetFactor)
 
 	rr, err := r.renderAndEmit(ctx, binding, release, environment, dataPlane, resource, project, dataPlaneNamespace)
 	if err != nil {
@@ -518,7 +519,7 @@ func validateReleaseOwner(release *openritiv1alpha1.ResourceRelease, binding *op
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.Pipeline == nil {
 		r.Pipeline = resourcepipeline.NewPipeline(
-			resourcepipeline.WithCostLimit(r.CELCostLimit),
+			resourcepipeline.WithLimits(r.CELLimits),
 			resourcepipeline.WithRenderTimeout(r.RenderTimeout),
 		)
 	}

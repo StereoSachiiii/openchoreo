@@ -8,6 +8,7 @@ import (
 	"crypto/tls"
 	"flag"
 	"fmt"
+	"math"
 	"os"
 	"strconv"
 	"time"
@@ -72,6 +73,7 @@ import (
 	ciliumv2 "github.com/openriti-platform/openriti/internal/dataplane/kubernetes/types/cilium.io/v2"
 	esv1 "github.com/openriti-platform/openriti/internal/dataplane/kubernetes/types/externalsecrets/v1"
 	csisecretv1 "github.com/openriti-platform/openriti/internal/dataplane/kubernetes/types/secretstorecsi/v1"
+	"github.com/openriti-platform/openriti/internal/limits"
 	"github.com/openriti-platform/openriti/internal/version"
 	authzrolebindingwebhook "github.com/openriti-platform/openriti/internal/webhook/authzrolebinding"
 	clusterauthzrolebindingwebhook "github.com/openriti-platform/openriti/internal/webhook/clusterauthzrolebinding"
@@ -127,7 +129,7 @@ func setupControlPlaneControllers(
 	k8sClientMgr *kubernetesClient.KubeMultiClientManager,
 	clusterGatewayURL string,
 	gwTLS gatewayClient.TLSConfig,
-	celCostLimit uint64,
+	celLimits limits.CELExecutionLimits,
 	renderTimeout time.Duration,
 	secretRemoteKeys observabilityalertsnotificationchannel.RemoteKeyFormat,
 	referencedConfigRollout bool,
@@ -202,7 +204,7 @@ func setupControlPlaneControllers(
 		&projectreleasebinding.Reconciler{
 			Client:        c,
 			Scheme:        s,
-			CELCostLimit:  celCostLimit,
+			CELLimits:     celLimits,
 			RenderTimeout: renderTimeout,
 		},
 		&component.Reconciler{Client: c, Scheme: s},
@@ -221,7 +223,7 @@ func setupControlPlaneControllers(
 		&resourcereleasebinding.Reconciler{
 			Client:        c,
 			Scheme:        s,
-			CELCostLimit:  celCostLimit,
+			CELLimits:     celLimits,
 			RenderTimeout: renderTimeout,
 		},
 		// Endpoint family — templates (cluster-scoped before namespaced),
@@ -233,14 +235,14 @@ func setupControlPlaneControllers(
 		&endpointreleasebinding.Reconciler{
 			Client:        c,
 			Scheme:        s,
-			CELCostLimit:  celCostLimit,
+			CELLimits:     celLimits,
 			RenderTimeout: renderTimeout,
 		},
 		&releasebinding.Reconciler{
 			Client:                  c,
 			Scheme:                  s,
 			PlaneClientProvider:     planeClientProvider,
-			CELCostLimit:            celCostLimit,
+			CELLimits:               celLimits,
 			RenderTimeout:           renderTimeout,
 			ReferencedConfigRollout: referencedConfigRollout,
 		},
@@ -257,7 +259,7 @@ func setupControlPlaneControllers(
 			Client:              c,
 			Scheme:              s,
 			PlaneClientProvider: planeClientProvider,
-			CELCostLimit:        celCostLimit,
+			CELLimits:           celLimits,
 			RenderTimeout:       renderTimeout,
 		},
 		&workflowplane.Reconciler{
@@ -346,7 +348,8 @@ func main() {
 	var clusterGatewayInsecure bool
 	var deploymentPlane string
 	var maxConcurrentReconciles int
-	var celCostLimit uint64
+	var celLimits limits.CELExecutionLimits
+	var celListsRangeLimit uint64
 	var renderTimeout time.Duration
 	var secretRemoteKeyPrefix string
 	var secretRemoteKeySeparator string
@@ -358,6 +361,10 @@ func main() {
 	// A bad environment value fails startup even when the matching flag is also passed: the
 	// operator's intent is ambiguous, and guessing is what this rejects.
 	celCostLimitDefault, celCostLimitEnvErr := getEnvUint("CEL_COST_LIMIT", 0)
+	celBudgetFactorDefault, celBudgetFactorEnvErr := getEnvUint("CEL_BUDGET_FACTOR", 0)
+	celForEachLimitDefault, celForEachLimitEnvErr := getEnvUint("CEL_FOREACH_LIMIT", 0)
+	celPatchLimitDefault, celPatchLimitEnvErr := getEnvUint("CEL_PATCH_LIMIT", 0)
+	celListsRangeLimitDefault, celListsRangeLimitEnvErr := getEnvUint("CEL_LISTS_RANGE_LIMIT", 0)
 	renderTimeoutDefault, renderTimeoutEnvErr := getEnvDuration("RENDER_TIMEOUT", 0)
 	referencedConfigRolloutDefault, referencedConfigRolloutEnvErr := getEnvBoolStrict("REFERENCED_CONFIG_ROLLOUT", false)
 	rrStableIntervalDefault, rrStableIntervalEnvErr := getEnvDuration(
@@ -394,9 +401,21 @@ func main() {
 		"The deployment plane this manager should serve. Supported values: controlplane, observabilityplane")
 	flag.IntVar(&maxConcurrentReconciles, "max-concurrent-reconciles", 1,
 		"Max concurrent reconciles per controller (manager-wide).")
-	flag.Uint64Var(&celCostLimit, "cel-cost-limit", celCostLimitDefault,
+	flag.Uint64Var(&celLimits.ExpressionLimit, "cel-cost-limit", celCostLimitDefault,
 		"Maximum accumulated cost for a single CEL template expression. 0 uses the built-in safe default. "+
 			"Defaults to the CEL_COST_LIMIT environment variable when set.")
+	flag.Uint64Var(&celLimits.BudgetFactor, "cel-budget-factor", celBudgetFactorDefault,
+		"Multiplier scaling cel-cost-limit into the cumulative reconcile render budget. 0 uses the built-in default. "+
+			"Defaults to the CEL_BUDGET_FACTOR environment variable when set.")
+	flag.Uint64Var(&celLimits.ForEachLimit, "cel-foreach-limit", celForEachLimitDefault,
+		"Maximum cumulative forEach expansions across a single render pass. 0 uses the built-in safe default. "+
+			"Defaults to the CEL_FOREACH_LIMIT environment variable when set.")
+	flag.Uint64Var(&celLimits.PatchLimit, "cel-patch-limit", celPatchLimitDefault,
+		"Maximum cumulative trait JSON Patch operations applied across a single render pass. "+
+			"0 uses the built-in safe default. Defaults to the CEL_PATCH_LIMIT environment variable when set.")
+	flag.Uint64Var(&celListsRangeLimit, "cel-lists-range-limit", celListsRangeLimitDefault,
+		"Maximum slice size allowed in CEL lists.range(). 0 uses the built-in safe default. "+
+			"Defaults to the CEL_LISTS_RANGE_LIMIT environment variable when set.")
 	flag.DurationVar(&renderTimeout, "render-timeout", renderTimeoutDefault,
 		"Deadline for each rendering step of a reconcile, applied to every step separately. "+
 			"A reconcile that renders more than once (manifests, outputs, each readyWhen) may spend it at each. "+
@@ -434,10 +453,27 @@ func main() {
 		os.Exit(1)
 	}
 
-	if celCostLimitEnvErr != nil {
-		setupLog.Error(celCostLimitEnvErr, "invalid CEL_COST_LIMIT")
+	for _, envCheck := range []struct {
+		name string
+		err  error
+	}{
+		{"CEL_COST_LIMIT", celCostLimitEnvErr},
+		{"CEL_BUDGET_FACTOR", celBudgetFactorEnvErr},
+		{"CEL_FOREACH_LIMIT", celForEachLimitEnvErr},
+		{"CEL_PATCH_LIMIT", celPatchLimitEnvErr},
+		{"CEL_LISTS_RANGE_LIMIT", celListsRangeLimitEnvErr},
+	} {
+		if envCheck.err != nil {
+			setupLog.Error(envCheck.err, "invalid "+envCheck.name)
+			os.Exit(1)
+		}
+	}
+	if celListsRangeLimit > math.MaxInt64 {
+		setupLog.Error(nil, "CEL lists range limit exceeds int64", "limit", celListsRangeLimit)
 		os.Exit(1)
 	}
+	celLimits.ListsRangeLimit = int64(celListsRangeLimit)
+	celLimits = celLimits.Resolve()
 	if renderTimeoutEnvErr != nil {
 		setupLog.Error(renderTimeoutEnvErr, "invalid RENDER_TIMEOUT")
 		os.Exit(1)
@@ -573,7 +609,7 @@ func main() {
 			ClientCertFile:     clusterGatewayClientCert,
 			ClientKeyFile:      clusterGatewayClientKey,
 			InsecureSkipVerify: clusterGatewayInsecure,
-		}, celCostLimit, renderTimeout, observabilityalertsnotificationchannel.RemoteKeyFormat{
+		}, celLimits, renderTimeout, observabilityalertsnotificationchannel.RemoteKeyFormat{
 			Prefix:    secretRemoteKeyPrefix,
 			Separator: secretRemoteKeySeparator,
 		}, referencedConfigRollout, rrIntervals)

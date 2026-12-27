@@ -10,12 +10,14 @@ import (
 	"math"
 	"testing"
 	"time"
+
+	"github.com/openriti-platform/openriti/internal/limits"
 )
 
 // heavyExpr costs ~10,011 units: cheap enough to pass any realistic per-expression limit,
 // expensive enough that a handful of them exhaust a budget. lists.range is capped at
-// maxListsRangeSize, so the size is derived from that constant rather than hard-coded.
-var heavyExpr = fmt.Sprintf("${size(lists.range(%d))}", maxListsRangeSize-1)
+// limits.DefaultCELListsRangeLimit, so the size is derived from that constant rather than hard-coded.
+var heavyExpr = fmt.Sprintf("${size(lists.range(%d))}", limits.DefaultCELListsRangeLimit-1)
 
 // heavyExprCost is the measured cost of heavyExpr. Tests size their budgets from it so a
 // change to the CEL cost model surfaces as a clear failure here rather than a flaky one.
@@ -102,19 +104,20 @@ func TestCostBudgetIsScopedToItsContext(t *testing.T) {
 }
 
 // Callers that supply no budget still get one: a single Render is bounded by
-// costLimit x renderBudgetFactor, so many individually-legal expressions in one template
+// limits.ReconcileBudget(costLimit), so many individually-legal expressions in one template
 // cannot add up to unbounded work.
 func TestRenderFallbackBudgetBoundsASingleRender(t *testing.T) {
 	const limit uint64 = 50_000
-	e := NewEngineWithOptions(WithCostLimit(limit))
-	if got := e.renderBudgetDefault(); got != limit*renderBudgetFactor {
-		t.Fatalf("expected fallback budget %d, got %d", limit*renderBudgetFactor, got)
+	e := NewEngineWithOptions(WithLimits(limits.CELExecutionLimits{ExpressionLimit: limit}))
+	wantBudget := limits.ReconcileBudget(limit, 0)
+	if got := e.renderBudgetDefault(); got != wantBudget {
+		t.Fatalf("expected fallback budget %d, got %d", wantBudget, got)
 	}
 
-	// Six heavy values total ~60k against a 50k budget, while each one stays under the
+	// 26 heavy values total ~260k against a 250k fallback budget, while each one stays under the
 	// 50k per-expression limit - only the accumulation can fail this render.
-	data := make(map[string]any, 6)
-	for i := range 6 {
+	data := make(map[string]any, 26)
+	for i := range 26 {
 		data[fmt.Sprintf("field%d", i)] = heavyExpr
 	}
 
@@ -148,7 +151,7 @@ func TestBudgetBreachMessageIsDeterministic(t *testing.T) {
 		ctx := WithCostBudget(t.Context(), NewCostBudget(heavyExprCost*5/2))
 		data := make(map[string]any, 6)
 		for i := range 6 {
-			data[fmt.Sprintf("field%d", i)] = fmt.Sprintf("${size(lists.range(%d))}", maxListsRangeSize-1-int64(i))
+			data[fmt.Sprintf("field%d", i)] = fmt.Sprintf("${size(lists.range(%d))}", limits.DefaultCELListsRangeLimit-1-int64(i))
 		}
 		_, err := e.Render(ctx, data, emptyInputs())
 		if !errors.Is(err, ErrCostBudgetExceeded) {
@@ -171,7 +174,7 @@ func TestDynamicMapKeysChargeTheBudget(t *testing.T) {
 	e := NewEngine()
 	ctx := WithCostBudget(t.Context(), NewCostBudget(100))
 	data := map[string]any{
-		fmt.Sprintf("${'key' + string(size(lists.range(%d)))}", maxListsRangeSize-1): "value",
+		fmt.Sprintf("${'key' + string(size(lists.range(%d)))}", limits.DefaultCELListsRangeLimit-1): "value",
 	}
 
 	_, err := e.Render(ctx, data, emptyInputs())
@@ -187,7 +190,7 @@ func TestCostLimitBreachTakesPrecedenceOverBudget(t *testing.T) {
 	// renderBudgetFactor at 1 every per-expression breach is also a budget breach, so the
 	// two errors compete on exactly the expression an operator most needs named.
 	const limit uint64 = 50_000
-	e := NewEngineWithOptions(WithCostLimit(limit))
+	e := NewEngineWithOptions(WithLimits(limits.CELExecutionLimits{ExpressionLimit: limit}))
 	budget := NewCostBudget(limit)
 	ctx := WithCostBudget(t.Context(), budget)
 
@@ -275,7 +278,7 @@ func TestRenderAcceptsNilContext(t *testing.T) {
 func TestHeavyExprCostIsStable(t *testing.T) {
 	budget := NewCostBudget(0)
 	ctx := WithCostBudget(t.Context(), budget)
-	e := NewEngineWithOptions(WithCostLimit(1 << 40))
+	e := NewEngineWithOptions(WithLimits(limits.CELExecutionLimits{ExpressionLimit: 1 << 40}))
 	if _, err := e.Render(ctx, heavyExpr, emptyInputs()); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

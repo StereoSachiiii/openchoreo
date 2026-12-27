@@ -318,3 +318,44 @@ func TestRender_RulesDefaultToEmpty(t *testing.T) {
 	require.NoError(t, err)
 	assert.EqualValues(t, 0, out.Entries[0].Object["data"].(map[string]any)["count"])
 }
+
+func TestRender_GatewayPresentWhenNilAndForEachRespectsCancellation(t *testing.T) {
+	input := sampleInput(t)
+	input.Environment.Gateway = nil
+	input.EndpointTypeSpec = &v1alpha1.EndpointTypeSpec{
+		Resources: []v1alpha1.ResourceTemplate{{
+			ID: "gateway-probe",
+			Template: rawExt(t, map[string]any{
+				"apiVersion": "v1",
+				"kind":       "ConfigMap",
+				"metadata":   map[string]any{"name": "${metadata.name}"},
+				"data": map[string]any{
+					"hasIngress": "${has(gateway.ingress)}",
+				},
+			}),
+		}},
+	}
+
+	out, err := NewPipeline().Render(context.Background(), input)
+	require.NoError(t, err)
+	assert.Equal(t, false, out.Entries[0].Object["data"].(map[string]any)["hasIngress"])
+
+	// Cancelled context interrupts forEach expansion.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	forEachInput := sampleInput(t)
+	forEachInput.EndpointTypeSpec = &v1alpha1.EndpointTypeSpec{
+		Resources: []v1alpha1.ResourceTemplate{{
+			ID:      "per-backend",
+			ForEach: "${backends}",
+			Var:     "backend",
+			Template: rawExt(t, map[string]any{
+				"apiVersion": "v1",
+				"kind":       "ConfigMap",
+				"metadata":   map[string]any{"name": "${backend.name}"},
+			}),
+		}},
+	}
+	_, err = NewPipeline().Render(ctx, forEachInput)
+	require.ErrorIs(t, err, context.Canceled)
+}

@@ -11,6 +11,7 @@ import (
 	"k8s.io/apiextensions-apiserver/pkg/apiserver/schema/cel/model"
 	apiservercel "k8s.io/apiserver/pkg/cel"
 
+	"github.com/openriti-platform/openriti/internal/limits"
 	"github.com/openriti-platform/openriti/internal/pipeline/component/context"
 	endpointpipeline "github.com/openriti-platform/openriti/internal/pipeline/endpoint"
 	"github.com/openriti-platform/openriti/internal/template"
@@ -58,7 +59,7 @@ func buildTraitCELEnv(opts SchemaOptions) (*cel.Env, *apiservercel.DeclTypeProvi
 // (workload.*, configurations.*, ...) are not available when an EndpointType
 // renders, so accepting them here would let through templates that fail later.
 func buildEndpointCELEnv(opts SchemaOptions) (*cel.Env, *apiservercel.DeclTypeProvider, error) {
-	baseEnv, err := cel.NewEnv(template.BaseCELExtensions()...)
+	baseEnv, err := cel.NewEnv(template.BaseCELExtensions(limits.CELExecutionLimits{})...)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -116,7 +117,7 @@ func buildCELEnvOn(
 
 // createBaseEnv creates the base CEL environment with standard extensions.
 func createBaseEnv() (*cel.Env, error) {
-	baseEnvOpts := template.BaseCELExtensions()
+	baseEnvOpts := template.BaseCELExtensions(limits.CELExecutionLimits{})
 	baseEnvOpts = append(baseEnvOpts, context.CELExtensions()...)
 	return cel.NewEnv(baseEnvOpts...)
 }

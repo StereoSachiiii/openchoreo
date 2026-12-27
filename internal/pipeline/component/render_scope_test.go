@@ -13,6 +13,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/openriti-platform/openriti/api/v1alpha1"
+	"github.com/openriti-platform/openriti/internal/limits"
 	"github.com/openriti-platform/openriti/internal/template"
 )
 
@@ -61,7 +62,7 @@ func renderWithCostLimit(t *testing.T, limit uint64, componentTypeYAML, componen
 		DataPlane:     &v1alpha1.DataPlane{},
 		Metadata:      postRenderTestMetadata(),
 	}
-	_, err := NewPipeline(WithCostLimit(limit)).Render(t.Context(), input)
+	_, err := NewPipeline(WithLimits(limits.CELExecutionLimits{ExpressionLimit: limit})).Render(t.Context(), input)
 	return err
 }
 

@@ -11,7 +11,10 @@ import (
 	"github.com/openriti-platform/openriti/internal/clone"
 )
 
-const maxRefDepth = 64
+const (
+	maxRefDepth         = 64
+	maxRefExpandedNodes = 20_000
+)
 
 // ResolveRefs inlines all $ref references in a JSON Schema so that downstream code
 // never sees $ref. Supports both $defs (JSON Schema 2020-12) and definitions (Draft 4/7).
@@ -24,18 +27,19 @@ func ResolveRefs(schema map[string]any) (map[string]any, error) {
 	}
 
 	result := clone.DeepCopyMap(schema)
+	expandedNodes := 0
 
 	defs := extractDefs(result)
 	if len(defs) == 0 {
 		// No definitions — still walk tree to reject any $ref usage
-		resolved, err := resolveNode(result, nil, nil, 0)
+		resolved, err := resolveNode(result, nil, nil, 0, &expandedNodes)
 		if err != nil {
 			return nil, err
 		}
 		return resolved.(map[string]any), nil
 	}
 
-	resolved, err := resolveNode(result, defs, nil, 0)
+	resolved, err := resolveNode(result, defs, nil, 0, &expandedNodes)
 	if err != nil {
 		return nil, err
 	}
@@ -55,9 +59,14 @@ func extractDefs(schema map[string]any) map[string]any {
 
 // resolveNode recursively walks a schema node, resolving any $ref encountered.
 // visiting tracks the ref resolution stack to detect cycles.
-func resolveNode(node any, defs map[string]any, visiting []string, depth int) (any, error) {
+// expandedNodes bounds total visited/inlined nodes to prevent exponential $ref DAG DoS.
+func resolveNode(node any, defs map[string]any, visiting []string, depth int, expandedNodes *int) (any, error) {
 	if depth > maxRefDepth {
 		return nil, fmt.Errorf("$ref resolution exceeded maximum depth of %d", maxRefDepth)
+	}
+	*expandedNodes++
+	if *expandedNodes > maxRefExpandedNodes {
+		return nil, fmt.Errorf("$ref expansion exceeded maximum size of %d schema nodes", maxRefExpandedNodes)
 	}
 
 	obj, ok := node.(map[string]any)
@@ -66,7 +75,7 @@ func resolveNode(node any, defs map[string]any, visiting []string, depth int) (a
 		if arr, ok := node.([]any); ok {
 			resolved := make([]any, len(arr))
 			for i, item := range arr {
-				r, err := resolveNode(item, defs, visiting, depth+1)
+				r, err := resolveNode(item, defs, visiting, depth+1, expandedNodes)
 				if err != nil {
 					return nil, err
 				}
@@ -84,7 +93,7 @@ func resolveNode(node any, defs map[string]any, visiting []string, depth int) (a
 			return nil, fmt.Errorf("$ref must be a string, got %T", ref)
 		}
 
-		resolved, err := resolveRef(refStr, obj, defs, visiting, depth)
+		resolved, err := resolveRef(refStr, obj, defs, visiting, depth, expandedNodes)
 		if err != nil {
 			return nil, err
 		}
@@ -97,7 +106,7 @@ func resolveNode(node any, defs map[string]any, visiting []string, depth int) (a
 		if !exists {
 			continue
 		}
-		resolved, err := resolveNode(val, defs, visiting, depth+1)
+		resolved, err := resolveNode(val, defs, visiting, depth+1, expandedNodes)
 		if err != nil {
 			return nil, err
 		}
@@ -107,7 +116,7 @@ func resolveNode(node any, defs map[string]any, visiting []string, depth int) (a
 	// Walk properties
 	if props, ok := obj["properties"].(map[string]any); ok {
 		for k, v := range props {
-			resolved, err := resolveNode(v, defs, visiting, depth+1)
+			resolved, err := resolveNode(v, defs, visiting, depth+1, expandedNodes)
 			if err != nil {
 				return nil, err
 			}
@@ -118,7 +127,7 @@ func resolveNode(node any, defs map[string]any, visiting []string, depth int) (a
 	// Walk patternProperties
 	if pp, ok := obj["patternProperties"].(map[string]any); ok {
 		for k, v := range pp {
-			resolved, err := resolveNode(v, defs, visiting, depth+1)
+			resolved, err := resolveNode(v, defs, visiting, depth+1, expandedNodes)
 			if err != nil {
 				return nil, err
 			}
@@ -139,7 +148,7 @@ func schemaKeywords() []string {
 }
 
 // resolveRef resolves a single $ref, handling sibling keys and cycle detection.
-func resolveRef(ref string, node map[string]any, defs map[string]any, visiting []string, depth int) (any, error) {
+func resolveRef(ref string, node map[string]any, defs map[string]any, visiting []string, depth int, expandedNodes *int) (any, error) {
 	// Reject remote/URL refs
 	if strings.HasPrefix(ref, "http://") || strings.HasPrefix(ref, "https://") {
 		return nil, fmt.Errorf("only local $ref supported, got %q", ref)
@@ -179,7 +188,7 @@ func resolveRef(ref string, node map[string]any, defs map[string]any, visiting [
 	copy(newVisiting, visiting)
 	newVisiting[len(visiting)] = defName
 
-	resolvedNode, err := resolveNode(resolved, defs, newVisiting, depth+1)
+	resolvedNode, err := resolveNode(resolved, defs, newVisiting, depth+1, expandedNodes)
 	if err != nil {
 		return nil, err
 	}
@@ -194,7 +203,7 @@ func resolveRef(ref string, node map[string]any, defs map[string]any, visiting [
 		for k, v := range siblings {
 			resolved[k] = v
 		}
-		merged, err := resolveNode(resolved, defs, visiting, depth+1)
+		merged, err := resolveNode(resolved, defs, visiting, depth+1, expandedNodes)
 		if err != nil {
 			return nil, err
 		}

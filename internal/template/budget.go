@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"math"
 	"sync"
+
+	"github.com/openriti-platform/openriti/internal/limits"
 )
 
 // CostBudget accumulates the CEL evaluation cost spent across every Render that shares it.
@@ -112,20 +114,6 @@ func (b *CostBudget) breachError() error {
 	return fmt.Errorf("%w (budget %d)", ErrCostBudgetExceeded, b.budget)
 }
 
-// reconcileBudget returns the cumulative render budget for one reconcile, given the
-// per-expression cost limit the reconciler was configured with. A zero limit resolves to
-// the same built-in default the engine applies, so a reconciler that leaves the limit
-// unset still gets a budget consistent with the engine's own bound.
-//
-// It is unexported so the sizing arithmetic stays beside renderBudgetFactor: callers seed
-// a budget through WithReconcileBudget and never handle the number themselves.
-func reconcileBudget(costLimit uint64) uint64 {
-	if costLimit == 0 {
-		costLimit = defaultCELCostLimit
-	}
-	return costLimit * renderBudgetFactor
-}
-
 type budgetKey struct{}
 
 // WithCostBudget attaches a cost budget to the context so every Render performed under it
@@ -135,15 +123,15 @@ func WithCostBudget(ctx context.Context, b *CostBudget) context.Context {
 }
 
 // WithReconcileBudget returns a context carrying a fresh cost budget sized for one
-// reconcile, derived from the reconciler's configured per-expression cost limit (zero
-// selects the built-in default). Every Render performed under the returned context draws
-// from the same pool, so work split across many expressions is bounded in total.
+// reconcile, derived from the reconciler's configured per-expression cost limit and budget
+// factor (zeros select the built-in defaults). Every Render performed under the returned context
+// draws from the same pool, so work split across many expressions is bounded in total.
 //
 // The budget is a plain context value with no deadline: attaching it does not affect the
 // API calls a reconcile interleaves with rendering. Deadlines come from WithRenderTimeout,
 // which each render entry point applies to itself.
-func WithReconcileBudget(ctx context.Context, costLimit uint64) context.Context {
-	return WithCostBudget(ctx, NewCostBudget(reconcileBudget(costLimit)))
+func WithReconcileBudget(ctx context.Context, exprLimit, factor uint64) context.Context {
+	return WithCostBudget(ctx, NewCostBudget(limits.ReconcileBudget(exprLimit, factor)))
 }
 
 // CostBudgetFrom returns the budget carried by the context, or nil when there is none.

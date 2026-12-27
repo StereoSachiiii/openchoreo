@@ -35,6 +35,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 
 	"github.com/openriti-platform/openriti/api/v1alpha1"
+	"github.com/openriti-platform/openriti/internal/limits"
 	"github.com/openriti-platform/openriti/internal/schema"
 	"github.com/openriti-platform/openriti/internal/template"
 )
@@ -42,12 +43,10 @@ import (
 // Option is a function that configures a Pipeline.
 type Option func(*Pipeline)
 
-// WithCostLimit sets the maximum accumulated cost for a single CEL expression
-// evaluated by this pipeline's template engine. Zero selects the engine's
-// built-in safe default; it never means unlimited.
-func WithCostLimit(limit uint64) Option {
+// WithLimits sets all configurable CEL execution limits for this pipeline.
+func WithLimits(cfg limits.CELExecutionLimits) Option {
 	return func(p *Pipeline) {
-		p.celCostLimit = limit
+		p.celLimits = cfg
 	}
 }
 
@@ -74,7 +73,7 @@ func NewPipeline(opts ...Option) *Pipeline {
 	// benchmarking) is not silently overwritten here.
 	if p.templateEngine == nil {
 		p.templateEngine = template.NewEngineWithOptions(
-			template.WithCostLimit(p.celCostLimit),
+			template.WithLimits(p.celLimits),
 		)
 	}
 	return p
@@ -439,7 +438,14 @@ func extractAndDefault(raw *runtime.RawExtension, section *v1alpha1.SchemaSectio
 	if err != nil {
 		return nil, err
 	}
-	return applySchemaDefaults(target, section)
+	structural, err := schema.ResolveSectionToStructural(section)
+	if err != nil {
+		return nil, err
+	}
+	if structural == nil {
+		return target, nil
+	}
+	return schema.ApplyDefaults(target, structural), nil
 }
 
 // unmarshalRaw decodes a RawExtension into a map. Empty input yields an
@@ -471,24 +477,6 @@ func withApplied(base map[string]any, observed map[string]map[string]any) map[st
 	}
 	ctx["applied"] = applied
 	return ctx
-}
-
-// applySchemaDefaults overlays schema defaults onto target. Returns target
-// unchanged when the section is nil/empty (no schema to consult). Resolves
-// the structural schema once per call; callers are expected to be in the
-// hot path of a single render.
-func applySchemaDefaults(target map[string]any, section *v1alpha1.SchemaSection) (map[string]any, error) {
-	if target == nil {
-		target = map[string]any{}
-	}
-	structural, err := schema.ResolveSectionToStructural(section)
-	if err != nil {
-		return nil, err
-	}
-	if structural == nil {
-		return target, nil
-	}
-	return schema.ApplyDefaults(target, structural), nil
 }
 
 // structToMap converts typed Go structs to map[string]any for CEL evaluation

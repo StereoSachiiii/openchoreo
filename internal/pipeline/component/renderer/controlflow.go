@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 
 	"github.com/openriti-platform/openriti/api/v1alpha1"
 	"github.com/openriti-platform/openriti/internal/template"
@@ -35,47 +34,6 @@ func ShouldInclude(ctx context.Context, engine *template.Engine, includeWhen str
 		return false, fmt.Errorf("includeWhen must evaluate to boolean, got %T", result)
 	}
 	return boolResult, nil
-}
-
-// EvalForEach evaluates a forEach CEL expression and returns contexts for each item.
-//
-// The forEach expression must evaluate to an array or map:
-//   - Arrays: each element becomes an item
-//   - Maps: converted to sorted slice of {key, value} entries for deterministic order
-//
-// For each item, a shallow clone of the context is created with the loop variable added.
-// Shallow cloning is safe because the template engine only reads from the context.
-//
-// If varName is empty, "item" is used as the default variable name.
-// Returns error if forEach evaluation fails or conversion fails.
-func EvalForEach(
-	ctx context.Context,
-	engine *template.Engine,
-	forEach string,
-	varName string,
-	celContext map[string]any,
-) ([]map[string]any, error) {
-	result, err := engine.Render(ctx, forEach, celContext)
-	if err != nil {
-		return nil, err
-	}
-
-	items, err := ToIterableItems(ctx, result)
-	if err != nil {
-		return nil, err
-	}
-
-	if varName == "" {
-		varName = "item"
-	}
-
-	contexts := make([]map[string]any, len(items))
-	for i, item := range items {
-		itemContext := maps.Clone(celContext)
-		itemContext[varName] = item
-		contexts[i] = itemContext
-	}
-	return contexts, nil
 }
 
 // EvaluateValidationRules evaluates a list of CEL-based validation rules against the given context.

@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/openriti-platform/openriti/internal/limits"
 )
 
 // observedCost renders one expression with an effectively unlimited cost limit and reports
@@ -17,7 +19,7 @@ func observedCost(t *testing.T, expr string, inputs map[string]any) uint64 {
 	t.Helper()
 	budget := NewCostBudget(0)
 	ctx := WithCostBudget(t.Context(), budget)
-	e := NewEngineWithOptions(WithCostLimit(1 << 40))
+	e := NewEngineWithOptions(WithLimits(limits.CELExecutionLimits{ExpressionLimit: 1 << 40}))
 	if _, err := e.Render(ctx, expr, inputs); err != nil {
 		t.Fatalf("render of %q failed: %v", expr, err)
 	}
@@ -57,9 +59,37 @@ func TestCustomFunctionCostGrowsWithInputSize(t *testing.T) {
 			},
 		},
 		{
+			name: "riti_generate_name multi-arg direct overload",
+			expr: "${riti_generate_name(payload, payload)}",
+			build: func(size int) map[string]any {
+				return map[string]any{"payload": strings.Repeat("a", size/2)}
+			},
+		},
+		{
+			name: "riti_dns_label multi-arg direct overload",
+			expr: "${riti_dns_label(payload, payload, 'c')}",
+			build: func(size int) map[string]any {
+				return map[string]any{"payload": strings.Repeat("a", size/2)}
+			},
+		},
+		{
+			name: "riti_generate_name >8 args macro fallback",
+			expr: "${riti_generate_name(payload, 'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h')}",
+			build: func(size int) map[string]any {
+				return map[string]any{"payload": strings.Repeat("a", size)}
+			},
+		},
+		{
 			name:  "riti_generate_name_limit string",
 			expr:  "${riti_generate_name_limit(253, payload)}",
 			build: func(size int) map[string]any { return map[string]any{"payload": strings.Repeat("a", size)} },
+		},
+		{
+			name: "riti_generate_name_limit multi-arg direct overload",
+			expr: "${riti_generate_name_limit(253, payload, payload)}",
+			build: func(size int) map[string]any {
+				return map[string]any{"payload": strings.Repeat("a", size/2)}
+			},
 		},
 		{
 			name: "riti_generate_name_limit list",
