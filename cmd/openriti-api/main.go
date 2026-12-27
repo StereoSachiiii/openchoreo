@@ -27,6 +27,7 @@ import (
 	gatewayClient "github.com/openriti-platform/openriti/internal/clients/gateway"
 	kubernetesClient "github.com/openriti-platform/openriti/internal/clients/kubernetes"
 	coreconfig "github.com/openriti-platform/openriti/internal/config"
+	"github.com/openriti-platform/openriti/internal/limits"
 	"github.com/openriti-platform/openriti/internal/logging"
 	"github.com/openriti-platform/openriti/internal/openriti-api/api/gen"
 	openapihandlers "github.com/openriti-platform/openriti/internal/openriti-api/api/handlers"
@@ -51,21 +52,13 @@ import (
 	"github.com/openriti-platform/openriti/pkg/mcp/tools"
 )
 
-func main() {
-	flags, cli := setupFlags()
-	_ = flags.Parse(os.Args[1:]) // ExitOnError mode handles parse errors
-
-	// Bootstrap logger for pre-configuration errors
-	bootLogger := logging.Bootstrap(version.Get().Name)
-
-	// Load unified configuration
+func loadConfig(cli *cliFlags, flags *pflag.FlagSet, bootLogger *slog.Logger) config.Config {
 	loader, err := config.NewLoader(cli.configPath, flags)
 	if err != nil {
 		bootLogger.Error("Failed to load configuration", "error", err)
 		os.Exit(1)
 	}
 
-	// Print merged config and exit
 	if cli.dumpConfig {
 		if err := loader.DumpYAML(os.Stdout); err != nil {
 			bootLogger.Error("Failed to dump configuration", "error", err)
@@ -74,12 +67,12 @@ func main() {
 		os.Exit(0)
 	}
 
-	// Unmarshal and validate configuration
 	var cfg config.Config
 	if err := loader.Unmarshal("", &cfg); err != nil {
 		bootLogger.Error("Failed to unmarshal configuration", "error", err)
 		os.Exit(1)
 	}
+
 	if err := cfg.ValidateWithRaw(loader); err != nil {
 		var validationErrs coreconfig.ValidationErrors
 		if errors.As(err, &validationErrs) {
@@ -91,6 +84,23 @@ func main() {
 		}
 		os.Exit(1)
 	}
+
+	if err := cfg.SchemaDefaults.Validate(); err != nil {
+		bootLogger.Error("Invalid schema defaults configuration", "error", err)
+		os.Exit(1)
+	}
+
+	return cfg
+}
+
+func main() {
+	flags, cli := setupFlags()
+	_ = flags.Parse(os.Args[1:]) // ExitOnError mode handles parse errors
+
+	// Bootstrap logger for pre-configuration errors
+	bootLogger := logging.Bootstrap(version.Get().Name)
+
+	cfg := loadConfig(cli, flags, bootLogger)
 
 	// Set up runtime logger from configuration
 	logger := logging.NewWithComponent(cfg.Logging.ToLoggingConfig(), version.Get().Name)
@@ -188,7 +198,7 @@ func main() {
 	// Initialize all handler services
 	services := handlerservices.NewServices(
 		k8sClient, runtime.pap, runtime.pdp, planeClientProvider, cfg.SecretManagement, logger, gwClient,
-		webhookProcessor, cfg.ResourceTree, cfg.Audit,
+		webhookProcessor, cfg.ResourceTree, cfg.Audit, cfg.SchemaDefaults,
 	)
 
 	// Initialize OpenAPI handlers
@@ -406,6 +416,17 @@ func setupFlags() (*pflag.FlagSet, *cliFlags) {
 	// Direct flags - bound to variables for immediate use
 	flags.StringVar(&cli.configPath, "config", "", "Path to config file")
 	flags.BoolVar(&cli.dumpConfig, "dump-config", false, "Print loaded configuration and exit")
+
+	// Schema default bounds flags (synced with controller-manager)
+	sdDefaults := limits.DefaultSchemaDefaults()
+	flags.Bool(coreconfig.FlagSchemaDefaultsEnabled, sdDefaults.Enabled,
+		"Enable platform default bounds injection for openAPI schemas when omitted by author")
+	flags.Int64(coreconfig.FlagSchemaDefaultsMaxItems, sdDefaults.MaxItems,
+		"Platform default maxItems applied to OpenAPI array schemas when omitted by author")
+	flags.Int64(coreconfig.FlagSchemaDefaultsMaxProperties, sdDefaults.MaxProperties,
+		"Platform default maxProperties applied to OpenAPI property schemas when omitted by author")
+	flags.Int64(coreconfig.FlagSchemaDefaultsMaxLength, sdDefaults.MaxLength,
+		"Platform default maxLength applied to strings in the OpenAPI schemas when omitted by an author")
 
 	return flags, cli
 }

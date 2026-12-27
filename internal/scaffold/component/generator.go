@@ -118,6 +118,7 @@ import (
 	extv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 
 	corev1alpha1 "github.com/openriti-platform/openriti/api/v1alpha1"
+	"github.com/openriti-platform/openriti/internal/limits"
 	openritischema "github.com/openriti-platform/openriti/internal/schema"
 )
 
@@ -195,14 +196,14 @@ func NewGenerator(
 	workflow *corev1alpha1.Workflow,
 	opts *Options,
 ) (*Generator, error) {
-	componentSchema, err := openritischema.SectionToJSONSchema(componentType.Spec.Parameters)
+	componentSchema, err := openritischema.SectionToJSONSchema(componentType.Spec.Parameters, limits.DefaultSchemaDefaults())
 	if err != nil {
 		return nil, fmt.Errorf("processing component schema: %w", err)
 	}
 
 	traitSchemas := make(map[string]*extv1.JSONSchemaProps)
 	for _, trait := range traits {
-		traitSchema, err := openritischema.SectionToJSONSchema(trait.Spec.Parameters)
+		traitSchema, err := openritischema.SectionToJSONSchema(trait.Spec.Parameters, limits.DefaultSchemaDefaults())
 		if err != nil {
 			return nil, fmt.Errorf("processing trait %s schema: %w", trait.Name, err)
 		}
@@ -214,7 +215,7 @@ func NewGenerator(
 	if workflow != nil {
 		workflowName = workflow.Name
 		if workflow.Spec.Parameters.GetRaw() != nil {
-			workflowSchema, err = openritischema.SectionToJSONSchema(workflow.Spec.Parameters)
+			workflowSchema, err = openritischema.SectionToJSONSchema(workflow.Spec.Parameters, limits.DefaultSchemaDefaults())
 			if err != nil {
 				return nil, fmt.Errorf("processing workflow schema: %w", err)
 			}

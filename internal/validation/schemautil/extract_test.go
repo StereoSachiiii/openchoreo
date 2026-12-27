@@ -11,6 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation/field"
 
 	"github.com/openriti-platform/openriti/api/v1alpha1"
+	"github.com/openriti-platform/openriti/internal/limits"
 )
 
 func TestExtractStructuralSchemas_ValidSchemas(t *testing.T) {
@@ -137,6 +138,7 @@ func TestExtractStructuralSchemas_InvalidYAML(t *testing.T) {
 
 func TestExtractAndValidateSchemas_SinglePassChecks(t *testing.T) {
 	basePath := field.NewPath("spec")
+	disabled := limits.DefaultSchemaDefaults()
 
 	t.Run("valid schema with $defs and vendor extensions", func(t *testing.T) {
 		params := &v1alpha1.SchemaSection{
@@ -152,7 +154,7 @@ func TestExtractAndValidateSchemas_SinglePassChecks(t *testing.T) {
 				}`),
 			},
 		}
-		paramSchema, envSchema, errs := ExtractAndValidateSchemas(params, nil, basePath)
+		paramSchema, envSchema, _, errs := ExtractAndValidateSchemas(params, nil, basePath, disabled)
 		if len(errs) != 0 {
 			t.Fatalf("expected no errors, got %v", errs)
 		}
@@ -170,7 +172,7 @@ func TestExtractAndValidateSchemas_SinglePassChecks(t *testing.T) {
 				Raw: []byte(`{"type":"object","types":"typo","properties":{"name":{"type":"string"}}}`),
 			},
 		}
-		paramSchema, _, errs := ExtractAndValidateSchemas(params, nil, basePath)
+		paramSchema, _, _, errs := ExtractAndValidateSchemas(params, nil, basePath, disabled)
 		if len(errs) == 0 {
 			t.Fatal("expected unknown field error")
 		}
@@ -185,7 +187,7 @@ func TestExtractAndValidateSchemas_SinglePassChecks(t *testing.T) {
 				Raw: []byte(`{"type":"object","properties":{"items":{"type":"array","maxItems":-1,"items":{"type":"string"}}}}`),
 			},
 		}
-		_, _, errs := ExtractAndValidateSchemas(params, nil, basePath)
+		_, _, _, errs := ExtractAndValidateSchemas(params, nil, basePath, disabled)
 		if len(errs) == 0 {
 			t.Fatal("expected negative maxItems error")
 		}
@@ -193,8 +195,8 @@ func TestExtractAndValidateSchemas_SinglePassChecks(t *testing.T) {
 
 	t.Run("JSON null returns nil schema matching ExtractStructuralSchemas", func(t *testing.T) {
 		sec := &v1alpha1.SchemaSection{OpenAPIV3Schema: &runtime.RawExtension{Raw: []byte(`null`)}}
-		stVal, _, errsVal := ExtractAndValidateSchemas(sec, nil, basePath)
-		stStrict, _, errStrict := ExtractSchemasStrict(sec, nil)
+		stVal, _, _, errsVal := ExtractAndValidateSchemas(sec, nil, basePath, disabled)
+		stStrict, _, errStrict := ExtractSchemasStrict(sec, nil, disabled)
 		if errStrict != nil || len(errsVal) != 0 {
 			t.Fatalf("unexpected errors: strict=%v validate=%v", errStrict, errsVal)
 		}
@@ -210,7 +212,7 @@ func TestExtractAndValidateSchemas_SinglePassChecks(t *testing.T) {
 		}
 		for _, raw := range cases {
 			sec := &v1alpha1.SchemaSection{OpenAPIV3Schema: &runtime.RawExtension{Raw: []byte(raw)}}
-			if _, _, errs := ExtractAndValidateSchemas(sec, nil, basePath); len(errs) == 0 {
+			if _, _, _, errs := ExtractAndValidateSchemas(sec, nil, basePath, disabled); len(errs) == 0 {
 				t.Errorf("ExtractAndValidateSchemas accepted unknown nested field in %s", raw)
 			}
 			if errs := ValidateOpenAPIV3SchemaFields(sec, basePath.Child("parameters")); len(errs) == 0 {
@@ -225,7 +227,7 @@ func TestExtractAndValidateSchemas_SinglePassChecks(t *testing.T) {
 				Raw: []byte(`{"type":"object","not":{"maxProperties":-5},"properties":{"s":{"type":"string","not":{"maxLength":-1}}}}`),
 			},
 		}
-		if _, _, errs := ExtractAndValidateSchemas(notSec, nil, basePath); len(errs) == 0 {
+		if _, _, _, errs := ExtractAndValidateSchemas(notSec, nil, basePath, disabled); len(errs) == 0 {
 			t.Error("expected error for negative bounds inside 'not'")
 		}
 		if errs := ValidateOpenAPIV3SchemaFields(notSec, basePath.Child("parameters")); len(errs) == 0 {
@@ -237,7 +239,7 @@ func TestExtractAndValidateSchemas_SinglePassChecks(t *testing.T) {
 				Raw: []byte(`{"type":"object","unknownTypo":true,"properties":{"tags":{"type":"array","maxItems":-5,"items":{"type":"string","maxLength":-10}}}}`),
 			},
 		}
-		st, _, errs := ExtractAndValidateSchemas(bothSec, nil, basePath)
+		st, _, _, errs := ExtractAndValidateSchemas(bothSec, nil, basePath, disabled)
 		if !strings.Contains(errs.ToAggregate().Error(), "maxItems must be non-negative") {
 			t.Errorf("expected negative bound error alongside unknown field, got: %v", errs)
 		}
@@ -254,7 +256,7 @@ func TestExtractAndValidateSchemas_SinglePassChecks(t *testing.T) {
 				Raw: []byte(`{"type":"object","properties":{"tags":{"type":"array","maxItems":-1,"items":{"type":"string"}}}}`),
 			},
 		}
-		if _, _, err := ExtractSchemasStrict(negParam, nil); err == nil {
+		if _, _, err := ExtractSchemasStrict(negParam, nil, disabled); err == nil {
 			t.Fatal("expected ExtractSchemasStrict to reject negative maxItems in parameters")
 		} else if !strings.Contains(err.Error(), "maxItems must be non-negative") {
 			t.Errorf("unexpected error: %v", err)
@@ -265,10 +267,126 @@ func TestExtractAndValidateSchemas_SinglePassChecks(t *testing.T) {
 				Raw: []byte(`{"type":"object","$defs":{"Bad":{"type":"string","maxLength":-5}},"properties":{"s":{"$ref":"#/$defs/Bad"}}}`),
 			},
 		}
-		if _, _, err := ExtractSchemasStrict(nil, negEnv); err == nil {
+		if _, _, err := ExtractSchemasStrict(nil, negEnv, disabled); err == nil {
 			t.Fatal("expected ExtractSchemasStrict to reject negative maxLength behind $ref in environmentConfigs")
 		} else if !strings.Contains(err.Error(), "maxLength must be non-negative") {
 			t.Errorf("unexpected error: %v", err)
 		}
 	})
+}
+
+func TestExtractSchemasStrict(t *testing.T) {
+	valid := &v1alpha1.SchemaSection{
+		OpenAPIV3Schema: &runtime.RawExtension{
+			Raw: []byte(`{"type":"object","properties":{"tags":{"type":"array","items":{"type":"string"}}}}`),
+		},
+	}
+	invalid := &v1alpha1.SchemaSection{
+		OpenAPIV3Schema: &runtime.RawExtension{Raw: []byte(`{invalid json`)},
+	}
+
+	sd := limits.SchemaDefaults{Enabled: true, MaxItems: 50, MaxProperties: 50, MaxLength: 256}
+	paramSt, envSt, err := ExtractSchemasStrict(valid, valid, sd)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if paramSt == nil || envSt == nil {
+		t.Fatal("expected both structural schemas")
+	}
+	if got := paramSt.Properties["tags"].ValueValidation.MaxItems; got == nil || *got != 50 {
+		t.Fatalf("expected injected maxItems=50, got %v", got)
+	}
+
+	if _, _, err := ExtractSchemasStrict(invalid, valid, sd); err == nil {
+		t.Fatal("expected error for invalid parameters schema")
+	}
+	if _, _, err := ExtractSchemasStrict(valid, invalid, sd); err == nil {
+		t.Fatal("expected error for invalid environmentConfigs schema")
+	}
+}
+
+func TestAggregateBoundWarnings(t *testing.T) {
+	if got := aggregateBoundWarnings(nil); got != nil {
+		t.Fatalf("expected nil for empty input, got %v", got)
+	}
+	if got := aggregateBoundWarnings([]string{"a"}); len(got) != 1 || got[0] != "schema field using platform default: a" {
+		t.Fatalf("unexpected single warning: %v", got)
+	}
+	if got := aggregateBoundWarnings([]string{"a", "b", "c"}); len(got) != 1 || got[0] != "3 schema fields using platform defaults: a, b, c" {
+		t.Fatalf("unexpected 3-item warning: %v", got)
+	}
+	if got := aggregateBoundWarnings([]string{"a", "b", "c", "d", "e"}); len(got) != 1 || !strings.Contains(got[0], "(+2 more)") {
+		t.Fatalf("unexpected truncated warning: %v", got)
+	}
+
+	// Long YAML paths must stay within kube-apiserver's 256-byte per-warning limit (capped at 240 B).
+	longPaths := []string{
+		"spec.parameters.openAPIV3Schema.properties.service.properties.endpoints.items.properties.host (maxLength=32,768)",
+		"spec.parameters.openAPIV3Schema.properties.service.properties.endpoints.items.properties.path (maxLength=32,768)",
+		"spec.parameters.openAPIV3Schema.properties.service.properties.endpoints.items.properties.tags (maxItems=500)",
+	}
+	gotLong := aggregateBoundWarnings(longPaths)
+	if len(gotLong) != 1 || len(gotLong[0]) > maxBoundWarningBytes {
+		t.Fatalf("expected single warning <= %d bytes, got len=%d: %q", maxBoundWarningBytes, len(gotLong[0]), gotLong[0])
+	}
+	if !strings.Contains(gotLong[0], "(+2 more)") {
+		t.Fatalf("expected (+2 more) when only 1 of 3 long paths fits, got %q", gotLong[0])
+	}
+
+	// Single overlong path with multi-byte UTF-8 must truncate cleanly within 240 bytes.
+	hugePath := "spec.parameters.openAPIV3Schema.properties." + strings.Repeat("é", 150) + " (maxLength=32,768)"
+	gotHuge := aggregateBoundWarnings([]string{hugePath})
+	if len(gotHuge) != 1 || len(gotHuge[0]) > maxBoundWarningBytes || !strings.HasSuffix(gotHuge[0], "...") {
+		t.Fatalf("expected truncated warning <= %d bytes, got len=%d: %q", maxBoundWarningBytes, len(gotHuge[0]), gotHuge[0])
+	}
+}
+
+func TestExtractSchemasStrict_MatchesExtractAndValidateSchemasDeclType(t *testing.T) {
+	params := &v1alpha1.SchemaSection{
+		OpenAPIV3Schema: &runtime.RawExtension{
+			Raw: []byte(`{"type":"object","properties":{"hosts":{"type":"array","maxItems":25,"items":{"type":"string","maxLength":128}},"labels":{"type":"object","additionalProperties":{"type":"string"}}}}`),
+		},
+	}
+	envCfg := &v1alpha1.SchemaSection{
+		OpenAPIV3Schema: &runtime.RawExtension{
+			Raw: []byte(`{"type":"object","properties":{"replicas":{"type":"integer"}}}`),
+		},
+	}
+
+	enabledSD := limits.DefaultSchemaDefaults()
+	enabledSD.Enabled = true
+	for _, cfg := range []limits.SchemaDefaults{limits.DefaultSchemaDefaults(), enabledSD} {
+		valParam, valEnv, _, errs := ExtractAndValidateSchemas(params, envCfg, field.NewPath("spec"), cfg)
+		if len(errs) > 0 {
+			t.Fatalf("unexpected validation errors (enabled=%v): %v", cfg.Enabled, errs)
+		}
+		strictParam, strictEnv, err := ExtractSchemasStrict(params, envCfg, cfg)
+		if err != nil {
+			t.Fatalf("unexpected strict extraction error (enabled=%v): %v", cfg.Enabled, err)
+		}
+
+		dtValParam := SchemaToDeclType(valParam, "parameters")
+		dtStrictParam := SchemaToDeclType(strictParam, "parameters")
+		if dtValParam == nil || dtStrictParam == nil {
+			t.Fatalf("expected non-nil parameter DeclTypes")
+		}
+		if dtValParam.Fields["hosts"].Type.MaxElements != dtStrictParam.Fields["hosts"].Type.MaxElements {
+			t.Fatalf("hosts MaxElements mismatch: validate=%d strict=%d",
+				dtValParam.Fields["hosts"].Type.MaxElements, dtStrictParam.Fields["hosts"].Type.MaxElements)
+		}
+		if dtValParam.Fields["hosts"].Type.ElemType.MaxElements != dtStrictParam.Fields["hosts"].Type.ElemType.MaxElements {
+			t.Fatalf("hosts[] MaxElements mismatch: validate=%d strict=%d",
+				dtValParam.Fields["hosts"].Type.ElemType.MaxElements, dtStrictParam.Fields["hosts"].Type.ElemType.MaxElements)
+		}
+		if dtValParam.Fields["labels"].Type.MaxElements != dtStrictParam.Fields["labels"].Type.MaxElements {
+			t.Fatalf("labels MaxElements mismatch: validate=%d strict=%d",
+				dtValParam.Fields["labels"].Type.MaxElements, dtStrictParam.Fields["labels"].Type.MaxElements)
+		}
+
+		dtValEnv := SchemaToDeclType(valEnv, "environmentConfigs")
+		dtStrictEnv := SchemaToDeclType(strictEnv, "environmentConfigs")
+		if (dtValEnv == nil) != (dtStrictEnv == nil) || len(dtValEnv.Fields) != len(dtStrictEnv.Fields) {
+			t.Fatalf("environmentConfigs DeclType mismatch: validate=%+v strict=%+v", dtValEnv, dtStrictEnv)
+		}
+	}
 }

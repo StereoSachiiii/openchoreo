@@ -21,6 +21,7 @@ import (
 
 	openritiv1alpha1 "github.com/openriti-platform/openriti/api/v1alpha1"
 	authzcore "github.com/openriti-platform/openriti/internal/authz/core"
+	"github.com/openriti-platform/openriti/internal/limits"
 	"github.com/openriti-platform/openriti/internal/openriti-api/api/gen"
 	"github.com/openriti-platform/openriti/internal/openriti-api/services/handlerservices"
 	traitsvc "github.com/openriti-platform/openriti/internal/openriti-api/services/trait"
@@ -41,7 +42,7 @@ func newTraitBundle(t *testing.T, objects []client.Object, pdp authzcore.PDP) tr
 		WithScheme(newTestScheme(t)).
 		WithObjects(objects...).
 		Build()
-	svc := traitsvc.NewServiceWithAuthz(fc, pdp, slog.Default())
+	svc := traitsvc.NewServiceWithAuthz(fc, pdp, slog.Default(), limits.DefaultSchemaDefaults())
 	services := &handlerservices.Services{TraitService: svc}
 	return traitBundle{
 		handler:    newTestHTTPHandler(t, services),

@@ -23,6 +23,7 @@ import (
 
 	openritiv1alpha1 "github.com/openriti-platform/openriti/api/v1alpha1"
 	"github.com/openriti-platform/openriti/internal/auditconfig"
+	"github.com/openriti-platform/openriti/internal/limits"
 	"github.com/openriti-platform/openriti/internal/openriti-api/api/gen"
 	apiaudit "github.com/openriti-platform/openriti/internal/openriti-api/audit"
 	"github.com/openriti-platform/openriti/internal/openriti-api/config"
@@ -192,7 +193,7 @@ func TestAuditMiddlewareWired_TraitCRUD(t *testing.T) {
 	logger := slog.New(slog.NewJSONHandler(&buf, nil))
 
 	fc := uidAssigningClient(t)
-	svc := traitsvc.NewServiceWithAuthz(fc, &allowAllPDP{}, logger)
+	svc := traitsvc.NewServiceWithAuthz(fc, &allowAllPDP{}, logger, limits.DefaultSchemaDefaults())
 	services := &handlerservices.Services{TraitService: svc}
 	handler := newTestHTTPHandlerWithLogger(t, services, logger, &buf)
 

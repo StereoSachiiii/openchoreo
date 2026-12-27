@@ -16,6 +16,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	openritidevv1alpha1 "github.com/openriti-platform/openriti/api/v1alpha1"
+	"github.com/openriti-platform/openriti/internal/limits"
 	endpointvalidation "github.com/openriti-platform/openriti/internal/validation/endpoint"
 )
 
@@ -23,9 +24,9 @@ var endpointreleaselog = logf.Log.WithName("endpointrelease-resource")
 
 // SetupEndpointReleaseWebhookWithManager registers the validating webhook for
 // EndpointRelease in the manager.
-func SetupEndpointReleaseWebhookWithManager(mgr ctrl.Manager) error {
+func SetupEndpointReleaseWebhookWithManager(mgr ctrl.Manager, sd limits.SchemaDefaults) error {
 	return ctrl.NewWebhookManagedBy(mgr, &openritidevv1alpha1.EndpointRelease{}).
-		WithCustomValidator(&Validator{}).
+		WithCustomValidator(&Validator{schemaDefaults: sd}).
 		Complete()
 }
 
@@ -33,7 +34,9 @@ func SetupEndpointReleaseWebhookWithManager(mgr ctrl.Manager) error {
 
 // Validator validates EndpointRelease resources.
 // +kubebuilder:object:generate=false
-type Validator struct{}
+type Validator struct {
+	schemaDefaults limits.SchemaDefaults
+}
 
 var _ webhook.CustomValidator = &Validator{}
 
@@ -51,9 +54,10 @@ func (v *Validator) ValidateCreate(_ context.Context, obj runtime.Object) (admis
 
 	snapshot := &release.Spec.EndpointType
 	allErrs := endpointvalidation.ValidateValuesField(snapshot.Spec.Parameters, release.Spec.Parameters,
-		field.NewPath("spec", "parameters"), fmt.Sprintf("%s %q", snapshot.Kind, snapshot.Name))
-	allErrs = append(allErrs, endpointvalidation.ValidateEndpointTypeSpec(
-		&snapshot.Spec, field.NewPath("spec", "endpointType", "spec"))...)
+		field.NewPath("spec", "parameters"), fmt.Sprintf("%s %q", snapshot.Kind, snapshot.Name), v.schemaDefaults)
+	_, _, _, specErrs := endpointvalidation.ValidateEndpointTypeSpecWithSchemas(
+		&snapshot.Spec, field.NewPath("spec", "endpointType", "spec"), v.schemaDefaults)
+	allErrs = append(allErrs, specErrs...)
 
 	if len(allErrs) > 0 {
 		return nil, apierrors.NewInvalid(release.GroupVersionKind().GroupKind(), release.GetName(), allErrs)

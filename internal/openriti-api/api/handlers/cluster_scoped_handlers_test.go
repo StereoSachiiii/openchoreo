@@ -22,6 +22,7 @@ import (
 
 	openritiv1alpha1 "github.com/openriti-platform/openriti/api/v1alpha1"
 	authzcore "github.com/openriti-platform/openriti/internal/authz/core"
+	"github.com/openriti-platform/openriti/internal/limits"
 	"github.com/openriti-platform/openriti/internal/openriti-api/api/gen"
 	svcpkg "github.com/openriti-platform/openriti/internal/openriti-api/services"
 	clustercomponenttypesvc "github.com/openriti-platform/openriti/internal/openriti-api/services/clustercomponenttype"
@@ -103,7 +104,7 @@ func newClusterComponentTypeService(t *testing.T, objects []client.Object, pdp a
 		WithScheme(newTestScheme(t)).
 		WithObjects(objects...).
 		Build()
-	return clustercomponenttypesvc.NewServiceWithAuthz(fakeClient, pdp, slog.Default())
+	return clustercomponenttypesvc.NewServiceWithAuthz(fakeClient, pdp, slog.Default(), limits.DefaultSchemaDefaults())
 }
 
 func newClusterTraitService(t *testing.T, objects []client.Object, pdp authzcore.PDP) clustertraitsvc.Service {
@@ -112,7 +113,7 @@ func newClusterTraitService(t *testing.T, objects []client.Object, pdp authzcore
 		WithScheme(newTestScheme(t)).
 		WithObjects(objects...).
 		Build()
-	return clustertraitsvc.NewServiceWithAuthz(fakeClient, pdp, slog.Default())
+	return clustertraitsvc.NewServiceWithAuthz(fakeClient, pdp, slog.Default(), limits.DefaultSchemaDefaults())
 }
 
 func newHandlerWithClusterTraitService(ctSvc clustertraitsvc.Service) *Handler {
@@ -135,7 +136,7 @@ func newClusterResourceTypeService(t *testing.T, objects []client.Object, pdp au
 		WithScheme(newTestScheme(t)).
 		WithObjects(objects...).
 		Build()
-	return clusterresourcetypesvc.NewServiceWithAuthz(fakeClient, pdp, slog.Default())
+	return clusterresourcetypesvc.NewServiceWithAuthz(fakeClient, pdp, slog.Default(), limits.DefaultSchemaDefaults())
 }
 
 func newHandlerWithClusterResourceTypeService(crtSvc clusterresourcetypesvc.Service) *Handler {

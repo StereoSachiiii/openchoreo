@@ -13,6 +13,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openritiv1alpha1 "github.com/openriti-platform/openriti/api/v1alpha1"
+	"github.com/openriti-platform/openriti/internal/limits"
 	"github.com/openriti-platform/openriti/internal/openriti-api/services"
 	"github.com/openriti-platform/openriti/internal/schema"
 )
@@ -20,8 +21,9 @@ import (
 // componentTypeService handles component type business logic without authorization checks.
 // Other services within this layer should use this directly to avoid double authz.
 type componentTypeService struct {
-	k8sClient client.Client
-	logger    *slog.Logger
+	k8sClient      client.Client
+	logger         *slog.Logger
+	schemaDefaults limits.SchemaDefaults
 }
 
 var componentTypeTypeMeta = metav1.TypeMeta{
@@ -32,10 +34,11 @@ var componentTypeTypeMeta = metav1.TypeMeta{
 var _ Service = (*componentTypeService)(nil)
 
 // NewService creates a new component type service without authorization.
-func NewService(k8sClient client.Client, logger *slog.Logger) Service {
+func NewService(k8sClient client.Client, logger *slog.Logger, sd limits.SchemaDefaults) Service {
 	return &componentTypeService{
-		k8sClient: k8sClient,
-		logger:    logger,
+		k8sClient:      k8sClient,
+		logger:         logger,
+		schemaDefaults: sd,
 	}
 }
 
@@ -196,7 +199,7 @@ func (s *componentTypeService) GetComponentTypeSchema(ctx context.Context, names
 	}
 
 	// Convert to raw JSON Schema map, preserving vendor extensions (x-*) for frontend consumers
-	rawSchema, err := schema.SectionToRawJSONSchema(ct.Spec.Parameters)
+	rawSchema, err := schema.SectionToRawJSONSchema(ct.Spec.Parameters, s.schemaDefaults)
 	if err != nil {
 		return nil, fmt.Errorf("failed to convert to JSON schema: %w", err)
 	}

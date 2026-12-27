@@ -12,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 
 	openritidevv1alpha1 "github.com/openriti-platform/openriti/api/v1alpha1"
+	"github.com/openriti-platform/openriti/internal/limits"
 	"github.com/openriti-platform/openriti/internal/validation/cost"
 )
 
@@ -155,7 +156,7 @@ var _ = Describe("ResourceType Webhook", func() {
 		}
 
 		It("enforce mode rejects an over-budget ResourceType on create", func() {
-			enforceVal := NewValidator(cost.WithMode(cost.ModeEnforce))
+			enforceVal := NewValidator(limits.DefaultSchemaDefaults(), cost.WithMode(cost.ModeEnforce))
 			warnings, err := enforceVal.ValidateCreate(ctx, overbudgetRT())
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("CEL cost verdict: OVER BUDGET"))
@@ -163,7 +164,7 @@ var _ = Describe("ResourceType Webhook", func() {
 		})
 
 		It("warn mode admits an over-budget ResourceType with admission warnings", func() {
-			warnVal := NewValidator(cost.WithMode(cost.ModeWarn))
+			warnVal := NewValidator(limits.DefaultSchemaDefaults(), cost.WithMode(cost.ModeWarn))
 			warnings, err := warnVal.ValidateCreate(ctx, overbudgetRT())
 			Expect(err).NotTo(HaveOccurred())
 			Expect(warnings).NotTo(BeEmpty())

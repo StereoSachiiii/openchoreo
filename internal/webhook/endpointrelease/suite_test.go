@@ -26,6 +26,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 
 	openritidevv1alpha1 "github.com/openriti-platform/openriti/api/v1alpha1"
+	"github.com/openriti-platform/openriti/internal/limits"
 )
 
 var (
@@ -93,7 +94,7 @@ var _ = BeforeSuite(func() {
 	})
 	Expect(err).NotTo(HaveOccurred())
 
-	err = SetupEndpointReleaseWebhookWithManager(mgr)
+	err = SetupEndpointReleaseWebhookWithManager(mgr, limits.DefaultSchemaDefaults())
 	Expect(err).NotTo(HaveOccurred())
 
 	go func() {

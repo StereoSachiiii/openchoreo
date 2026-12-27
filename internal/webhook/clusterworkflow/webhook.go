@@ -17,6 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	openritidevv1alpha1 "github.com/openriti-platform/openriti/api/v1alpha1"
+	"github.com/openriti-platform/openriti/internal/limits"
 	"github.com/openriti-platform/openriti/internal/validation/cost"
 	"github.com/openriti-platform/openriti/internal/validation/schemautil"
 	workflowvalidation "github.com/openriti-platform/openriti/internal/validation/workflow"
@@ -71,7 +72,8 @@ func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (adm
 	}
 	clusterworkflowlog.Info("Validation for ClusterWorkflow upon creation", "name", cwf.GetName())
 
-	paramSchema, allErrs := validateClusterWorkflowWithSchema(cwf)
+	// WorkflowRun parameters are not validated against platform schemaDefaults, so keep defaults disabled here.
+	paramSchema, boundWarnings, allErrs := validateClusterWorkflowWithSchema(cwf, limits.DefaultSchemaDefaults())
 
 	if len(allErrs) > 0 {
 		return nil, apierrors.NewInvalid(cwf.GroupVersionKind().GroupKind(), cwf.GetName(), allErrs)
@@ -81,7 +83,7 @@ func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (adm
 		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
 			return workflowvalidation.Estimate(toWorkflowSpec(cwf.Spec), paramSchema, opts...)
 		})
-	return costWarnings, err
+	return append(boundWarnings, costWarnings...), err
 }
 
 // ValidateUpdate implements webhook.CustomValidator so a webhook will be registered for the type ClusterWorkflow.
@@ -90,15 +92,19 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 	return webhookutil.ValidateTemplateUpdate(ctx, oldObj, newObj, webhookutil.TemplateUpdateHooks[*openritidevv1alpha1.ClusterWorkflow, openritidevv1alpha1.ClusterWorkflowSpec]{
 		Kind:    "ClusterWorkflow",
 		Checker: v.costChecker,
-		SpecOf:  func(cwf *openritidevv1alpha1.ClusterWorkflow) openritidevv1alpha1.ClusterWorkflowSpec { return cwf.Spec },
+		SpecOf: func(cwf *openritidevv1alpha1.ClusterWorkflow) openritidevv1alpha1.ClusterWorkflowSpec {
+			return cwf.Spec
+		},
 		ValidateNew: func(newCwf *openritidevv1alpha1.ClusterWorkflow) (admission.Warnings, field.ErrorList) {
 			clusterworkflowlog.Info("Validation for ClusterWorkflow upon update", "name", newCwf.GetName())
+			var boundWarnings admission.Warnings
 			var allErrs field.ErrorList
-			paramSchema, allErrs = validateClusterWorkflowWithSchema(newCwf)
-			return nil, allErrs
+			// WorkflowRun parameters are not validated against platform schemaDefaults, so keep defaults disabled here.
+			paramSchema, boundWarnings, allErrs = validateClusterWorkflowWithSchema(newCwf, limits.DefaultSchemaDefaults())
+			return boundWarnings, allErrs
 		},
 		EstimateOld: func(oldCwf *openritidevv1alpha1.ClusterWorkflow, opts ...cost.Option) (cost.TemplateEstimate, error) {
-			oldParamSchema, _, err := schemautil.ExtractSchemasStrict(oldCwf.Spec.Parameters, nil)
+			oldParamSchema, _, err := schemautil.ExtractSchemasStrict(oldCwf.Spec.Parameters, nil, limits.DefaultSchemaDefaults())
 			if err != nil {
 				return cost.TemplateEstimate{}, err
 			}
@@ -140,7 +146,7 @@ func (d *Defaulter) Default(_ context.Context, obj runtime.Object) error {
 }
 
 // validateClusterWorkflowWithSchema performs validation and returns the parameters schema.
-func validateClusterWorkflowWithSchema(cwf *openritidevv1alpha1.ClusterWorkflow) (*apiextschema.Structural, field.ErrorList) {
+func validateClusterWorkflowWithSchema(cwf *openritidevv1alpha1.ClusterWorkflow, schemaDefaults limits.SchemaDefaults) (*apiextschema.Structural, admission.Warnings, field.ErrorList) {
 	allErrs := field.ErrorList{}
 
 	// ClusterWorkflow scoping constraint: workflowPlaneRef.kind must be ClusterWorkflowPlane
@@ -154,10 +160,10 @@ func validateClusterWorkflowWithSchema(cwf *openritidevv1alpha1.ClusterWorkflow)
 	}
 
 	// Reuse shared validation logic
-	paramSchema, sharedErrs := workflowwebhook.ValidateWorkflowSpecWithSchema(
-		cwf.Spec.RunTemplate, cwf.Spec.Resources, cwf.Spec.ExternalRefs, cwf.Spec.Parameters,
+	paramSchema, boundWarnings, sharedErrs := workflowwebhook.ValidateWorkflowSpecWithSchema(
+		cwf.Spec.RunTemplate, cwf.Spec.Resources, cwf.Spec.ExternalRefs, cwf.Spec.Parameters, schemaDefaults,
 	)
 	allErrs = append(allErrs, sharedErrs...)
 
-	return paramSchema, allErrs
+	return paramSchema, boundWarnings, allErrs
 }

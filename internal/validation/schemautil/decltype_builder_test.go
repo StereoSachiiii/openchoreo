@@ -341,7 +341,7 @@ func TestSchemaToDeclType_EscapedPropertiesAndSingletons(t *testing.T) {
 				}`),
 			},
 		}
-		st, _, errs := ExtractAndValidateSchemas(sec, nil, field.NewPath("spec"))
+		st, _, _, errs := ExtractAndValidateSchemas(sec, nil, field.NewPath("spec"), limits.DefaultSchemaDefaults())
 		require.Empty(t, errs)
 		dt := SchemaToDeclType(st, "Parameters")
 
@@ -416,7 +416,7 @@ func TestSchemaToDeclType_EscapedPropertiesAndSingletons(t *testing.T) {
 				}`),
 			},
 		}
-		st, _, errs := ExtractAndValidateSchemas(sec, nil, field.NewPath("spec"))
+		st, _, _, errs := ExtractAndValidateSchemas(sec, nil, field.NewPath("spec"), limits.DefaultSchemaDefaults())
 		require.Empty(t, errs)
 		dt := SchemaToDeclType(st, "Parameters")
 
@@ -436,7 +436,7 @@ func TestSchemaToDeclType_CompositionSoundnessAndTypeSafety(t *testing.T) {
 	mustExtract := func(t *testing.T, raw string) *apiextschema.Structural {
 		t.Helper()
 		sec := &v1alpha1.SchemaSection{OpenAPIV3Schema: &runtime.RawExtension{Raw: []byte(raw)}}
-		st, _, errs := ExtractAndValidateSchemas(sec, nil, field.NewPath("spec"))
+		st, _, _, errs := ExtractAndValidateSchemas(sec, nil, field.NewPath("spec"), limits.DefaultSchemaDefaults())
 		require.Empty(t, errs)
 		return st
 	}

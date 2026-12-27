@@ -30,6 +30,7 @@ import (
 	openritiv1alpha1 "github.com/openriti-platform/openriti/api/v1alpha1"
 	gatewayClient "github.com/openriti-platform/openriti/internal/clients/gateway"
 	kubernetesClient "github.com/openriti-platform/openriti/internal/clients/kubernetes"
+	coreconfig "github.com/openriti-platform/openriti/internal/config"
 	"github.com/openriti-platform/openriti/internal/controller"
 	"github.com/openriti-platform/openriti/internal/controller/clustercomponenttype"
 	"github.com/openriti-platform/openriti/internal/controller/clusterdataplane"
@@ -350,8 +351,7 @@ func main() {
 	var clusterGatewayInsecure bool
 	var deploymentPlane string
 	var maxConcurrentReconciles int
-	var celFlags celLimitFlags
-	var celCostMode string
+	var celFlags celCostFlags
 	var renderTimeout time.Duration
 	var secretRemoteKeyPrefix string
 	var secretRemoteKeySeparator string
@@ -362,13 +362,13 @@ func main() {
 	// is reported after flag.Parse rather than silently replaced by the built-in default.
 	// A bad environment value fails startup even when the matching flag is also passed: the
 	// operator's intent is ambiguous, and guessing is what this rejects.
-	celCostModeDefault, celCostModeEnvErr := getEnvCostMode("CEL_COST_MODE", cost.ModeWarn)
 	renderTimeoutDefault, renderTimeoutEnvErr := getEnvDuration("RENDER_TIMEOUT", 0)
 	referencedConfigRolloutDefault, referencedConfigRolloutEnvErr := getEnvBoolStrict("REFERENCED_CONFIG_ROLLOUT", false)
 	rrStableIntervalDefault, rrStableIntervalEnvErr := getEnvDuration(
 		"RENDEREDRELEASE_STABLE_INTERVAL", renderedrelease.DefaultStableInterval)
 	rrProgressingIntervalDefault, rrProgressingIntervalEnvErr := getEnvDuration(
 		"RENDEREDRELEASE_PROGRESSING_INTERVAL", renderedrelease.DefaultProgressingInterval)
+
 	flag.StringVar(&metricsAddr, "metrics-bind-address", "0", "The address the metrics endpoint binds to. "+
 		"Use :8443 for HTTPS or :8080 for HTTP, or leave as 0 to disable the metrics service.")
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "The address the probe endpoint binds to.")
@@ -400,9 +400,6 @@ func main() {
 	flag.IntVar(&maxConcurrentReconciles, "max-concurrent-reconciles", 1,
 		"Max concurrent reconciles per controller (manager-wide).")
 	celFlags.bind(flag.CommandLine)
-	flag.StringVar(&celCostMode, "cel-cost-mode", celCostModeDefault,
-		"Admission enforcement mode for static CEL template cost validation (warn, enforce, off). "+
-			"Defaults to the CEL_COST_MODE environment variable when set.")
 	flag.DurationVar(&renderTimeout, "render-timeout", renderTimeoutDefault,
 		"Deadline for each rendering step of a reconcile, applied to every step separately. "+
 			"A reconcile that renders more than once (manifests, outputs, each readyWhen) may spend it at each. "+
@@ -427,6 +424,7 @@ func main() {
 		"How long a RenderedRelease with transitioning resources waits before its next check, unless the "+
 			"release sets spec.progressingInterval. 20% jitter is added. Must be greater than 0. Defaults to "+
 			"the RENDEREDRELEASE_PROGRESSING_INTERVAL environment variable when set.")
+
 	opts := zap.Options{
 		Development: true,
 	}
@@ -440,18 +438,9 @@ func main() {
 		os.Exit(1)
 	}
 
-	celLimits, err := celFlags.resolve()
+	celLimits, parsedCostMode, sdDefaults, err := celFlags.resolve()
 	if err != nil {
-		setupLog.Error(err, "invalid CEL execution limits")
-		os.Exit(1)
-	}
-	if celCostModeEnvErr != nil {
-		setupLog.Error(celCostModeEnvErr, "invalid CEL_COST_MODE")
-		os.Exit(1)
-	}
-	parsedCostMode, err := parseCostModeFlag(celCostMode)
-	if err != nil {
-		setupLog.Error(err, "invalid cel cost mode")
+		setupLog.Error(err, "invalid CEL/schema configuration")
 		os.Exit(1)
 	}
 	if renderTimeoutEnvErr != nil {
@@ -628,38 +617,40 @@ func main() {
 		}{
 			{"Project", projectwebhook.SetupProjectWebhookWithManager},
 			{"ComponentType", func(m ctrl.Manager) error {
-				return componenttypewebhook.SetupComponentTypeWebhookWithManager(m, costOpts...)
+				return componenttypewebhook.SetupComponentTypeWebhookWithManager(m, sdDefaults, costOpts...)
 			}},
 			{"ClusterComponentType", func(m ctrl.Manager) error {
-				return clustercomponenttypewebhook.SetupClusterComponentTypeWebhookWithManager(m, costOpts...)
+				return clustercomponenttypewebhook.SetupClusterComponentTypeWebhookWithManager(m, sdDefaults, costOpts...)
 			}},
 			{"Component", componentwebhook.SetupComponentWebhookWithManager},
 			{"Workload", workloadwebhook.SetupWorkloadWebhookWithManager},
-			{"Trait", func(m ctrl.Manager) error {
-				return traitwebhook.SetupTraitWebhookWithManager(m, costOpts...)
-			}},
+			{"Trait", func(m ctrl.Manager) error { return traitwebhook.SetupTraitWebhookWithManager(m, sdDefaults, costOpts...) }},
 			{"ClusterTrait", func(m ctrl.Manager) error {
-				return clustertraitwebhook.SetupClusterTraitWebhookWithManager(m, costOpts...)
+				return clustertraitwebhook.SetupClusterTraitWebhookWithManager(m, sdDefaults, costOpts...)
 			}},
-			{"ComponentRelease", componentreleasewebhook.SetupComponentReleaseWebhookWithManager},
+			{"ComponentRelease", func(m ctrl.Manager) error {
+				return componentreleasewebhook.SetupComponentReleaseWebhookWithManager(m, sdDefaults)
+			}},
 			{"ReleaseBinding", releasebindingwebhook.SetupReleaseBindingWebhookWithManager},
 			{"ResourceType", func(m ctrl.Manager) error {
-				return resourcetypewebhook.SetupResourceTypeWebhookWithManager(m, costOpts...)
+				return resourcetypewebhook.SetupResourceTypeWebhookWithManager(m, sdDefaults, costOpts...)
 			}},
 			{"ClusterResourceType", func(m ctrl.Manager) error {
-				return clusterresourcetypewebhook.SetupClusterResourceTypeWebhookWithManager(m, costOpts...)
+				return clusterresourcetypewebhook.SetupClusterResourceTypeWebhookWithManager(m, sdDefaults, costOpts...)
 			}},
-			{"ResourceRelease", resourcereleasewebhook.SetupResourceReleaseWebhookWithManager},
+			{"ResourceRelease", func(m ctrl.Manager) error {
+				return resourcereleasewebhook.SetupResourceReleaseWebhookWithManager(m, sdDefaults)
+			}},
 			{"EndpointType", func(m ctrl.Manager) error {
-				return endpointtypewebhook.SetupEndpointTypeWebhookWithManager(m, costOpts...)
+				return endpointtypewebhook.SetupEndpointTypeWebhookWithManager(m, sdDefaults, costOpts...)
 			}},
 			{"ClusterEndpointType", func(m ctrl.Manager) error {
-				return clusterendpointtypewebhook.SetupClusterEndpointTypeWebhookWithManager(m, costOpts...)
+				return clusterendpointtypewebhook.SetupClusterEndpointTypeWebhookWithManager(m, sdDefaults, costOpts...)
 			}},
-			{"EndpointRelease", endpointreleasewebhook.SetupEndpointReleaseWebhookWithManager},
-			{"Workflow", func(m ctrl.Manager) error {
-				return workflowwebhook.SetupWorkflowWebhookWithManager(m, costOpts...)
+			{"EndpointRelease", func(m ctrl.Manager) error {
+				return endpointreleasewebhook.SetupEndpointReleaseWebhookWithManager(m, sdDefaults)
 			}},
+			{"Workflow", func(m ctrl.Manager) error { return workflowwebhook.SetupWorkflowWebhookWithManager(m, costOpts...) }},
 			{"ClusterWorkflow", func(m ctrl.Manager) error {
 				return clusterworkflowwebhook.SetupClusterWorkflowWebhookWithManager(m, costOpts...)
 			}},
@@ -726,23 +717,92 @@ func getEnvBoolStrict(key string, defaultValue bool) (bool, error) {
 	return parsed, nil
 }
 
-// getEnvCostMode retrieves a CEL admission cost enforcement mode environment variable,
-// returning defaultValue if unset and an error if blank/whitespace or malformed.
-//
-//nolint:unparam // defaultValue kept explicit for call-site clarity and testability.
-func getEnvCostMode(key string, defaultValue cost.Mode) (string, error) {
+// celCostFlags binds and validates CEL execution limits, admission cost mode, and schema defaults.
+type celCostFlags struct {
+	celLimitFlags
+	costMode       string
+	schemaDefaults limits.SchemaDefaults
+	envErr         error
+}
+
+func (f *celCostFlags) recordErr(envKey string, err error) {
+	if f.envErr == nil && err != nil {
+		f.envErr = fmt.Errorf("invalid %s: %w", envKey, err)
+	}
+}
+
+func (f *celCostFlags) int64Flag(fs *flag.FlagSet, p *int64, flagName, envKey string, def int64, usage string) {
+	val, err := getEnvInt64(envKey, def)
+	f.recordErr(envKey, err)
+	fs.Int64Var(p, flagName, val, usage)
+}
+
+func (f *celCostFlags) bind(fs *flag.FlagSet) {
+	f.celLimitFlags.bind(fs)
+	f.schemaDefaults = limits.DefaultSchemaDefaults()
+
+	costModeDefault := string(cost.ModeWarn)
+	if envMode := os.Getenv("CEL_COST_MODE"); envMode != "" {
+		if _, err := parseCostModeFlag(envMode); err != nil {
+			f.recordErr("CEL_COST_MODE", fmt.Errorf("parse CEL_COST_MODE=%q: %w", envMode, err))
+		} else {
+			costModeDefault = envMode
+		}
+	}
+	fs.StringVar(&f.costMode, "cel-cost-mode", costModeDefault,
+		"Admission enforcement mode for static CEL template cost validation (warn, enforce, off). "+
+			"Defaults to the CEL_COST_MODE environment variable when set.")
+
+	sdEnabledDefault, err := getEnvBoolStrict("SCHEMA_DEFAULTS_ENABLED", f.schemaDefaults.Enabled)
+	f.recordErr("SCHEMA_DEFAULTS_ENABLED", err)
+	fs.BoolVar(&f.schemaDefaults.Enabled, coreconfig.FlagSchemaDefaultsEnabled, sdEnabledDefault,
+		"Enable platform default bounds injection for openAPI schemas when omitted by author. "+
+			"Defaults to the SCHEMA_DEFAULTS_ENABLED environment variable when set.")
+	f.int64Flag(fs, &f.schemaDefaults.MaxItems, coreconfig.FlagSchemaDefaultsMaxItems,
+		"SCHEMA_DEFAULTS_MAX_ITEMS", f.schemaDefaults.MaxItems,
+		"Platform default maxItems applied to OpenAPI array schemas when omitted by author. "+
+			"Defaults to the SCHEMA_DEFAULTS_MAX_ITEMS environment variable when set.")
+	f.int64Flag(fs, &f.schemaDefaults.MaxProperties, coreconfig.FlagSchemaDefaultsMaxProperties,
+		"SCHEMA_DEFAULTS_MAX_PROPERTIES", f.schemaDefaults.MaxProperties,
+		"Platform default maxProperties applied to OpenAPI property schemas when omitted by author. "+
+			"Defaults to the SCHEMA_DEFAULTS_MAX_PROPERTIES environment variable when set.")
+	f.int64Flag(fs, &f.schemaDefaults.MaxLength, coreconfig.FlagSchemaDefaultsMaxLength,
+		"SCHEMA_DEFAULTS_MAX_LENGTH", f.schemaDefaults.MaxLength,
+		"Platform default maxLength applied to strings in the OpenAPI schemas, when omitted by an author. "+
+			"Defaults to the SCHEMA_DEFAULTS_MAX_LENGTH environment variable when set.")
+}
+
+func (f *celCostFlags) resolve() (limits.CELExecutionLimits, cost.Mode, limits.SchemaDefaults, error) {
+	resolvedLimits, err := f.celLimitFlags.resolve()
+	if err != nil {
+		return limits.CELExecutionLimits{}, "", limits.SchemaDefaults{}, err
+	}
+	if f.envErr != nil {
+		return limits.CELExecutionLimits{}, "", limits.SchemaDefaults{}, f.envErr
+	}
+	mode, err := parseCostModeFlag(f.costMode)
+	if err != nil {
+		return limits.CELExecutionLimits{}, "", limits.SchemaDefaults{}, fmt.Errorf("invalid cel cost mode: %w", err)
+	}
+	if err := f.schemaDefaults.Validate(); err != nil {
+		return limits.CELExecutionLimits{}, "", limits.SchemaDefaults{},
+			fmt.Errorf("invalid schema defaults configuration: %w", err)
+	}
+	return resolvedLimits, mode, f.schemaDefaults, nil
+}
+
+// getEnvInt64 retrieves an int64 environment variable, returning a default if
+// unset and an error if malformed.
+func getEnvInt64(key string, defaultValue int64) (int64, error) {
 	value := os.Getenv(key)
 	if value == "" {
-		return string(defaultValue), nil
+		return defaultValue, nil
 	}
-	if strings.TrimSpace(value) == "" {
-		return "", fmt.Errorf("parse %s=%q: must not be whitespace-only (expected warn, enforce, or off)", key, value)
-	}
-	mode, err := cost.ParseMode(value)
+	parsed, err := strconv.ParseInt(value, 10, 64)
 	if err != nil {
-		return "", fmt.Errorf("parse %s=%q: %w", key, value, err)
+		return 0, fmt.Errorf("parse %s=%q: %w", key, value, err)
 	}
-	return string(mode), nil
+	return parsed, nil
 }
 
 // parseCostModeFlag validates the resolved --cel-cost-mode flag value, rejecting empty or

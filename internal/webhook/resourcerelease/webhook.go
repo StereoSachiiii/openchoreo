@@ -17,6 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	openritidevv1alpha1 "github.com/openriti-platform/openriti/api/v1alpha1"
+	"github.com/openriti-platform/openriti/internal/limits"
 	"github.com/openriti-platform/openriti/internal/schema"
 	resourcevalidation "github.com/openriti-platform/openriti/internal/validation/resource"
 )
@@ -30,9 +31,9 @@ var omitValue = field.OmitValueType{}
 
 // SetupResourceReleaseWebhookWithManager registers the validating webhook for
 // ResourceRelease in the manager.
-func SetupResourceReleaseWebhookWithManager(mgr ctrl.Manager) error {
+func SetupResourceReleaseWebhookWithManager(mgr ctrl.Manager, sd limits.SchemaDefaults) error {
 	return ctrl.NewWebhookManagedBy(mgr, &openritidevv1alpha1.ResourceRelease{}).
-		WithCustomValidator(&Validator{}).
+		WithCustomValidator(&Validator{schemaDefaults: sd}).
 		Complete()
 }
 
@@ -40,7 +41,9 @@ func SetupResourceReleaseWebhookWithManager(mgr ctrl.Manager) error {
 
 // Validator validates ResourceRelease resources.
 // +kubebuilder:object:generate=false
-type Validator struct{}
+type Validator struct {
+	schemaDefaults limits.SchemaDefaults
+}
 
 var _ webhook.CustomValidator = &Validator{}
 
@@ -55,8 +58,8 @@ func (v *Validator) ValidateCreate(_ context.Context, obj runtime.Object) (admis
 	resourcereleaselog.Info("Validation for ResourceRelease upon creation", "name", rr.GetName())
 
 	allErrs := field.ErrorList{}
-	allErrs = append(allErrs, validateParametersAgainstSnapshot(rr)...)
-	allErrs = append(allErrs, validateEmbeddedResourceType(rr)...)
+	allErrs = append(allErrs, v.validateParametersAgainstSnapshot(rr)...)
+	allErrs = append(allErrs, v.validateEmbeddedResourceType(rr)...)
 
 	if len(allErrs) > 0 {
 		return nil, apierrors.NewInvalid(rr.GroupVersionKind().GroupKind(), rr.GetName(), allErrs)
@@ -93,7 +96,7 @@ func (v *Validator) ValidateDelete(_ context.Context, obj runtime.Object) (admis
 // embedded snapshot's parameters.openAPIV3Schema. Mirrors
 // internal/webhook/componentrelease/webhook.go::validateParamsAgainstSchema —
 // the snapshot lives on the same object, so no cross-CRD lookup is needed.
-func validateParametersAgainstSnapshot(rr *openritidevv1alpha1.ResourceRelease) field.ErrorList {
+func (v *Validator) validateParametersAgainstSnapshot(rr *openritidevv1alpha1.ResourceRelease) field.ErrorList {
 	section := rr.Spec.ResourceType.Spec.Parameters
 	if section == nil {
 		return nil
@@ -106,8 +109,12 @@ func validateParametersAgainstSnapshot(rr *openritidevv1alpha1.ResourceRelease) 
 
 	fieldPath := field.NewPath("spec", "parameters")
 
-	jsonSchema, err := schema.SectionToJSONSchema(section)
+	eff, err := schema.NewBoundedSection(section, v.schemaDefaults)
 	if err != nil {
+		return field.ErrorList{field.Invalid(fieldPath, omitValue,
+			fmt.Sprintf("ResourceType snapshot has invalid parameters schema: %v", err))}
+	}
+	if _, err := eff.JSONSchema(); err != nil {
 		return field.ErrorList{field.Invalid(fieldPath, omitValue,
 			fmt.Sprintf("ResourceType snapshot has invalid parameters schema: %v", err))}
 	}
@@ -122,23 +129,33 @@ func validateParametersAgainstSnapshot(rr *openritidevv1alpha1.ResourceRelease) 
 		params = map[string]any{}
 	}
 
-	if err := schema.ValidateWithJSONSchema(params, jsonSchema); err != nil {
-		return field.ErrorList{field.Invalid(fieldPath, omitValue,
-			fmt.Sprintf("parameters do not match ResourceType schema: %v", err))}
+	if st, err := eff.Structural(); err == nil && st != nil {
+		params = schema.ApplyDefaults(params, st)
+	}
+
+	if err := eff.ValidatePayload(params); err != nil {
+		detail := fmt.Sprintf("parameters do not match ResourceType schema: %v", err)
+		if v.schemaDefaults.Enabled && passesWithoutDefaults(section, params) {
+			detail += schema.DefaultBoundsRejectionSuffix
+		}
+		return field.ErrorList{field.Invalid(fieldPath, omitValue, detail)}
 	}
 	return nil
 }
 
+func passesWithoutDefaults(section *openritidevv1alpha1.SchemaSection, params map[string]any) bool {
+	orig, err := schema.NewBoundedSection(section, limits.DefaultSchemaDefaults())
+	if err != nil || orig == nil {
+		return false
+	}
+	return orig.ValidatePayload(params) == nil
+}
+
 // validateEmbeddedResourceType re-runs the resource-type spec validator
-// against the embedded snapshot. Defends against schema drift between when
-// the release was cut and admission today: a webhook upgrade can tighten CEL
-// rules that previously admitted a permissive ResourceType, and we want
-// those releases to be rejected at admission rather than silently rendering
-// failed at runtime. Mirrors componentrelease.validateEmbeddedResourceTemplates. The
-// local-dev-addresses annotation is checked against the same snapshot.
-func validateEmbeddedResourceType(rr *openritidevv1alpha1.ResourceRelease) field.ErrorList {
+// against the embedded snapshot using the same schemaDefaults as type admission.
+func (v *Validator) validateEmbeddedResourceType(rr *openritidevv1alpha1.ResourceRelease) field.ErrorList {
 	specPath := field.NewPath("spec", "resourceType", "spec")
-	errs := resourcevalidation.ValidateResourceTypeSpec(&rr.Spec.ResourceType.Spec, specPath)
+	_, _, _, errs := resourcevalidation.ValidateResourceTypeSpecWithSchemas(&rr.Spec.ResourceType.Spec, specPath, v.schemaDefaults)
 	return append(errs, resourcevalidation.ValidateLocalDevAddressesAnnotation(
 		rr.Annotations, rr.Spec.ResourceType.Spec.Outputs, field.NewPath("metadata", "annotations"))...)
 }

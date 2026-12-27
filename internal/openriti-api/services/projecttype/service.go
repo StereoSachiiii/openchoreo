@@ -13,6 +13,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openritiv1alpha1 "github.com/openriti-platform/openriti/api/v1alpha1"
+	"github.com/openriti-platform/openriti/internal/limits"
 	"github.com/openriti-platform/openriti/internal/openriti-api/services"
 	"github.com/openriti-platform/openriti/internal/schema"
 )
@@ -190,7 +191,7 @@ func (s *projectTypeService) GetProjectTypeSchema(ctx context.Context, namespace
 		return nil, err
 	}
 
-	rawSchema, err := schema.SectionToRawJSONSchema(pt.Spec.Parameters)
+	rawSchema, err := schema.SectionToRawJSONSchema(pt.Spec.Parameters, limits.DefaultSchemaDefaults())
 	if err != nil {
 		return nil, fmt.Errorf("failed to convert to JSON schema: %w", err)
 	}

@@ -14,6 +14,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	openritiv1alpha1 "github.com/openriti-platform/openriti/api/v1alpha1"
+	"github.com/openriti-platform/openriti/internal/schema"
 )
 
 // traitIndexRegex matches webhook trait field path index: spec.componentProfile.traits[<index>].
@@ -281,7 +282,7 @@ func classifyAutoDeployCauses(causes []metav1.StatusCause, comp *openritiv1alpha
 }
 
 func isPlatformLimitCause(msg string) bool {
-	return strings.Contains(msg, "includes platform default bounds") ||
+	return strings.Contains(msg, schema.DefaultBoundsRejectionSuffix) ||
 		strings.Contains(msg, "maximum allowable nesting depth") ||
 		strings.Contains(msg, "exceeds maximum depth") ||
 		strings.Contains(msg, "platform-wide limit") ||

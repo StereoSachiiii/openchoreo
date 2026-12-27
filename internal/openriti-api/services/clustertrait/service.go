@@ -13,14 +13,16 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openritiv1alpha1 "github.com/openriti-platform/openriti/api/v1alpha1"
+	"github.com/openriti-platform/openriti/internal/limits"
 	"github.com/openriti-platform/openriti/internal/openriti-api/services"
 	"github.com/openriti-platform/openriti/internal/schema"
 )
 
 // clusterTraitService handles cluster trait business logic without authorization checks.
 type clusterTraitService struct {
-	k8sClient client.Client
-	logger    *slog.Logger
+	k8sClient      client.Client
+	logger         *slog.Logger
+	schemaDefaults limits.SchemaDefaults
 }
 
 var _ Service = (*clusterTraitService)(nil)
@@ -31,10 +33,11 @@ var clusterTraitTypeMeta = metav1.TypeMeta{
 }
 
 // NewService creates a new cluster trait service without authorization.
-func NewService(k8sClient client.Client, logger *slog.Logger) Service {
+func NewService(k8sClient client.Client, logger *slog.Logger, sd limits.SchemaDefaults) Service {
 	return &clusterTraitService{
-		k8sClient: k8sClient,
-		logger:    logger,
+		k8sClient:      k8sClient,
+		logger:         logger,
+		schemaDefaults: sd,
 	}
 }
 
@@ -181,7 +184,7 @@ func (s *clusterTraitService) GetClusterTraitSchema(ctx context.Context, cluster
 	}
 
 	// Convert to raw JSON Schema map, preserving vendor extensions (x-*) for frontend consumers
-	rawSchema, err := schema.SectionToRawJSONSchema(trait.Spec.Parameters)
+	rawSchema, err := schema.SectionToRawJSONSchema(trait.Spec.Parameters, s.schemaDefaults)
 	if err != nil {
 		return nil, fmt.Errorf("failed to convert to JSON schema: %w", err)
 	}

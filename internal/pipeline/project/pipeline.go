@@ -304,7 +304,7 @@ func extractAndDefault(raw *runtime.RawExtension, section *v1alpha1.SchemaSectio
 	if err != nil {
 		return nil, err
 	}
-	structural, err := schema.ResolveSectionToStructural(section)
+	structural, err := schema.ResolveSectionToStructural(section, limits.DefaultSchemaDefaults())
 	if err != nil {
 		return nil, err
 	}

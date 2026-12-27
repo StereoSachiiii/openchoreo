@@ -11,6 +11,7 @@ import (
 
 	openritiv1alpha1 "github.com/openriti-platform/openriti/api/v1alpha1"
 	authz "github.com/openriti-platform/openriti/internal/authz/core"
+	"github.com/openriti-platform/openriti/internal/limits"
 	"github.com/openriti-platform/openriti/internal/openriti-api/services"
 )
 
@@ -28,9 +29,9 @@ type clusterComponentTypeServiceWithAuthz struct {
 var _ Service = (*clusterComponentTypeServiceWithAuthz)(nil)
 
 // NewServiceWithAuthz creates a cluster component type service with authorization checks.
-func NewServiceWithAuthz(k8sClient client.Client, authzPDP authz.PDP, logger *slog.Logger) Service {
+func NewServiceWithAuthz(k8sClient client.Client, authzPDP authz.PDP, logger *slog.Logger, sd limits.SchemaDefaults) Service {
 	return &clusterComponentTypeServiceWithAuthz{
-		internal: NewService(k8sClient, logger),
+		internal: NewService(k8sClient, logger, sd),
 		authz:    services.NewAuthzChecker(authzPDP, logger),
 	}
 }

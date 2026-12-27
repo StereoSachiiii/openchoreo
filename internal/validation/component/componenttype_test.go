@@ -14,6 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation/field"
 
 	"github.com/openriti-platform/openriti/api/v1alpha1"
+	"github.com/openriti-platform/openriti/internal/limits"
 	openritischema "github.com/openriti-platform/openriti/internal/schema"
 )
 
@@ -190,7 +191,7 @@ func TestValidateResourcesWithSchema_OneOfInEnvironmentConfigs(t *testing.T) {
 				"default": float64(3600),
 			},
 		},
-	})
+	}, limits.DefaultSchemaDefaults())
 	require.NoError(t, err, "failed to build environmentConfigs structural schema")
 
 	tests := []struct {

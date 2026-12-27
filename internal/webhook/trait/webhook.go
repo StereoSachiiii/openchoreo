@@ -17,6 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	openritidevv1alpha1 "github.com/openriti-platform/openriti/api/v1alpha1"
+	"github.com/openriti-platform/openriti/internal/limits"
 	"github.com/openriti-platform/openriti/internal/validation/component"
 	"github.com/openriti-platform/openriti/internal/validation/cost"
 	"github.com/openriti-platform/openriti/internal/validation/schemautil"
@@ -28,9 +29,9 @@ import (
 var traitlog = logf.Log.WithName("trait-resource")
 
 // SetupTraitWebhookWithManager registers the webhook for Trait in the manager.
-func SetupTraitWebhookWithManager(mgr ctrl.Manager, opts ...cost.Option) error {
+func SetupTraitWebhookWithManager(mgr ctrl.Manager, sd limits.SchemaDefaults, opts ...cost.Option) error {
 	return ctrl.NewWebhookManagedBy(mgr, &openritidevv1alpha1.Trait{}).
-		WithCustomValidator(NewValidator(opts...)).
+		WithCustomValidator(NewValidator(sd, opts...)).
 		Complete()
 }
 
@@ -39,13 +40,15 @@ func SetupTraitWebhookWithManager(mgr ctrl.Manager, opts ...cost.Option) error {
 // Validator validates Trait resources
 // +kubebuilder:object:generate=false
 type Validator struct {
-	costChecker *cost.WebhookCostChecker
+	costChecker    *cost.WebhookCostChecker
+	schemaDefaults limits.SchemaDefaults
 }
 
 // NewValidator constructs a Validator configured with the given cost options.
-func NewValidator(opts ...cost.Option) *Validator {
+func NewValidator(sd limits.SchemaDefaults, opts ...cost.Option) *Validator {
 	return &Validator{
-		costChecker: cost.NewWebhookCostChecker(opts...),
+		costChecker:    cost.NewWebhookCostChecker(opts...),
+		schemaDefaults: sd,
 	}
 }
 
@@ -62,8 +65,8 @@ func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (adm
 	allErrs := field.ErrorList{}
 
 	// Extract and validate schemas, getting structural schemas for CEL validation
-	paramSchema, envSchema, schemaErrs := schemautil.ExtractAndValidateSchemas(
-		trait.Spec.Parameters, trait.Spec.EnvironmentConfigs, field.NewPath("spec"),
+	paramSchema, envSchema, boundWarnings, schemaErrs := schemautil.ExtractAndValidateSchemas(
+		trait.Spec.Parameters, trait.Spec.EnvironmentConfigs, field.NewPath("spec"), v.schemaDefaults,
 	)
 	allErrs = append(allErrs, schemaErrs...)
 
@@ -82,7 +85,7 @@ func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (adm
 		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
 			return component.EstimateTrait(trait.Spec, paramSchema, envSchema, opts...)
 		})
-	return costWarnings, err
+	return append(boundWarnings, costWarnings...), err
 }
 
 // ValidateUpdate implements webhook.CustomValidator so a webhook will be registered for the type Trait.
@@ -91,25 +94,23 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 	return webhookutil.ValidateTemplateUpdate(ctx, oldObj, newObj, webhookutil.TemplateUpdateHooks[*openritidevv1alpha1.Trait, openritidevv1alpha1.TraitSpec]{
 		Kind:    "Trait",
 		Checker: v.costChecker,
-		SpecOf:  func(tr *openritidevv1alpha1.Trait) openritidevv1alpha1.TraitSpec { return tr.Spec },
+		SpecOf:  func(t *openritidevv1alpha1.Trait) openritidevv1alpha1.TraitSpec { return t.Spec },
 		ValidateNew: func(newTrait *openritidevv1alpha1.Trait) (admission.Warnings, field.ErrorList) {
 			traitlog.Info("Validation for Trait upon update", "name", newTrait.GetName())
 			allErrs := field.ErrorList{}
+			var boundWarnings admission.Warnings
 			var schemaErrs field.ErrorList
-			paramSchema, envSchema, schemaErrs = schemautil.ExtractAndValidateSchemas(
-				newTrait.Spec.Parameters, newTrait.Spec.EnvironmentConfigs, field.NewPath("spec"),
+			paramSchema, envSchema, boundWarnings, schemaErrs = schemautil.ExtractAndValidateSchemas(
+				newTrait.Spec.Parameters, newTrait.Spec.EnvironmentConfigs, field.NewPath("spec"), v.schemaDefaults,
 			)
 			allErrs = append(allErrs, schemaErrs...)
-			allErrs = append(allErrs, component.ValidateTraitCreateTemplates(
-				newTrait.Spec.Creates, field.NewPath("spec", "creates"))...)
-			allErrs = append(allErrs, component.ValidateTraitCreatesAndPatchesWithSchema(
-				newTrait, paramSchema, envSchema,
-			)...)
-			return nil, allErrs
+			allErrs = append(allErrs, component.ValidateTraitCreateTemplates(newTrait.Spec.Creates, field.NewPath("spec", "creates"))...)
+			allErrs = append(allErrs, component.ValidateTraitCreatesAndPatchesWithSchema(newTrait, paramSchema, envSchema)...)
+			return boundWarnings, allErrs
 		},
 		EstimateOld: func(oldTrait *openritidevv1alpha1.Trait, opts ...cost.Option) (cost.TemplateEstimate, error) {
 			oldParamSchema, oldEnvSchema, err := schemautil.ExtractSchemasStrict(
-				oldTrait.Spec.Parameters, oldTrait.Spec.EnvironmentConfigs,
+				oldTrait.Spec.Parameters, oldTrait.Spec.EnvironmentConfigs, v.schemaDefaults,
 			)
 			if err != nil {
 				return cost.TemplateEstimate{}, err

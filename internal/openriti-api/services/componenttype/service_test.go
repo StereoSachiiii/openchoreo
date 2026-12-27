@@ -15,6 +15,7 @@ import (
 
 	openritiv1alpha1 "github.com/openriti-platform/openriti/api/v1alpha1"
 	"github.com/openriti-platform/openriti/internal/openriti-api/services"
+	"github.com/openriti-platform/openriti/internal/limits"
 	"github.com/openriti-platform/openriti/internal/openriti-api/services/testutil"
 )
 
@@ -22,7 +23,7 @@ const testNamespace = "test-ns"
 
 func newService(t *testing.T, objs ...client.Object) Service {
 	t.Helper()
-	return NewService(testutil.NewFakeClient(objs...), testutil.TestLogger())
+	return NewService(testutil.NewFakeClient(objs...), testutil.TestLogger(), limits.DefaultSchemaDefaults())
 }
 
 func TestCreateComponentType(t *testing.T) {

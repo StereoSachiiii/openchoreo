@@ -201,7 +201,7 @@ func TestForEach_ExactTypesBoundsAndNoShadowing(t *testing.T) {
 		}
 	}`
 	sec := &v1alpha1.SchemaSection{OpenAPIV3Schema: &runtime.RawExtension{Raw: []byte(rawSchema)}}
-	paramSchema, _, errs := schemautil.ExtractAndValidateSchemas(sec, nil, field.NewPath("spec"))
+	paramSchema, _, _, errs := schemautil.ExtractAndValidateSchemas(sec, nil, field.NewPath("spec"), limits.DefaultSchemaDefaults())
 	require.Empty(t, errs)
 
 	compEnv, compProv, _, err := BuildComponentCELEnvWithRoots(SchemaOptions{ParametersSchema: paramSchema})
@@ -315,7 +315,7 @@ func TestForEach_ExactTypesBoundsAndNoShadowing(t *testing.T) {
 				"cube": {"type": "array", "maxItems": 2, "items": {"type": "array", "maxItems": 2, "items": {"type": "array", "maxItems": 2, "items": {"type": "string"}}}}
 			}
 		}`)}}
-		schemaWithUnbounded, _, errs := schemautil.ExtractAndValidateSchemas(sec, nil, field.NewPath("spec"))
+		schemaWithUnbounded, _, _, errs := schemautil.ExtractAndValidateSchemas(sec, nil, field.NewPath("spec"), limits.SchemaDefaults{})
 		require.Empty(t, errs)
 		env2, prov2, _, err := BuildComponentCELEnvWithRoots(SchemaOptions{ParametersSchema: schemaWithUnbounded})
 		require.NoError(t, err)
@@ -532,7 +532,7 @@ func TestXKubernetesExtensions_EndToEndCostEstimation(t *testing.T) {
 			},
 		},
 	}
-	structural, err := schema.OpenAPIV3ToStructural(rawSchema)
+	structural, err := schema.OpenAPIV3ToStructural(rawSchema, limits.DefaultSchemaDefaults())
 	require.NoError(t, err)
 	paramDT := schemautil.SchemaToDeclType(structural, "Parameters")
 	roots := map[string]*apiservercel.DeclType{"parameters": paramDT}

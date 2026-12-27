@@ -74,7 +74,7 @@ func TestAllTemplateWebhooks_CostWiringGuardrail(t *testing.T) {
 		{
 			name: "ComponentType",
 			newValidator: func(mode cost.Mode, opts ...cost.Option) webhook.CustomValidator {
-				return componenttype.NewValidator(append([]cost.Option{cost.WithMode(mode)}, opts...)...)
+				return componenttype.NewValidator(limits.DefaultSchemaDefaults(), append([]cost.Option{cost.WithMode(mode)}, opts...)...)
 			},
 			makeObject: func(sec *v1alpha1.SchemaSection) runtime.Object {
 				return &v1alpha1.ComponentType{
@@ -90,7 +90,7 @@ func TestAllTemplateWebhooks_CostWiringGuardrail(t *testing.T) {
 		{
 			name: "ClusterComponentType",
 			newValidator: func(mode cost.Mode, opts ...cost.Option) webhook.CustomValidator {
-				return clustercomponenttype.NewValidator(append([]cost.Option{cost.WithMode(mode)}, opts...)...)
+				return clustercomponenttype.NewValidator(limits.DefaultSchemaDefaults(), append([]cost.Option{cost.WithMode(mode)}, opts...)...)
 			},
 			makeObject: func(sec *v1alpha1.SchemaSection) runtime.Object {
 				return &v1alpha1.ClusterComponentType{
@@ -106,7 +106,7 @@ func TestAllTemplateWebhooks_CostWiringGuardrail(t *testing.T) {
 		{
 			name: "Trait",
 			newValidator: func(mode cost.Mode, opts ...cost.Option) webhook.CustomValidator {
-				return trait.NewValidator(append([]cost.Option{cost.WithMode(mode)}, opts...)...)
+				return trait.NewValidator(limits.DefaultSchemaDefaults(), append([]cost.Option{cost.WithMode(mode)}, opts...)...)
 			},
 			makeObject: func(sec *v1alpha1.SchemaSection) runtime.Object {
 				return &v1alpha1.Trait{
@@ -121,7 +121,7 @@ func TestAllTemplateWebhooks_CostWiringGuardrail(t *testing.T) {
 		{
 			name: "ClusterTrait",
 			newValidator: func(mode cost.Mode, opts ...cost.Option) webhook.CustomValidator {
-				return clustertrait.NewValidator(append([]cost.Option{cost.WithMode(mode)}, opts...)...)
+				return clustertrait.NewValidator(limits.DefaultSchemaDefaults(), append([]cost.Option{cost.WithMode(mode)}, opts...)...)
 			},
 			makeObject: func(sec *v1alpha1.SchemaSection) runtime.Object {
 				return &v1alpha1.ClusterTrait{
@@ -136,7 +136,7 @@ func TestAllTemplateWebhooks_CostWiringGuardrail(t *testing.T) {
 		{
 			name: "EndpointType",
 			newValidator: func(mode cost.Mode, opts ...cost.Option) webhook.CustomValidator {
-				return endpointtype.NewValidator(append([]cost.Option{cost.WithMode(mode)}, opts...)...)
+				return endpointtype.NewValidator(limits.DefaultSchemaDefaults(), append([]cost.Option{cost.WithMode(mode)}, opts...)...)
 			},
 			makeObject: func(sec *v1alpha1.SchemaSection) runtime.Object {
 				return &v1alpha1.EndpointType{
@@ -151,7 +151,7 @@ func TestAllTemplateWebhooks_CostWiringGuardrail(t *testing.T) {
 		{
 			name: "ClusterEndpointType",
 			newValidator: func(mode cost.Mode, opts ...cost.Option) webhook.CustomValidator {
-				return clusterendpointtype.NewValidator(append([]cost.Option{cost.WithMode(mode)}, opts...)...)
+				return clusterendpointtype.NewValidator(limits.DefaultSchemaDefaults(), append([]cost.Option{cost.WithMode(mode)}, opts...)...)
 			},
 			makeObject: func(sec *v1alpha1.SchemaSection) runtime.Object {
 				return &v1alpha1.ClusterEndpointType{
@@ -166,7 +166,7 @@ func TestAllTemplateWebhooks_CostWiringGuardrail(t *testing.T) {
 		{
 			name: "ResourceType",
 			newValidator: func(mode cost.Mode, opts ...cost.Option) webhook.CustomValidator {
-				return resourcetype.NewValidator(append([]cost.Option{cost.WithMode(mode)}, opts...)...)
+				return resourcetype.NewValidator(limits.DefaultSchemaDefaults(), append([]cost.Option{cost.WithMode(mode)}, opts...)...)
 			},
 			makeObject: func(sec *v1alpha1.SchemaSection) runtime.Object {
 				return &v1alpha1.ResourceType{
@@ -181,7 +181,7 @@ func TestAllTemplateWebhooks_CostWiringGuardrail(t *testing.T) {
 		{
 			name: "ClusterResourceType",
 			newValidator: func(mode cost.Mode, opts ...cost.Option) webhook.CustomValidator {
-				return clusterresourcetype.NewValidator(append([]cost.Option{cost.WithMode(mode)}, opts...)...)
+				return clusterresourcetype.NewValidator(limits.DefaultSchemaDefaults(), append([]cost.Option{cost.WithMode(mode)}, opts...)...)
 			},
 			makeObject: func(sec *v1alpha1.SchemaSection) runtime.Object {
 				return &v1alpha1.ClusterResourceType{

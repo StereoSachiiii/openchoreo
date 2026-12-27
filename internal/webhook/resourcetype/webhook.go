@@ -17,6 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	openritidevv1alpha1 "github.com/openriti-platform/openriti/api/v1alpha1"
+	"github.com/openriti-platform/openriti/internal/limits"
 	"github.com/openriti-platform/openriti/internal/validation/cost"
 	resourcevalidation "github.com/openriti-platform/openriti/internal/validation/resource"
 	"github.com/openriti-platform/openriti/internal/validation/schemautil"
@@ -30,9 +31,9 @@ var resourcetypelog = logf.Log.WithName("resourcetype-resource")
 
 // SetupResourceTypeWebhookWithManager registers the validating webhook for
 // ResourceType in the manager.
-func SetupResourceTypeWebhookWithManager(mgr ctrl.Manager, opts ...cost.Option) error {
+func SetupResourceTypeWebhookWithManager(mgr ctrl.Manager, sd limits.SchemaDefaults, opts ...cost.Option) error {
 	return ctrl.NewWebhookManagedBy(mgr, &openritidevv1alpha1.ResourceType{}).
-		WithCustomValidator(NewValidator(opts...)).
+		WithCustomValidator(NewValidator(sd, opts...)).
 		Complete()
 }
 
@@ -41,13 +42,15 @@ func SetupResourceTypeWebhookWithManager(mgr ctrl.Manager, opts ...cost.Option) 
 // Validator validates ResourceType resources.
 // +kubebuilder:object:generate=false
 type Validator struct {
-	costChecker *cost.WebhookCostChecker
+	costChecker    *cost.WebhookCostChecker
+	schemaDefaults limits.SchemaDefaults
 }
 
 // NewValidator constructs a Validator configured with the given cost options.
-func NewValidator(opts ...cost.Option) *Validator {
+func NewValidator(sd limits.SchemaDefaults, opts ...cost.Option) *Validator {
 	return &Validator{
-		costChecker: cost.NewWebhookCostChecker(opts...),
+		costChecker:    cost.NewWebhookCostChecker(opts...),
+		schemaDefaults: sd,
 	}
 }
 
@@ -61,7 +64,7 @@ func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (adm
 	}
 	resourcetypelog.Info("Validation for ResourceType upon creation", "name", rt.GetName())
 
-	paramSchema, envSchema, errs := resourcevalidation.ValidateResourceTypeSpecWithSchemas(&rt.Spec, field.NewPath("spec"))
+	paramSchema, envSchema, boundWarnings, errs := resourcevalidation.ValidateResourceTypeSpecWithSchemas(&rt.Spec, field.NewPath("spec"), v.schemaDefaults)
 	errs = append(errs, resourcevalidation.ValidateLocalDevAddressesAnnotation(
 		rt.Annotations, rt.Spec.Outputs, field.NewPath("metadata", "annotations"))...)
 	if len(errs) > 0 {
@@ -72,7 +75,7 @@ func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (adm
 		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
 			return resourcevalidation.Estimate(rt.Spec, paramSchema, envSchema, opts...)
 		})
-	return costWarnings, err
+	return append(boundWarnings, costWarnings...), err
 }
 
 // ValidateUpdate re-runs the validator on the new object. Spec immutability
@@ -86,15 +89,16 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 		SpecOf:  func(rt *openritidevv1alpha1.ResourceType) openritidevv1alpha1.ResourceTypeSpec { return rt.Spec },
 		ValidateNew: func(rt *openritidevv1alpha1.ResourceType) (admission.Warnings, field.ErrorList) {
 			resourcetypelog.Info("Validation for ResourceType upon update", "name", rt.GetName())
+			var boundWarnings admission.Warnings
 			var errs field.ErrorList
-			paramSchema, envSchema, errs = resourcevalidation.ValidateResourceTypeSpecWithSchemas(&rt.Spec, field.NewPath("spec"))
+			paramSchema, envSchema, boundWarnings, errs = resourcevalidation.ValidateResourceTypeSpecWithSchemas(&rt.Spec, field.NewPath("spec"), v.schemaDefaults)
 			errs = append(errs, resourcevalidation.ValidateLocalDevAddressesAnnotation(
 				rt.Annotations, rt.Spec.Outputs, field.NewPath("metadata", "annotations"))...)
-			return nil, errs
+			return boundWarnings, errs
 		},
 		EstimateOld: func(oldRT *openritidevv1alpha1.ResourceType, opts ...cost.Option) (cost.TemplateEstimate, error) {
 			oldParamSchema, oldEnvSchema, err := schemautil.ExtractSchemasStrict(
-				oldRT.Spec.Parameters, oldRT.Spec.EnvironmentConfigs,
+				oldRT.Spec.Parameters, oldRT.Spec.EnvironmentConfigs, v.schemaDefaults,
 			)
 			if err != nil {
 				return cost.TemplateEstimate{}, err

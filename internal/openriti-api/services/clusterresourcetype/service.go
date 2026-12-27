@@ -13,14 +13,16 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openritiv1alpha1 "github.com/openriti-platform/openriti/api/v1alpha1"
+	"github.com/openriti-platform/openriti/internal/limits"
 	"github.com/openriti-platform/openriti/internal/openriti-api/services"
 	"github.com/openriti-platform/openriti/internal/schema"
 )
 
 // clusterResourceTypeService handles cluster resource type business logic without authorization checks.
 type clusterResourceTypeService struct {
-	k8sClient client.Client
-	logger    *slog.Logger
+	k8sClient      client.Client
+	logger         *slog.Logger
+	schemaDefaults limits.SchemaDefaults
 }
 
 var _ Service = (*clusterResourceTypeService)(nil)
@@ -31,10 +33,11 @@ var clusterResourceTypeTypeMeta = metav1.TypeMeta{
 }
 
 // NewService creates a new cluster resource type service without authorization.
-func NewService(k8sClient client.Client, logger *slog.Logger) Service {
+func NewService(k8sClient client.Client, logger *slog.Logger, sd limits.SchemaDefaults) Service {
 	return &clusterResourceTypeService{
-		k8sClient: k8sClient,
-		logger:    logger,
+		k8sClient:      k8sClient,
+		logger:         logger,
+		schemaDefaults: sd,
 	}
 }
 
@@ -177,7 +180,7 @@ func (s *clusterResourceTypeService) GetClusterResourceTypeSchema(ctx context.Co
 		return nil, err
 	}
 
-	rawSchema, err := schema.SectionToRawJSONSchema(crt.Spec.Parameters)
+	rawSchema, err := schema.SectionToRawJSONSchema(crt.Spec.Parameters, s.schemaDefaults)
 	if err != nil {
 		return nil, fmt.Errorf("failed to convert to JSON schema: %w", err)
 	}

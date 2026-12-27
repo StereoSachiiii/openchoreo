@@ -17,6 +17,7 @@ import (
 	k8syaml "sigs.k8s.io/yaml"
 
 	openritidevv1alpha1 "github.com/openriti-platform/openriti/api/v1alpha1"
+	"github.com/openriti-platform/openriti/internal/limits"
 	"github.com/openriti-platform/openriti/internal/validation/cost"
 )
 
@@ -1493,7 +1494,7 @@ var _ = Describe("ComponentType Webhook", func() {
 			err = k8syaml.Unmarshal(jsonData, &ct)
 			Expect(err).NotTo(HaveOccurred())
 
-			enforceValidator := NewValidator(cost.WithMode(cost.ModeEnforce))
+			enforceValidator := NewValidator(limits.DefaultSchemaDefaults(), cost.WithMode(cost.ModeEnforce))
 			warnings, err := enforceValidator.ValidateCreate(ctx, &ct)
 			Expect(err).NotTo(HaveOccurred(), "service.yaml must be admitted under enforce mode")
 			Expect(warnings).To(BeEmpty())
@@ -1518,7 +1519,7 @@ var _ = Describe("ComponentType Webhook", func() {
 				},
 			}
 
-			enforceValidator := NewValidator(cost.WithMode(cost.ModeEnforce))
+			enforceValidator := NewValidator(limits.DefaultSchemaDefaults(), cost.WithMode(cost.ModeEnforce))
 			warnings, err := enforceValidator.ValidateCreate(ctx, ct)
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("CEL cost verdict: OVER BUDGET"))
@@ -1544,7 +1545,7 @@ var _ = Describe("ComponentType Webhook", func() {
 				},
 			}
 
-			warnValidator := NewValidator(cost.WithMode(cost.ModeWarn))
+			warnValidator := NewValidator(limits.DefaultSchemaDefaults(), cost.WithMode(cost.ModeWarn))
 			warnings, err := warnValidator.ValidateCreate(ctx, ct)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(warnings).NotTo(BeEmpty())
@@ -1588,7 +1589,7 @@ var _ = Describe("ComponentType Webhook", func() {
 				},
 			}
 
-			enforceValidator := NewValidator(cost.WithMode(cost.ModeEnforce))
+			enforceValidator := NewValidator(limits.DefaultSchemaDefaults(), cost.WithMode(cost.ModeEnforce))
 			warnings, err := enforceValidator.ValidateUpdate(ctx, oldCT, newCT)
 			Expect(err).NotTo(HaveOccurred(), "ratchet update with same within-budget verdict must succeed")
 			Expect(warnings).To(BeEmpty())
@@ -1638,7 +1639,7 @@ var _ = Describe("ComponentType Webhook", func() {
 			newCT := oldCT.DeepCopy()
 			newCT.Spec.Parameters = relaxedSchema
 
-			enforceValidator := NewValidator(cost.WithMode(cost.ModeEnforce))
+			enforceValidator := NewValidator(limits.DefaultSchemaDefaults(), cost.WithMode(cost.ModeEnforce))
 			_, err := enforceValidator.ValidateCreate(ctx, oldCT)
 			Expect(err).NotTo(HaveOccurred(), "oldCT with maxItems=5 must be within budget")
 

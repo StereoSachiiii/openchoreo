@@ -19,6 +19,7 @@ import (
 	k8syaml "sigs.k8s.io/yaml"
 
 	"github.com/openriti-platform/openriti/api/v1alpha1"
+	"github.com/openriti-platform/openriti/internal/limits"
 	"github.com/openriti-platform/openriti/internal/validation/component"
 	"github.com/openriti-platform/openriti/internal/validation/cost"
 	endpointvalidation "github.com/openriti-platform/openriti/internal/validation/endpoint"
@@ -30,7 +31,7 @@ import (
 func mustExtractSchema(t *testing.T, rawJSON string) (*v1alpha1.SchemaSection, *apiextschema.Structural) {
 	t.Helper()
 	sec := &v1alpha1.SchemaSection{OpenAPIV3Schema: &runtime.RawExtension{Raw: []byte(rawJSON)}}
-	st, _, errs := schemautil.ExtractAndValidateSchemas(sec, nil, field.NewPath("spec"))
+	st, _, _, errs := schemautil.ExtractAndValidateSchemas(sec, nil, field.NewPath("spec"), limits.SchemaDefaults{})
 	require.Empty(t, errs)
 	return sec, st
 }
@@ -343,7 +344,7 @@ func TestPR4Regressions_ScopeCollisionsEndpointURLsWorkflowTypesAndIstioSplit(t 
 		require.NoError(t, err)
 		var cet v1alpha1.ClusterEndpointType
 		require.NoError(t, json.Unmarshal(jsonBytes, &cet))
-		pS, eS, valErrs := endpointvalidation.ValidateClusterEndpointTypeSpecWithSchemas(&cet.Spec, field.NewPath("spec"))
+		pS, eS, _, valErrs := endpointvalidation.ValidateClusterEndpointTypeSpecWithSchemas(&cet.Spec, field.NewPath("spec"), limits.SchemaDefaults{})
 		require.Empty(t, valErrs)
 		est, err := endpointvalidation.Estimate(v1alpha1.EndpointTypeSpec(cet.Spec), pS, eS)
 		require.NoError(t, err)

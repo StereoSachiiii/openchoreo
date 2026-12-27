@@ -17,6 +17,7 @@ import (
 	openritiv1alpha1 "github.com/openriti-platform/openriti/api/v1alpha1"
 	"github.com/openriti-platform/openriti/internal/componentrelease"
 	"github.com/openriti-platform/openriti/internal/labels"
+	"github.com/openriti-platform/openriti/internal/limits"
 	"github.com/openriti-platform/openriti/internal/openriti-api/services"
 	projectsvc "github.com/openriti-platform/openriti/internal/openriti-api/services/project"
 	"github.com/openriti-platform/openriti/internal/releaseline"
@@ -620,9 +621,10 @@ func (s *componentService) GetComponentSchema(ctx context.Context, namespaceName
 		Properties: make(map[string]extv1.JSONSchemaProps),
 	}
 
-	// Only add componentTypeEnvironmentConfigs if there are actual environmentConfigs
+	// Only add componentTypeEnvironmentConfigs if there are actual environmentConfigs.
+	// environmentConfigs are not enforced against platform schemaDefaults by admission webhooks.
 	if envRaw := ct.Spec.EnvironmentConfigs.GetRaw(); envRaw != nil && envRaw.Raw != nil {
-		jsonSchema, err := openritischema.SectionToJSONSchema(ct.Spec.EnvironmentConfigs)
+		jsonSchema, err := openritischema.SectionToJSONSchema(ct.Spec.EnvironmentConfigs, limits.DefaultSchemaDefaults())
 		if err != nil {
 			return nil, fmt.Errorf("failed to convert to JSON schema: %w", err)
 		}
@@ -702,7 +704,7 @@ func (s *componentService) GetComponentReleaseSchema(ctx context.Context, namesp
 	}
 
 	if envRaw := release.Spec.ComponentType.Spec.EnvironmentConfigs.GetRaw(); envRaw != nil && envRaw.Raw != nil {
-		jsonSchema, err := openritischema.SectionToJSONSchema(release.Spec.ComponentType.Spec.EnvironmentConfigs)
+		jsonSchema, err := openritischema.SectionToJSONSchema(release.Spec.ComponentType.Spec.EnvironmentConfigs, limits.DefaultSchemaDefaults())
 		if err != nil {
 			return nil, fmt.Errorf("failed to convert to JSON schema: %w", err)
 		}
@@ -748,7 +750,7 @@ func buildTraitEnvironmentConfigsSchema(traitSpec openritiv1alpha1.TraitSpec, tr
 		return nil, nil
 	}
 
-	traitJSONSchema, err := openritischema.SectionToJSONSchema(traitSpec.EnvironmentConfigs)
+	traitJSONSchema, err := openritischema.SectionToJSONSchema(traitSpec.EnvironmentConfigs, limits.DefaultSchemaDefaults())
 	if err != nil {
 		return nil, fmt.Errorf("failed to convert trait %s to JSON schema: %w", traitName, err)
 	}

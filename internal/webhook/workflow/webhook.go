@@ -18,6 +18,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	openritidevv1alpha1 "github.com/openriti-platform/openriti/api/v1alpha1"
+	"github.com/openriti-platform/openriti/internal/limits"
 	"github.com/openriti-platform/openriti/internal/validation/component"
 	"github.com/openriti-platform/openriti/internal/validation/cost"
 	"github.com/openriti-platform/openriti/internal/validation/schemautil"
@@ -62,7 +63,8 @@ func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (adm
 	}
 	workflowlog.Info("Validation for Workflow upon creation", "name", wf.GetName())
 
-	paramSchema, allErrs := ValidateWorkflowSpecWithSchema(wf.Spec.RunTemplate, wf.Spec.Resources, wf.Spec.ExternalRefs, wf.Spec.Parameters)
+	// WorkflowRun parameters are not validated against platform schemaDefaults, so keep defaults disabled here.
+	paramSchema, boundWarnings, allErrs := ValidateWorkflowSpecWithSchema(wf.Spec.RunTemplate, wf.Spec.Resources, wf.Spec.ExternalRefs, wf.Spec.Parameters, limits.DefaultSchemaDefaults())
 
 	if len(allErrs) > 0 {
 		return nil, apierrors.NewInvalid(wf.GroupVersionKind().GroupKind(), wf.GetName(), allErrs)
@@ -72,7 +74,7 @@ func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (adm
 		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
 			return workflowvalidation.Estimate(wf.Spec, paramSchema, opts...)
 		})
-	return costWarnings, err
+	return append(boundWarnings, costWarnings...), err
 }
 
 // ValidateUpdate implements webhook.CustomValidator so a webhook will be registered for the type Workflow.
@@ -84,12 +86,14 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 		SpecOf:  func(wf *openritidevv1alpha1.Workflow) openritidevv1alpha1.WorkflowSpec { return wf.Spec },
 		ValidateNew: func(newWf *openritidevv1alpha1.Workflow) (admission.Warnings, field.ErrorList) {
 			workflowlog.Info("Validation for Workflow upon update", "name", newWf.GetName())
+			var boundWarnings admission.Warnings
 			var allErrs field.ErrorList
-			paramSchema, allErrs = ValidateWorkflowSpecWithSchema(newWf.Spec.RunTemplate, newWf.Spec.Resources, newWf.Spec.ExternalRefs, newWf.Spec.Parameters)
-			return nil, allErrs
+			// WorkflowRun parameters are not validated against platform schemaDefaults, so keep defaults disabled here.
+			paramSchema, boundWarnings, allErrs = ValidateWorkflowSpecWithSchema(newWf.Spec.RunTemplate, newWf.Spec.Resources, newWf.Spec.ExternalRefs, newWf.Spec.Parameters, limits.DefaultSchemaDefaults())
+			return boundWarnings, allErrs
 		},
 		EstimateOld: func(oldWf *openritidevv1alpha1.Workflow, opts ...cost.Option) (cost.TemplateEstimate, error) {
-			oldParamSchema, _, err := schemautil.ExtractSchemasStrict(oldWf.Spec.Parameters, nil)
+			oldParamSchema, _, err := schemautil.ExtractSchemasStrict(oldWf.Spec.Parameters, nil, limits.DefaultSchemaDefaults())
 			if err != nil {
 				return cost.TemplateEstimate{}, err
 			}
@@ -143,7 +147,7 @@ func ValidateWorkflowSpec(
 	externalRefs []openritidevv1alpha1.ExternalRef,
 	parameters *openritidevv1alpha1.SchemaSection,
 ) field.ErrorList {
-	_, errs := ValidateWorkflowSpecWithSchema(runTemplate, resources, externalRefs, parameters)
+	_, _, errs := ValidateWorkflowSpecWithSchema(runTemplate, resources, externalRefs, parameters, limits.DefaultSchemaDefaults())
 	return errs
 }
 
@@ -153,9 +157,11 @@ func ValidateWorkflowSpecWithSchema(
 	resources []openritidevv1alpha1.WorkflowResource,
 	externalRefs []openritidevv1alpha1.ExternalRef,
 	parameters *openritidevv1alpha1.SchemaSection,
-) (*apiextschema.Structural, field.ErrorList) {
+	schemaDefaults limits.SchemaDefaults,
+) (*apiextschema.Structural, admission.Warnings, field.ErrorList) {
 	allErrs := field.ErrorList{}
 	var paramSchema *apiextschema.Structural
+	var boundWarnings admission.Warnings
 
 	// Validate runTemplate structure and namespace
 	runTemplatePath := field.NewPath("spec", "runTemplate")
@@ -207,7 +213,7 @@ func ValidateWorkflowSpecWithSchema(
 	// Validate parameters schema
 	var schemaErrs field.ErrorList
 	if parameters != nil {
-		paramSchema, _, schemaErrs = schemautil.ExtractAndValidateSchemas(parameters, nil, field.NewPath("spec"))
+		paramSchema, _, boundWarnings, schemaErrs = schemautil.ExtractAndValidateSchemas(parameters, nil, field.NewPath("spec"), schemaDefaults)
 		allErrs = append(allErrs, schemaErrs...)
 	}
 
@@ -219,7 +225,7 @@ func ValidateWorkflowSpecWithSchema(
 		)...)
 	}
 
-	return paramSchema, allErrs
+	return paramSchema, boundWarnings, allErrs
 }
 
 // templateMetadata is used to extract metadata.namespace from a raw template

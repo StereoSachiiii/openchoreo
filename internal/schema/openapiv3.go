@@ -11,94 +11,71 @@ import (
 	apiext "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions"
 	extv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apiextschema "k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
+
+	"github.com/openriti-platform/openriti/internal/limits"
 )
 
-// OpenAPIV3ToStructural resolves $refs and converts an openAPIV3Schema to a
+// OpenAPIV3ToStructural resolves $refs, applies platform defaults if enabled, and converts an openAPIV3Schema to a
 // Kubernetes structural schema. Used by webhooks and pipeline for validation and defaulting.
-func OpenAPIV3ToStructural(rawSchema map[string]any) (*apiextschema.Structural, error) {
-	internalSchema, err := openAPIV3ToInternal(rawSchema)
+func OpenAPIV3ToStructural(rawSchema map[string]any, cfg limits.SchemaDefaults) (*apiextschema.Structural, error) {
+	eff, err := NewBoundedSchema(rawSchema, cfg)
 	if err != nil {
 		return nil, err
 	}
-
-	structural, err := apiextschema.NewStructural(internalSchema)
-	if err != nil {
-		return nil, fmt.Errorf("failed to build structural schema: %w", err)
+	if eff == nil {
+		return nil, nil
 	}
-	return structural, nil
+	return eff.Structural()
 }
 
-// OpenAPIV3ToJSONSchema resolves $refs and converts an openAPIV3Schema to
-// v1 JSONSchemaProps for API responses. Note: arbitrary vendor extensions (x-*)
-// are NOT preserved because extv1.JSONSchemaProps does not support them.
-// Use OpenAPIV3ToResolvedSchema for API responses that need vendor extensions.
-func OpenAPIV3ToJSONSchema(rawSchema map[string]any) (*extv1.JSONSchemaProps, error) {
-	resolved, err := ResolveRefs(rawSchema)
-	if err != nil {
-		return nil, fmt.Errorf("failed to resolve $ref: %w", err)
-	}
-
-	v1Schema, err := mapToV1JSONSchema(resolved)
+// OpenAPIV3ToJSONSchema resolves $refs, applies platform defaults if enabled, and converts an openAPIV3Schema to
+// v1 JSONSchemaProps for API responses.
+func OpenAPIV3ToJSONSchema(rawSchema map[string]any, cfg limits.SchemaDefaults) (*extv1.JSONSchemaProps, error) {
+	eff, err := NewBoundedSchema(rawSchema, cfg)
 	if err != nil {
 		return nil, err
 	}
-
-	sortRequiredFields(v1Schema)
-	return v1Schema, nil
+	if eff == nil {
+		return nil, nil
+	}
+	return eff.JSONSchema()
 }
 
-// OpenAPIV3ToResolvedSchema resolves $refs and removes $defs, returning the resolved
-// schema as a raw map. Unlike OpenAPIV3ToJSONSchema, this preserves all vendor
-// extensions (x-*) since it does not convert through extv1.JSONSchemaProps.
-// Use this for API responses where vendor extensions must be returned to the frontend.
-func OpenAPIV3ToResolvedSchema(rawSchema map[string]any) (map[string]any, error) {
-	resolved, err := ResolveRefs(rawSchema)
+// OpenAPIV3ToResolvedSchema resolves $refs, applies platform defaults if enabled, and removes $defs,
+// returning the resolved schema as a raw map. Preserves vendor extensions (x-*).
+func OpenAPIV3ToResolvedSchema(rawSchema map[string]any, cfg limits.SchemaDefaults) (map[string]any, error) {
+	eff, err := NewBoundedSchema(rawSchema, cfg)
 	if err != nil {
-		return nil, fmt.Errorf("failed to resolve $ref: %w", err)
+		return nil, err
 	}
-	return resolved, nil
+	if eff == nil {
+		return nil, nil
+	}
+	return eff.Raw(), nil
 }
 
 // OpenAPIV3ToStructuralAndJSONSchema returns both structural and JSON schema formats
-// from an openAPIV3Schema in one pass. Used by pipeline context (BuildStructuralSchemas).
-func OpenAPIV3ToStructuralAndJSONSchema(rawSchema map[string]any) (*apiextschema.Structural, *extv1.JSONSchemaProps, error) {
-	resolved, err := ResolveRefs(rawSchema)
+// from an openAPIV3Schema in one pass using the single BoundedSchema entry point.
+func OpenAPIV3ToStructuralAndJSONSchema(rawSchema map[string]any, cfg limits.SchemaDefaults) (*apiextschema.Structural, *extv1.JSONSchemaProps, error) {
+	eff, err := NewBoundedSchema(rawSchema, cfg)
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to resolve $ref: %w", err)
+		return nil, nil, err
+	}
+	if eff == nil {
+		return nil, nil, nil
 	}
 
-	// For structural: strip vendor extensions (K8s rejects x-* keys)
-	stripped := StripVendorExtensions(resolved)
-	internalSchema, err := mapToInternalJSONSchema(stripped)
+	st, err := eff.Structural()
 	if err != nil {
 		return nil, nil, err
 	}
 
-	structural, err := apiextschema.NewStructural(internalSchema)
-	if err != nil {
-		return nil, nil, fmt.Errorf("failed to build structural schema: %w", err)
-	}
-
-	// For JSON schema: preserve vendor extensions
-	v1Schema, err := mapToV1JSONSchema(resolved)
+	js, err := eff.JSONSchema()
 	if err != nil {
 		return nil, nil, err
 	}
 
-	sortRequiredFields(v1Schema)
-	return structural, v1Schema, nil
-}
-
-// openAPIV3ToInternal resolves refs, strips vendor extensions, and converts to internal type.
-func openAPIV3ToInternal(rawSchema map[string]any) (*apiext.JSONSchemaProps, error) {
-	resolved, err := ResolveRefs(rawSchema)
-	if err != nil {
-		return nil, fmt.Errorf("failed to resolve $ref: %w", err)
-	}
-
-	stripped := StripVendorExtensions(resolved)
-
-	return mapToInternalJSONSchema(stripped)
+	return st, js, nil
 }
 
 // mapToInternalJSONSchema marshals a map to JSON and unmarshals into internal JSONSchemaProps.
@@ -130,8 +107,10 @@ func mapToV1JSONSchema(schema map[string]any) (*extv1.JSONSchemaProps, error) {
 	return v1Schema, nil
 }
 
-// StripVendorExtensions recursively removes vendor extension keys (x-*) from a schema tree,
-// but preserves x-kubernetes-* keys which are supported by Kubernetes structural schemas.
+// StripVendorExtensions recursively removes vendor extension keys (x-*) from schema object
+// nodes in a schema tree, preserving x-kubernetes-* keys, user-defined property/definition
+// names (under properties, patternProperties, definitions, $defs, dependencies), and literal
+// payload keywords (default, enum, example).
 func StripVendorExtensions(schema map[string]any) map[string]any {
 	if schema == nil {
 		return nil
@@ -142,23 +121,85 @@ func StripVendorExtensions(schema map[string]any) map[string]any {
 		if len(k) > 2 && k[0] == 'x' && k[1] == '-' && !strings.HasPrefix(k, "x-kubernetes-") {
 			continue
 		}
-		result[k] = stripVendorExtensionsValue(v)
+		switch k {
+		case "properties", "patternProperties", "definitions", "$defs":
+			result[k] = stripVendorExtensionsSchemaMap(v)
+		case "dependencies":
+			result[k] = stripVendorExtensionsDependencies(v)
+		case "items":
+			result[k] = stripVendorExtensionsSchemaOrSlice(v)
+		case "additionalProperties", "additionalItems", "not":
+			if sub, ok := v.(map[string]any); ok {
+				result[k] = StripVendorExtensions(sub)
+			} else {
+				result[k] = v
+			}
+		case "allOf", "oneOf", "anyOf":
+			result[k] = stripVendorExtensionsSchemaSlice(v)
+		default:
+			// Preserve literal values (default, enum, example, etc.) verbatim without
+			// deleting user keys that happen to start with "x-".
+			result[k] = v
+		}
 	}
 	return result
 }
 
-// stripVendorExtensionsValue recursively strips vendor extensions from any value.
-func stripVendorExtensionsValue(v any) any {
+func stripVendorExtensionsSchemaMap(v any) any {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return v
+	}
+	result := make(map[string]any, len(m))
+	for name, sub := range m {
+		if subMap, ok := sub.(map[string]any); ok {
+			result[name] = StripVendorExtensions(subMap)
+		} else {
+			result[name] = sub
+		}
+	}
+	return result
+}
+
+func stripVendorExtensionsDependencies(v any) any {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return v
+	}
+	result := make(map[string]any, len(m))
+	for name, dep := range m {
+		if subMap, ok := dep.(map[string]any); ok {
+			result[name] = StripVendorExtensions(subMap)
+		} else {
+			result[name] = dep
+		}
+	}
+	return result
+}
+
+func stripVendorExtensionsSchemaOrSlice(v any) any {
 	switch val := v.(type) {
 	case map[string]any:
 		return StripVendorExtensions(val)
 	case []any:
-		result := make([]any, len(val))
-		for i, item := range val {
-			result[i] = stripVendorExtensionsValue(item)
-		}
-		return result
+		return stripVendorExtensionsSchemaSlice(val)
 	default:
 		return v
 	}
+}
+
+func stripVendorExtensionsSchemaSlice(v any) any {
+	arr, ok := v.([]any)
+	if !ok {
+		return v
+	}
+	result := make([]any, len(arr))
+	for i, item := range arr {
+		if subMap, ok := item.(map[string]any); ok {
+			result[i] = StripVendorExtensions(subMap)
+		} else {
+			result[i] = item
+		}
+	}
+	return result
 }

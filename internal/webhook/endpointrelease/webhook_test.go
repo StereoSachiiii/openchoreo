@@ -12,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 
 	openritidevv1alpha1 "github.com/openriti-platform/openriti/api/v1alpha1"
+	"github.com/openriti-platform/openriti/internal/limits"
 )
 
 var _ = Describe("EndpointRelease Webhook", func() {
@@ -81,5 +82,62 @@ var _ = Describe("EndpointRelease Webhook", func() {
 		release := newRelease("${workload.name}", `{"host":42}`)
 		_, err := validator.ValidateUpdate(ctx, release, release)
 		Expect(err).ToNot(HaveOccurred())
+	})
+
+	It("enforces platform schemaDefaults when enabled and notes them on rejection", func() {
+		release := newRelease("${metadata.name}", `{"host":"api.example.com","paths":["/a","/b","/c"]}`)
+		release.Spec.EndpointType.Spec.Parameters = &openritidevv1alpha1.SchemaSection{
+			OpenAPIV3Schema: &runtime.RawExtension{Raw: []byte(
+				`{"type":"object","required":["host"],"properties":{"host":{"type":"string"},"paths":{"type":"array","items":{"type":"string"}}}}`)},
+		}
+
+		// Disabled by default: 3 items admitted.
+		_, err := validator.ValidateCreate(ctx, release)
+		Expect(err).ToNot(HaveOccurred())
+
+		// Enabled with MaxItems=2: 3 items rejected with 422 Invalid and platform default note.
+		enforced := Validator{schemaDefaults: limits.SchemaDefaults{
+			Enabled:       true,
+			MaxItems:      2,
+			MaxProperties: 500,
+			MaxLength:     32768,
+		}}
+		_, err = enforced.ValidateCreate(ctx, release)
+		Expect(err).To(HaveOccurred())
+		Expect(apierrors.IsInvalid(err)).To(BeTrue())
+		Expect(err.Error()).To(ContainSubstring("includes platform default bounds where omitted in the template schema"))
+	})
+
+	It("admits freeform object field access in snapshot when schemaDefaults is enabled", func() {
+		enforced := Validator{schemaDefaults: limits.SchemaDefaults{
+			Enabled:       true,
+			MaxItems:      2,
+			MaxProperties: 5,
+			MaxLength:     100,
+		}}
+		release := newRelease("${parameters.config.key}", `{"config":{"key":"val"}}`)
+		release.Spec.EndpointType.Spec.Parameters = &openritidevv1alpha1.SchemaSection{
+			OpenAPIV3Schema: &runtime.RawExtension{Raw: []byte(
+				`{"type":"object","properties":{"config":{"type":"object"}}}`)},
+		}
+		_, err := enforced.ValidateCreate(ctx, release)
+		Expect(err).ToNot(HaveOccurred())
+	})
+
+	It("omits platform default suffix when an author enum rule caused the rejection", func() {
+		enforced := Validator{schemaDefaults: limits.SchemaDefaults{
+			Enabled:       true,
+			MaxItems:      2,
+			MaxProperties: 5,
+			MaxLength:     100,
+		}}
+		release := newRelease("${metadata.name}", `{"env":"invalid","note":"ok"}`)
+		release.Spec.EndpointType.Spec.Parameters = &openritidevv1alpha1.SchemaSection{
+			OpenAPIV3Schema: &runtime.RawExtension{Raw: []byte(
+				`{"type":"object","properties":{"env":{"type":"string","enum":["dev","prod"]},"note":{"type":"string"}}}`)},
+		}
+		_, err := enforced.ValidateCreate(ctx, release)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).ToNot(ContainSubstring("includes platform default bounds"))
 	})
 })

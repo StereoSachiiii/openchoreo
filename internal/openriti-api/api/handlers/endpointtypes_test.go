@@ -18,6 +18,7 @@ import (
 
 	openritiv1alpha1 "github.com/openriti-platform/openriti/api/v1alpha1"
 	authzcore "github.com/openriti-platform/openriti/internal/authz/core"
+	"github.com/openriti-platform/openriti/internal/limits"
 	"github.com/openriti-platform/openriti/internal/openriti-api/api/gen"
 	endpointtypesvc "github.com/openriti-platform/openriti/internal/openriti-api/services/endpointtype"
 	"github.com/openriti-platform/openriti/internal/openriti-api/services/handlerservices"
@@ -29,7 +30,7 @@ func newEndpointTypeService(t *testing.T, objects []client.Object, pdp authzcore
 		WithScheme(newTestScheme(t)).
 		WithObjects(objects...).
 		Build()
-	return endpointtypesvc.NewServiceWithAuthz(fakeClient, pdp, slog.Default())
+	return endpointtypesvc.NewServiceWithAuthz(fakeClient, pdp, slog.Default(), limits.DefaultSchemaDefaults())
 }
 
 func newHandlerWithEndpointTypeService(svc endpointtypesvc.Service) *Handler {

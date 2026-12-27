@@ -13,6 +13,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openritiv1alpha1 "github.com/openriti-platform/openriti/api/v1alpha1"
+	"github.com/openriti-platform/openriti/internal/limits"
 	"github.com/openriti-platform/openriti/internal/openriti-api/services"
 	"github.com/openriti-platform/openriti/internal/schema"
 )
@@ -20,8 +21,9 @@ import (
 // resourceTypeService handles resource type business logic without authorization checks.
 // Other services within this layer should use this directly to avoid double authz.
 type resourceTypeService struct {
-	k8sClient client.Client
-	logger    *slog.Logger
+	k8sClient      client.Client
+	logger         *slog.Logger
+	schemaDefaults limits.SchemaDefaults
 }
 
 var resourceTypeTypeMeta = metav1.TypeMeta{
@@ -32,10 +34,11 @@ var resourceTypeTypeMeta = metav1.TypeMeta{
 var _ Service = (*resourceTypeService)(nil)
 
 // NewService creates a new resource type service without authorization.
-func NewService(k8sClient client.Client, logger *slog.Logger) Service {
+func NewService(k8sClient client.Client, logger *slog.Logger, sd limits.SchemaDefaults) Service {
 	return &resourceTypeService{
-		k8sClient: k8sClient,
-		logger:    logger,
+		k8sClient:      k8sClient,
+		logger:         logger,
+		schemaDefaults: sd,
 	}
 }
 
@@ -194,7 +197,7 @@ func (s *resourceTypeService) GetResourceTypeSchema(ctx context.Context, namespa
 		return nil, err
 	}
 
-	rawSchema, err := schema.SectionToRawJSONSchema(rt.Spec.Parameters)
+	rawSchema, err := schema.SectionToRawJSONSchema(rt.Spec.Parameters, s.schemaDefaults)
 	if err != nil {
 		return nil, fmt.Errorf("failed to convert to JSON schema: %w", err)
 	}

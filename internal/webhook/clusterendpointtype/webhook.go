@@ -17,6 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	openritidevv1alpha1 "github.com/openriti-platform/openriti/api/v1alpha1"
+	"github.com/openriti-platform/openriti/internal/limits"
 	"github.com/openriti-platform/openriti/internal/validation/cost"
 	endpointvalidation "github.com/openriti-platform/openriti/internal/validation/endpoint"
 	"github.com/openriti-platform/openriti/internal/validation/schemautil"
@@ -27,9 +28,9 @@ var clusterendpointtypelog = logf.Log.WithName("clusterendpointtype-resource")
 
 // SetupClusterEndpointTypeWebhookWithManager registers the validating webhook
 // for ClusterEndpointType in the manager.
-func SetupClusterEndpointTypeWebhookWithManager(mgr ctrl.Manager, opts ...cost.Option) error {
+func SetupClusterEndpointTypeWebhookWithManager(mgr ctrl.Manager, sd limits.SchemaDefaults, opts ...cost.Option) error {
 	return ctrl.NewWebhookManagedBy(mgr, &openritidevv1alpha1.ClusterEndpointType{}).
-		WithCustomValidator(NewValidator(opts...)).
+		WithCustomValidator(NewValidator(sd, opts...)).
 		Complete()
 }
 
@@ -38,13 +39,15 @@ func SetupClusterEndpointTypeWebhookWithManager(mgr ctrl.Manager, opts ...cost.O
 // Validator validates ClusterEndpointType resources.
 // +kubebuilder:object:generate=false
 type Validator struct {
-	costChecker *cost.WebhookCostChecker
+	costChecker    *cost.WebhookCostChecker
+	schemaDefaults limits.SchemaDefaults
 }
 
 // NewValidator constructs a Validator configured with the given cost options.
-func NewValidator(opts ...cost.Option) *Validator {
+func NewValidator(sd limits.SchemaDefaults, opts ...cost.Option) *Validator {
 	return &Validator{
-		costChecker: cost.NewWebhookCostChecker(opts...),
+		costChecker:    cost.NewWebhookCostChecker(opts...),
+		schemaDefaults: sd,
 	}
 }
 
@@ -62,7 +65,7 @@ func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (adm
 	}
 	clusterendpointtypelog.Info("Validation for ClusterEndpointType upon creation", "name", cet.GetName())
 
-	paramSchema, envSchema, err := validate(cet)
+	paramSchema, envSchema, boundWarnings, err := v.validate(cet)
 	if err != nil {
 		return nil, err
 	}
@@ -71,7 +74,7 @@ func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (adm
 		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
 			return endpointvalidation.Estimate(toEndpointTypeSpec(cet.Spec), paramSchema, envSchema, opts...)
 		})
-	return costWarnings, err
+	return append(boundWarnings, costWarnings...), err
 }
 
 // ValidateUpdate re-runs the validator on the new object. Endpoints pin a
@@ -82,16 +85,19 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 	return webhookutil.ValidateTemplateUpdate(ctx, oldObj, newObj, webhookutil.TemplateUpdateHooks[*openritidevv1alpha1.ClusterEndpointType, openritidevv1alpha1.ClusterEndpointTypeSpec]{
 		Kind:    "ClusterEndpointType",
 		Checker: v.costChecker,
-		SpecOf:  func(cet *openritidevv1alpha1.ClusterEndpointType) openritidevv1alpha1.ClusterEndpointTypeSpec { return cet.Spec },
+		SpecOf: func(cet *openritidevv1alpha1.ClusterEndpointType) openritidevv1alpha1.ClusterEndpointTypeSpec {
+			return cet.Spec
+		},
 		ValidateNew: func(cet *openritidevv1alpha1.ClusterEndpointType) (admission.Warnings, field.ErrorList) {
 			clusterendpointtypelog.Info("Validation for ClusterEndpointType upon update", "name", cet.GetName())
+			var boundWarnings admission.Warnings
 			var errs field.ErrorList
-			paramSchema, envSchema, errs = endpointvalidation.ValidateClusterEndpointTypeSpecWithSchemas(&cet.Spec, field.NewPath("spec"))
-			return nil, errs
+			paramSchema, envSchema, boundWarnings, errs = endpointvalidation.ValidateClusterEndpointTypeSpecWithSchemas(&cet.Spec, field.NewPath("spec"), v.schemaDefaults)
+			return boundWarnings, errs
 		},
 		EstimateOld: func(oldCET *openritidevv1alpha1.ClusterEndpointType, opts ...cost.Option) (cost.TemplateEstimate, error) {
 			oldParamSchema, oldEnvSchema, err := schemautil.ExtractSchemasStrict(
-				oldCET.Spec.Parameters, oldCET.Spec.EnvironmentConfigs,
+				oldCET.Spec.Parameters, oldCET.Spec.EnvironmentConfigs, v.schemaDefaults,
 			)
 			if err != nil {
 				return cost.TemplateEstimate{}, err
@@ -113,10 +119,10 @@ func (v *Validator) ValidateDelete(_ context.Context, obj runtime.Object) (admis
 	return nil, nil
 }
 
-func validate(cet *openritidevv1alpha1.ClusterEndpointType) (*apiextschema.Structural, *apiextschema.Structural, error) {
-	paramSchema, envSchema, errs := endpointvalidation.ValidateClusterEndpointTypeSpecWithSchemas(&cet.Spec, field.NewPath("spec"))
+func (v *Validator) validate(cet *openritidevv1alpha1.ClusterEndpointType) (*apiextschema.Structural, *apiextschema.Structural, admission.Warnings, error) {
+	paramSchema, envSchema, boundWarnings, errs := endpointvalidation.ValidateClusterEndpointTypeSpecWithSchemas(&cet.Spec, field.NewPath("spec"), v.schemaDefaults)
 	if len(errs) > 0 {
-		return nil, nil, apierrors.NewInvalid(cet.GroupVersionKind().GroupKind(), cet.GetName(), errs)
+		return nil, nil, nil, apierrors.NewInvalid(cet.GroupVersionKind().GroupKind(), cet.GetName(), errs)
 	}
-	return paramSchema, envSchema, nil
+	return paramSchema, envSchema, boundWarnings, nil
 }

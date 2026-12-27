@@ -13,6 +13,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openritiv1alpha1 "github.com/openriti-platform/openriti/api/v1alpha1"
+	"github.com/openriti-platform/openriti/internal/limits"
 	"github.com/openriti-platform/openriti/internal/openriti-api/services"
 	"github.com/openriti-platform/openriti/internal/schema"
 )
@@ -20,8 +21,9 @@ import (
 // traitService handles trait business logic without authorization checks.
 // Other services within this layer should use this directly to avoid double authz.
 type traitService struct {
-	k8sClient client.Client
-	logger    *slog.Logger
+	k8sClient      client.Client
+	logger         *slog.Logger
+	schemaDefaults limits.SchemaDefaults
 }
 
 var traitTypeMeta = metav1.TypeMeta{
@@ -32,10 +34,11 @@ var traitTypeMeta = metav1.TypeMeta{
 var _ Service = (*traitService)(nil)
 
 // NewService creates a new trait service without authorization.
-func NewService(k8sClient client.Client, logger *slog.Logger) Service {
+func NewService(k8sClient client.Client, logger *slog.Logger, sd limits.SchemaDefaults) Service {
 	return &traitService{
-		k8sClient: k8sClient,
-		logger:    logger,
+		k8sClient:      k8sClient,
+		logger:         logger,
+		schemaDefaults: sd,
 	}
 }
 
@@ -196,7 +199,7 @@ func (s *traitService) GetTraitSchema(ctx context.Context, namespaceName, traitN
 	}
 
 	// Convert to raw JSON Schema map, preserving vendor extensions (x-*) for frontend consumers
-	rawSchema, err := schema.SectionToRawJSONSchema(t.Spec.Parameters)
+	rawSchema, err := schema.SectionToRawJSONSchema(t.Spec.Parameters, s.schemaDefaults)
 	if err != nil {
 		return nil, fmt.Errorf("failed to convert to JSON schema: %w", err)
 	}

@@ -21,6 +21,7 @@ import (
 
 	openritiv1alpha1 "github.com/openriti-platform/openriti/api/v1alpha1"
 	authzcore "github.com/openriti-platform/openriti/internal/authz/core"
+	"github.com/openriti-platform/openriti/internal/limits"
 	"github.com/openriti-platform/openriti/internal/openriti-api/api/gen"
 	svcpkg "github.com/openriti-platform/openriti/internal/openriti-api/services"
 	clusterendpointtypesvc "github.com/openriti-platform/openriti/internal/openriti-api/services/clusterendpointtype"
@@ -34,7 +35,7 @@ func newClusterEndpointTypeService(t *testing.T, objects []client.Object, pdp au
 		WithScheme(newTestScheme(t)).
 		WithObjects(objects...).
 		Build()
-	return clusterendpointtypesvc.NewServiceWithAuthz(fakeClient, pdp, slog.Default())
+	return clusterendpointtypesvc.NewServiceWithAuthz(fakeClient, pdp, slog.Default(), limits.DefaultSchemaDefaults())
 }
 
 func newHandlerWithClusterEndpointTypeService(cetSvc clusterendpointtypesvc.Service) *Handler {

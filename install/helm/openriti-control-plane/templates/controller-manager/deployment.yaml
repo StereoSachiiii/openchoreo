@@ -85,27 +85,8 @@ spec:
         {{- if .Values.controllerManager.manager.logLevel }}
         - --zap-log-level={{ .Values.controllerManager.manager.logLevel }}
         {{- end }}
-        {{- if not (kindIs "invalid" .Values.controllerManager.manager.celCostLimit) }}
-        {{- /* int64: Helm decodes YAML numbers as float64, so bare renders emit 2e+06. */}}
-        - --cel-cost-limit={{ int64 .Values.controllerManager.manager.celCostLimit }}
-        {{- end }}
-        {{- if .Values.controllerManager.manager.celCostMode }}
-        - --cel-cost-mode={{ .Values.controllerManager.manager.celCostMode }}
-        {{- end }}
-        {{- if not (kindIs "invalid" .Values.controllerManager.manager.celBudgetFactor) }}
-        - --cel-budget-factor={{ int64 .Values.controllerManager.manager.celBudgetFactor }}
-        {{- end }}
-        {{- if not (kindIs "invalid" .Values.controllerManager.manager.celForEachItemLimit) }}
-        - --cel-foreach-item-limit={{ int64 .Values.controllerManager.manager.celForEachItemLimit }}
-        {{- end }}
-        {{- if not (kindIs "invalid" .Values.controllerManager.manager.celForEachLimit) }}
-        - --cel-foreach-limit={{ int64 .Values.controllerManager.manager.celForEachLimit }}
-        {{- end }}
-        {{- if not (kindIs "invalid" .Values.controllerManager.manager.celPatchLimit) }}
-        - --cel-patch-limit={{ int64 .Values.controllerManager.manager.celPatchLimit }}
-        {{- end }}
-        {{- if not (kindIs "invalid" .Values.controllerManager.manager.celListsRangeLimit) }}
-        - --cel-lists-range-limit={{ int64 .Values.controllerManager.manager.celListsRangeLimit }}
+        {{- with (include "openriti-control-plane.celCostArgs" .) }}
+        {{- . | nindent 8 }}
         {{- end }}
         {{- if and .Values.controllerManager.manager.renderTimeout (ne .Values.controllerManager.manager.renderTimeout "0") }}
         - --render-timeout={{ .Values.controllerManager.manager.renderTimeout }}
@@ -117,6 +98,9 @@ spec:
         {{- /* Always passed, so the chart value wins over the controller's built-in default.
                dig: an upgrade with --reuse-values from a chart without this value has no key. */}}
         - --referenced-config-rollout={{ dig "referencedConfigRollout" "enabled" false .Values.features }}
+        {{- with (include "openriti-control-plane.schemaDefaultsArgs" .) }}
+        {{- . | nindent 8 }}
+        {{- end }}
         env:
         - name: ENABLE_WEBHOOKS
           value: {{ quote .Values.controllerManager.manager.env.enableWebhooks }}

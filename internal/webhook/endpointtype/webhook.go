@@ -17,6 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	openritidevv1alpha1 "github.com/openriti-platform/openriti/api/v1alpha1"
+	"github.com/openriti-platform/openriti/internal/limits"
 	"github.com/openriti-platform/openriti/internal/validation/cost"
 	endpointvalidation "github.com/openriti-platform/openriti/internal/validation/endpoint"
 	"github.com/openriti-platform/openriti/internal/validation/schemautil"
@@ -27,9 +28,9 @@ var endpointtypelog = logf.Log.WithName("endpointtype-resource")
 
 // SetupEndpointTypeWebhookWithManager registers the validating webhook for
 // EndpointType in the manager.
-func SetupEndpointTypeWebhookWithManager(mgr ctrl.Manager, opts ...cost.Option) error {
+func SetupEndpointTypeWebhookWithManager(mgr ctrl.Manager, sd limits.SchemaDefaults, opts ...cost.Option) error {
 	return ctrl.NewWebhookManagedBy(mgr, &openritidevv1alpha1.EndpointType{}).
-		WithCustomValidator(NewValidator(opts...)).
+		WithCustomValidator(NewValidator(sd, opts...)).
 		Complete()
 }
 
@@ -38,13 +39,15 @@ func SetupEndpointTypeWebhookWithManager(mgr ctrl.Manager, opts ...cost.Option) 
 // Validator validates EndpointType resources.
 // +kubebuilder:object:generate=false
 type Validator struct {
-	costChecker *cost.WebhookCostChecker
+	costChecker    *cost.WebhookCostChecker
+	schemaDefaults limits.SchemaDefaults
 }
 
 // NewValidator constructs a Validator configured with the given cost options.
-func NewValidator(opts ...cost.Option) *Validator {
+func NewValidator(sd limits.SchemaDefaults, opts ...cost.Option) *Validator {
 	return &Validator{
-		costChecker: cost.NewWebhookCostChecker(opts...),
+		costChecker:    cost.NewWebhookCostChecker(opts...),
+		schemaDefaults: sd,
 	}
 }
 
@@ -58,7 +61,7 @@ func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (adm
 	}
 	endpointtypelog.Info("Validation for EndpointType upon creation", "name", et.GetName())
 
-	paramSchema, envSchema, err := validate(et)
+	paramSchema, envSchema, boundWarnings, err := v.validate(et)
 	if err != nil {
 		return nil, err
 	}
@@ -67,7 +70,7 @@ func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (adm
 		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
 			return endpointvalidation.Estimate(et.Spec, paramSchema, envSchema, opts...)
 		})
-	return costWarnings, err
+	return append(boundWarnings, costWarnings...), err
 }
 
 // ValidateUpdate re-runs the validator on the new object. Endpoints pin a
@@ -81,13 +84,14 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 		SpecOf:  func(et *openritidevv1alpha1.EndpointType) openritidevv1alpha1.EndpointTypeSpec { return et.Spec },
 		ValidateNew: func(et *openritidevv1alpha1.EndpointType) (admission.Warnings, field.ErrorList) {
 			endpointtypelog.Info("Validation for EndpointType upon update", "name", et.GetName())
+			var boundWarnings admission.Warnings
 			var errs field.ErrorList
-			paramSchema, envSchema, errs = endpointvalidation.ValidateEndpointTypeSpecWithSchemas(&et.Spec, field.NewPath("spec"))
-			return nil, errs
+			paramSchema, envSchema, boundWarnings, errs = endpointvalidation.ValidateEndpointTypeSpecWithSchemas(&et.Spec, field.NewPath("spec"), v.schemaDefaults)
+			return boundWarnings, errs
 		},
 		EstimateOld: func(oldET *openritidevv1alpha1.EndpointType, opts ...cost.Option) (cost.TemplateEstimate, error) {
 			oldParamSchema, oldEnvSchema, err := schemautil.ExtractSchemasStrict(
-				oldET.Spec.Parameters, oldET.Spec.EnvironmentConfigs,
+				oldET.Spec.Parameters, oldET.Spec.EnvironmentConfigs, v.schemaDefaults,
 			)
 			if err != nil {
 				return cost.TemplateEstimate{}, err
@@ -109,10 +113,10 @@ func (v *Validator) ValidateDelete(_ context.Context, obj runtime.Object) (admis
 	return nil, nil
 }
 
-func validate(et *openritidevv1alpha1.EndpointType) (*apiextschema.Structural, *apiextschema.Structural, error) {
-	paramSchema, envSchema, errs := endpointvalidation.ValidateEndpointTypeSpecWithSchemas(&et.Spec, field.NewPath("spec"))
+func (v *Validator) validate(et *openritidevv1alpha1.EndpointType) (*apiextschema.Structural, *apiextschema.Structural, admission.Warnings, error) {
+	paramSchema, envSchema, boundWarnings, errs := endpointvalidation.ValidateEndpointTypeSpecWithSchemas(&et.Spec, field.NewPath("spec"), v.schemaDefaults)
 	if len(errs) > 0 {
-		return nil, nil, apierrors.NewInvalid(et.GroupVersionKind().GroupKind(), et.GetName(), errs)
+		return nil, nil, nil, apierrors.NewInvalid(et.GroupVersionKind().GroupKind(), et.GetName(), errs)
 	}
-	return paramSchema, envSchema, nil
+	return paramSchema, envSchema, boundWarnings, nil
 }

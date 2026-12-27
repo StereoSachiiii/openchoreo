@@ -17,6 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	openritidevv1alpha1 "github.com/openriti-platform/openriti/api/v1alpha1"
+	"github.com/openriti-platform/openriti/internal/limits"
 	"github.com/openriti-platform/openriti/internal/schema"
 	"github.com/openriti-platform/openriti/internal/validation/component"
 	"github.com/openriti-platform/openriti/internal/validation/schemautil"
@@ -31,9 +32,9 @@ var componentreleaselog = logf.Log.WithName("componentrelease-resource")
 var omitValue = field.OmitValueType{}
 
 // SetupComponentReleaseWebhookWithManager registers the webhook for ComponentRelease in the manager.
-func SetupComponentReleaseWebhookWithManager(mgr ctrl.Manager) error {
+func SetupComponentReleaseWebhookWithManager(mgr ctrl.Manager, sd limits.SchemaDefaults) error {
 	return ctrl.NewWebhookManagedBy(mgr, &openritidevv1alpha1.ComponentRelease{}).
-		WithCustomValidator(&Validator{}).
+		WithCustomValidator(&Validator{schemaDefaults: sd}).
 		WithCustomDefaulter(&Defaulter{}).
 		Complete()
 }
@@ -70,7 +71,7 @@ func (d *Defaulter) Default(_ context.Context, obj runtime.Object) error {
 // NOTE: The +kubebuilder:object:generate=false marker prevents controller-gen from generating DeepCopy methods,
 // as this struct is used only for temporary operations and does not need to be deeply copied.
 type Validator struct {
-	// TODO(user): Add more fields as needed for validation
+	schemaDefaults limits.SchemaDefaults
 }
 
 var _ webhook.CustomValidator = &Validator{}
@@ -116,11 +117,11 @@ func (v *Validator) ValidateCreate(_ context.Context, obj runtime.Object) (admis
 	}
 
 	// Validate component profile against embedded schemas
-	errs := validateComponentProfileAgainstSchemas(componentrelease)
+	errs := v.validateComponentProfileAgainstSchemas(componentrelease)
 	allErrs = append(allErrs, errs...)
 
 	// Validate embedded ComponentType and Trait templates have required fields
-	errs = validateEmbeddedResourceTemplates(componentrelease)
+	errs = v.validateEmbeddedResourceTemplates(componentrelease)
 	allErrs = append(allErrs, errs...)
 
 	// Validate workload container has an image
@@ -157,7 +158,6 @@ func (v *Validator) ValidateUpdate(_ context.Context, oldObj, newObj runtime.Obj
 	componentreleaselog.Info("Validation for ComponentRelease upon update", "name", newRelease.GetName())
 
 	// Note: spec immutability is enforced by CEL rules in the CRD schema
-
 	// No additional validation needed for updates
 	return nil, nil
 }
@@ -176,27 +176,27 @@ func (v *Validator) ValidateDelete(ctx context.Context, obj runtime.Object) (adm
 }
 
 // validateComponentProfileAgainstSchemas validates the component profile against embedded schemas
-func validateComponentProfileAgainstSchemas(release *openritidevv1alpha1.ComponentRelease) field.ErrorList {
+func (v *Validator) validateComponentProfileAgainstSchemas(release *openritidevv1alpha1.ComponentRelease) field.ErrorList {
 	allErrs := field.ErrorList{}
 
 	// Validate component profile parameters against ComponentType schema
-	errs := validateComponentParameters(release)
+	errs := v.validateComponentParameters(release)
 	allErrs = append(allErrs, errs...)
 
 	// Validate trait instance parameters against Trait schemas
-	errs = validateTraitInstanceParameters(release)
+	errs = v.validateTraitInstanceParameters(release)
 	allErrs = append(allErrs, errs...)
 
 	return allErrs
 }
 
 // validateComponentParameters validates component profile parameters against ComponentType schema
-func validateComponentParameters(release *openritidevv1alpha1.ComponentRelease) field.ErrorList {
+func (v *Validator) validateComponentParameters(release *openritidevv1alpha1.ComponentRelease) field.ErrorList {
 	var rawParams *runtime.RawExtension
 	if release.Spec.ComponentProfile != nil {
 		rawParams = release.Spec.ComponentProfile.Parameters
 	}
-	return validateParamsAgainstSchema(
+	return v.validateParamsAgainstSchema(
 		release.Spec.ComponentType.Spec.Parameters,
 		rawParams,
 		field.NewPath("spec", "componentProfile", "parameters"),
@@ -205,7 +205,7 @@ func validateComponentParameters(release *openritidevv1alpha1.ComponentRelease) 
 }
 
 // validateTraitInstanceParameters validates trait instance parameters against Trait schemas
-func validateTraitInstanceParameters(release *openritidevv1alpha1.ComponentRelease) field.ErrorList {
+func (v *Validator) validateTraitInstanceParameters(release *openritidevv1alpha1.ComponentRelease) field.ErrorList {
 	allErrs := field.ErrorList{}
 
 	// If ComponentProfile is nil, there are no trait instances to validate
@@ -233,7 +233,7 @@ func validateTraitInstanceParameters(release *openritidevv1alpha1.ComponentRelea
 			continue
 		}
 
-		allErrs = append(allErrs, validateParamsAgainstSchema(
+		allErrs = append(allErrs, v.validateParamsAgainstSchema(
 			traitSpec.Parameters,
 			traitInstance.Parameters,
 			traitPath.Child("parameters"),
@@ -246,7 +246,7 @@ func validateTraitInstanceParameters(release *openritidevv1alpha1.ComponentRelea
 
 // validateEmbeddedResourceTemplates validates that embedded ComponentType and Trait templates have required fields
 // and validates CEL expressions with schema-aware type checking.
-func validateEmbeddedResourceTemplates(release *openritidevv1alpha1.ComponentRelease) field.ErrorList {
+func (v *Validator) validateEmbeddedResourceTemplates(release *openritidevv1alpha1.ComponentRelease) field.ErrorList {
 	allErrs := field.ErrorList{}
 	ctSpecPath := field.NewPath("spec", "componentType", "spec")
 
@@ -256,9 +256,9 @@ func validateEmbeddedResourceTemplates(release *openritidevv1alpha1.ComponentRel
 		release.Spec.ComponentType.Spec.Resources,
 		ctSpecPath.Child("resources"))...)
 
-	// Validate CEL expressions in embedded ComponentType resources
-	parametersSchema, envConfigsSchema, schemaErrs := schemautil.ExtractAndValidateSchemas(
-		release.Spec.ComponentType.Spec.Parameters, release.Spec.ComponentType.Spec.EnvironmentConfigs, ctSpecPath,
+	// Validate CEL expressions in embedded ComponentType resources using the same schemaDefaults as type admission
+	parametersSchema, envConfigsSchema, _, schemaErrs := schemautil.ExtractAndValidateSchemas(
+		release.Spec.ComponentType.Spec.Parameters, release.Spec.ComponentType.Spec.EnvironmentConfigs, ctSpecPath, v.schemaDefaults,
 	)
 	allErrs = append(allErrs, schemaErrs...)
 
@@ -278,9 +278,9 @@ func validateEmbeddedResourceTemplates(release *openritidevv1alpha1.ComponentRel
 		allErrs = append(allErrs, component.ValidateTraitCreateTemplates(
 			rt.Spec.Creates, traitSpecPath.Child("creates"))...)
 
-		// Validate CEL expressions in trait creates and patches
-		traitParamsSchema, traitEnvConfigsSchema, traitSchemaErrs := schemautil.ExtractAndValidateSchemas(
-			rt.Spec.Parameters, rt.Spec.EnvironmentConfigs, traitSpecPath,
+		// Validate CEL expressions in trait creates and patches using the same schemaDefaults as type admission
+		traitParamsSchema, traitEnvConfigsSchema, _, traitSchemaErrs := schemautil.ExtractAndValidateSchemas(
+			rt.Spec.Parameters, rt.Spec.EnvironmentConfigs, traitSpecPath, v.schemaDefaults,
 		)
 		allErrs = append(allErrs, traitSchemaErrs...)
 
@@ -295,7 +295,7 @@ func validateEmbeddedResourceTemplates(release *openritidevv1alpha1.ComponentRel
 }
 
 // validateParamsAgainstSchema validates raw parameters against a schema section.
-func validateParamsAgainstSchema(
+func (v *Validator) validateParamsAgainstSchema(
 	schemaSection *openritidevv1alpha1.SchemaSection,
 	rawParams *runtime.RawExtension,
 	fieldPath *field.Path,
@@ -312,8 +312,12 @@ func validateParamsAgainstSchema(
 		return allErrs
 	}
 
-	jsonSchema, err := schema.SectionToJSONSchema(schemaSection)
+	eff, err := schema.NewBoundedSection(schemaSection, v.schemaDefaults)
 	if err != nil {
+		return append(allErrs, field.Invalid(fieldPath, omitValue,
+			fmt.Sprintf("%s snapshot has invalid schema definition: %v", schemaOwner, err)))
+	}
+	if _, err := eff.JSONSchema(); err != nil {
 		return append(allErrs, field.Invalid(fieldPath, omitValue,
 			fmt.Sprintf("%s snapshot has invalid schema definition: %v", schemaOwner, err)))
 	}
@@ -328,12 +332,27 @@ func validateParamsAgainstSchema(
 		params = map[string]any{}
 	}
 
-	if err := schema.ValidateWithJSONSchema(params, jsonSchema); err != nil {
-		allErrs = append(allErrs, field.Invalid(fieldPath, omitValue,
-			fmt.Sprintf("parameters do not match %s schema: %v", schemaOwner, err)))
+	if st, err := eff.Structural(); err == nil && st != nil {
+		params = schema.ApplyDefaults(params, st)
+	}
+
+	if err := eff.ValidatePayload(params); err != nil {
+		detail := fmt.Sprintf("parameters do not match %s schema: %v", schemaOwner, err)
+		if v.schemaDefaults.Enabled && passesWithoutDefaults(schemaSection, params) {
+			detail += schema.DefaultBoundsRejectionSuffix
+		}
+		allErrs = append(allErrs, field.Invalid(fieldPath, omitValue, detail))
 	}
 
 	return allErrs
+}
+
+func passesWithoutDefaults(section *openritidevv1alpha1.SchemaSection, params map[string]any) bool {
+	orig, err := schema.NewBoundedSection(section, limits.DefaultSchemaDefaults())
+	if err != nil || orig == nil {
+		return false
+	}
+	return orig.ValidatePayload(params) == nil
 }
 
 // buildTraitSpecMap builds a map from (kind:name) to *TraitSpec and validates uniqueness.

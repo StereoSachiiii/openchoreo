@@ -380,3 +380,41 @@ Parameters:
 {{- end -}}
 {{- printf "%s:%s" $repo (.image.tag | default .context.Chart.AppVersion) -}}
 {{- end }}
+
+{{/*
+Common schemaDefaults command line flags shared between controller-manager and openriti-api.
+*/}}
+{{- define "openriti-control-plane.schemaDefaultsArgs" -}}
+{{- with .Values.schemaDefaults -}}
+{{- if not (kindIs "invalid" .enabled) }}
+- --schema-defaults-enabled={{ .enabled }}
+{{- end }}
+{{- if not (kindIs "invalid" .maxItems) }}
+- --schema-defaults-max-items={{ int64 .maxItems }}
+{{- end }}
+{{- if not (kindIs "invalid" .maxProperties) }}
+- --schema-defaults-max-properties={{ int64 .maxProperties }}
+{{- end }}
+{{- if not (kindIs "invalid" .maxLength) }}
+- --schema-defaults-max-length={{ int64 .maxLength }}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{/*
+CEL cost command line flags for the controller-manager. A null value is omitted so the
+controller's built-in default (or env var) applies. int64: Helm decodes numbers as float64,
+and a bare render emits 2e+06, which the controller's uint64 flag parser rejects.
+*/}}
+{{- define "openriti-control-plane.celCostArgs" -}}
+{{- $m := .Values.controllerManager.manager -}}
+{{- range $key, $flag := dict "celCostLimit" "cel-cost-limit" "celBudgetFactor" "cel-budget-factor" "celForEachItemLimit" "cel-foreach-item-limit" "celForEachLimit" "cel-foreach-limit" "celPatchLimit" "cel-patch-limit" "celListsRangeLimit" "cel-lists-range-limit" }}
+{{- $v := index $m $key }}
+{{- if not (kindIs "invalid" $v) }}
+- --{{ $flag }}={{ int64 $v }}
+{{- end }}
+{{- end }}
+{{- if not (kindIs "invalid" $m.celCostMode) }}
+- --cel-cost-mode={{ $m.celCostMode }}
+{{- end }}
+{{- end }}

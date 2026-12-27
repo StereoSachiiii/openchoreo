@@ -17,6 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	openritidevv1alpha1 "github.com/openriti-platform/openriti/api/v1alpha1"
+	"github.com/openriti-platform/openriti/internal/limits"
 	"github.com/openriti-platform/openriti/internal/validation/cost"
 	resourcevalidation "github.com/openriti-platform/openriti/internal/validation/resource"
 	"github.com/openriti-platform/openriti/internal/validation/schemautil"
@@ -28,9 +29,9 @@ var clusterresourcetypelog = logf.Log.WithName("clusterresourcetype-resource")
 
 // SetupClusterResourceTypeWebhookWithManager registers the validating webhook
 // for ClusterResourceType in the manager.
-func SetupClusterResourceTypeWebhookWithManager(mgr ctrl.Manager, opts ...cost.Option) error {
+func SetupClusterResourceTypeWebhookWithManager(mgr ctrl.Manager, sd limits.SchemaDefaults, opts ...cost.Option) error {
 	return ctrl.NewWebhookManagedBy(mgr, &openritidevv1alpha1.ClusterResourceType{}).
-		WithCustomValidator(NewValidator(opts...)).
+		WithCustomValidator(NewValidator(sd, opts...)).
 		Complete()
 }
 
@@ -39,13 +40,15 @@ func SetupClusterResourceTypeWebhookWithManager(mgr ctrl.Manager, opts ...cost.O
 // Validator validates ClusterResourceType resources.
 // +kubebuilder:object:generate=false
 type Validator struct {
-	costChecker *cost.WebhookCostChecker
+	costChecker    *cost.WebhookCostChecker
+	schemaDefaults limits.SchemaDefaults
 }
 
 // NewValidator constructs a Validator configured with the given cost options.
-func NewValidator(opts ...cost.Option) *Validator {
+func NewValidator(sd limits.SchemaDefaults, opts ...cost.Option) *Validator {
 	return &Validator{
-		costChecker: cost.NewWebhookCostChecker(opts...),
+		costChecker:    cost.NewWebhookCostChecker(opts...),
+		schemaDefaults: sd,
 	}
 }
 
@@ -63,7 +66,7 @@ func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (adm
 	}
 	clusterresourcetypelog.Info("Validation for ClusterResourceType upon creation", "name", crt.GetName())
 
-	paramSchema, envSchema, errs := resourcevalidation.ValidateClusterResourceTypeSpecWithSchemas(&crt.Spec, field.NewPath("spec"))
+	paramSchema, envSchema, boundWarnings, errs := resourcevalidation.ValidateClusterResourceTypeSpecWithSchemas(&crt.Spec, field.NewPath("spec"), v.schemaDefaults)
 	errs = append(errs, resourcevalidation.ValidateLocalDevAddressesAnnotation(
 		crt.Annotations, crt.Spec.Outputs, field.NewPath("metadata", "annotations"))...)
 	if len(errs) > 0 {
@@ -74,7 +77,7 @@ func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (adm
 		func(opts ...cost.Option) (cost.TemplateEstimate, error) {
 			return resourcevalidation.Estimate(toResourceTypeSpec(crt.Spec), paramSchema, envSchema, opts...)
 		})
-	return costWarnings, err
+	return append(boundWarnings, costWarnings...), err
 }
 
 // ValidateUpdate re-runs the validator on the new object.
@@ -83,18 +86,21 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 	return webhookutil.ValidateTemplateUpdate(ctx, oldObj, newObj, webhookutil.TemplateUpdateHooks[*openritidevv1alpha1.ClusterResourceType, openritidevv1alpha1.ClusterResourceTypeSpec]{
 		Kind:    "ClusterResourceType",
 		Checker: v.costChecker,
-		SpecOf:  func(crt *openritidevv1alpha1.ClusterResourceType) openritidevv1alpha1.ClusterResourceTypeSpec { return crt.Spec },
+		SpecOf: func(crt *openritidevv1alpha1.ClusterResourceType) openritidevv1alpha1.ClusterResourceTypeSpec {
+			return crt.Spec
+		},
 		ValidateNew: func(crt *openritidevv1alpha1.ClusterResourceType) (admission.Warnings, field.ErrorList) {
 			clusterresourcetypelog.Info("Validation for ClusterResourceType upon update", "name", crt.GetName())
+			var boundWarnings admission.Warnings
 			var errs field.ErrorList
-			paramSchema, envSchema, errs = resourcevalidation.ValidateClusterResourceTypeSpecWithSchemas(&crt.Spec, field.NewPath("spec"))
+			paramSchema, envSchema, boundWarnings, errs = resourcevalidation.ValidateClusterResourceTypeSpecWithSchemas(&crt.Spec, field.NewPath("spec"), v.schemaDefaults)
 			errs = append(errs, resourcevalidation.ValidateLocalDevAddressesAnnotation(
 				crt.Annotations, crt.Spec.Outputs, field.NewPath("metadata", "annotations"))...)
-			return nil, errs
+			return boundWarnings, errs
 		},
 		EstimateOld: func(oldCRT *openritidevv1alpha1.ClusterResourceType, opts ...cost.Option) (cost.TemplateEstimate, error) {
 			oldParamSchema, oldEnvSchema, err := schemautil.ExtractSchemasStrict(
-				oldCRT.Spec.Parameters, oldCRT.Spec.EnvironmentConfigs,
+				oldCRT.Spec.Parameters, oldCRT.Spec.EnvironmentConfigs, v.schemaDefaults,
 			)
 			if err != nil {
 				return cost.TemplateEstimate{}, err

@@ -16,6 +16,7 @@ import (
 	k8syaml "sigs.k8s.io/yaml"
 
 	"github.com/openriti-platform/openriti/api/v1alpha1"
+	"github.com/openriti-platform/openriti/internal/limits"
 	"github.com/openriti-platform/openriti/internal/validation/component"
 	"github.com/openriti-platform/openriti/internal/validation/cost"
 	endpointvalidation "github.com/openriti-platform/openriti/internal/validation/endpoint"
@@ -121,8 +122,8 @@ func evaluateCorpusComponentType(t *testing.T, file, doc string, header corpusDo
 		ctSpec = cct.Spec.ToComponentTypeSpec()
 	}
 
-	paramSchema, envConfigSchema, _ := schemautil.ExtractAndValidateSchemas(
-		ctSpec.Parameters, ctSpec.EnvironmentConfigs, field.NewPath("spec"),
+	paramSchema, envConfigSchema, _, _ := schemautil.ExtractAndValidateSchemas(
+		ctSpec.Parameters, ctSpec.EnvironmentConfigs, field.NewPath("spec"), limits.DefaultSchemaDefaults(),
 	)
 
 	errs := component.ValidateComponentTypeSpecWithSchema(
@@ -169,8 +170,8 @@ func evaluateCorpusTrait(t *testing.T, doc string, header corpusDocHeader, stats
 		traitSpec = v1alpha1.TraitSpec(ctr.Spec)
 	}
 
-	paramStruct, envConfigStruct, schemaErrs := schemautil.ExtractAndValidateSchemas(
-		traitSpec.Parameters, traitSpec.EnvironmentConfigs, field.NewPath("spec"),
+	paramStruct, envConfigStruct, _, schemaErrs := schemautil.ExtractAndValidateSchemas(
+		traitSpec.Parameters, traitSpec.EnvironmentConfigs, field.NewPath("spec"), limits.DefaultSchemaDefaults(),
 	)
 	if len(schemaErrs) > 0 {
 		stats.totalErrors += len(schemaErrs)
@@ -218,8 +219,8 @@ func evaluateCorpusEndpointType(t *testing.T, doc string, header corpusDocHeader
 		stats.totalErrors += len(errs)
 		t.Errorf("[%s %s] validation errors: %v", header.Kind, header.Metadata.Name, errs)
 	}
-	paramSchema, envConfigSchema, _ := schemautil.ExtractAndValidateSchemas(
-		etSpec.Parameters, etSpec.EnvironmentConfigs, field.NewPath("spec"),
+	paramSchema, envConfigSchema, _, _ := schemautil.ExtractAndValidateSchemas(
+		etSpec.Parameters, etSpec.EnvironmentConfigs, field.NewPath("spec"), limits.DefaultSchemaDefaults(),
 	)
 	if tEst, err := endpointvalidation.Estimate(etSpec, paramSchema, envConfigSchema); assert.NoError(t, err, "[%s %s] estimation error", header.Kind, header.Metadata.Name) {
 		t.Logf("[%s %s] estimate: cost=%d, verdict=%s", header.Kind, header.Metadata.Name, tEst.TotalCost, tEst.Verdict)
@@ -262,8 +263,8 @@ func evaluateCorpusResourceType(t *testing.T, doc string, header corpusDocHeader
 		t.Errorf("[%s %s] validation errors: %v", header.Kind, header.Metadata.Name, errs)
 	}
 
-	paramSchema, envConfigSchema, _ := schemautil.ExtractAndValidateSchemas(
-		rtSpec.Parameters, rtSpec.EnvironmentConfigs, field.NewPath("spec"),
+	paramSchema, envConfigSchema, _, _ := schemautil.ExtractAndValidateSchemas(
+		rtSpec.Parameters, rtSpec.EnvironmentConfigs, field.NewPath("spec"), limits.DefaultSchemaDefaults(),
 	)
 	if tEst, err := resourcevalidation.Estimate(rtSpec, paramSchema, envConfigSchema); err == nil {
 		t.Logf("[%s %s] estimate: cost=%d, verdict=%s", header.Kind, header.Metadata.Name, tEst.TotalCost, tEst.Verdict)
@@ -304,8 +305,8 @@ func evaluateCorpusWorkflow(t *testing.T, doc string, header corpusDocHeader, st
 		t.Errorf("[%s %s] validation errors: %v", header.Kind, header.Metadata.Name, errs)
 	}
 
-	paramSchema, _, _ := schemautil.ExtractAndValidateSchemas(
-		wfSpec.Parameters, nil, field.NewPath("spec"),
+	paramSchema, _, _, _ := schemautil.ExtractAndValidateSchemas(
+		wfSpec.Parameters, nil, field.NewPath("spec"), limits.DefaultSchemaDefaults(),
 	)
 	celErrs := workflowvalidation.ValidateWorkflowCEL(
 		wfSpec.RunTemplate, wfSpec.Resources, wfSpec.ExternalRefs, paramSchema, field.NewPath("spec"),
