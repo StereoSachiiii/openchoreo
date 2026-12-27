@@ -665,6 +665,11 @@ var _ = Describe("ComponentType Webhook", func() {
 		})
 
 		It("should admit valid embedded traits", func() {
+			obj.Spec.Parameters = &openritidevv1alpha1.SchemaSection{
+				OpenAPIV3Schema: &runtime.RawExtension{
+					Raw: []byte(`{"type":"object","properties":{"storage":{"type":"object","properties":{"mountPath":{"type":"string","maxLength":256}}}}}`),
+				},
+			}
 			obj.Spec.Traits = []openritidevv1alpha1.ComponentTypeTrait{
 				{
 					Name:         "persistent-volume",
@@ -680,6 +685,11 @@ var _ = Describe("ComponentType Webhook", func() {
 		})
 
 		It("should admit embedded traits with environmentConfigs", func() {
+			obj.Spec.EnvironmentConfigs = &openritidevv1alpha1.SchemaSection{
+				OpenAPIV3Schema: &runtime.RawExtension{
+					Raw: []byte(`{"type":"object","properties":{"storage":{"type":"object","properties":{"size":{"type":"string","maxLength":64}}}}}`),
+				},
+			}
 			obj.Spec.Traits = []openritidevv1alpha1.ComponentTypeTrait{
 				{
 					Name:         "persistent-volume",

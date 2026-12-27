@@ -127,3 +127,16 @@ func (v *CELValidator) GetBaseEnv() *cel.Env {
 func (v *CELValidator) GetTypeProvider() *apiservercel.DeclTypeProvider {
 	return v.typeProvider
 }
+
+// ResourceEnvironment returns the CEL environment for a specific resource,
+// extending the base environment with loop variables when forEach is configured.
+func (v *CELValidator) ResourceEnvironment(forEachExpr string, varName string) (*cel.Env, error) {
+	env, _, err := v.ResourceEnvironmentWithDeclType(forEachExpr, varName)
+	return env, err
+}
+
+// ResourceEnvironmentWithDeclType returns the CEL environment and the loop variable's DeclType (if any)
+// for a specific resource, extending the base environment with loop variables when forEach is configured.
+func (v *CELValidator) ResourceEnvironmentWithDeclType(forEachExpr string, varName string) (*cel.Env, *apiservercel.DeclType, error) {
+	return extendForEachEnv(v.baseEnv, v.typeProvider, forEachExpr, varName)
+}

@@ -17,24 +17,62 @@ import (
 	"github.com/openriti-platform/openriti/internal/template"
 )
 
-// ValidateComponentTypeResourcesWithSchema validates all resources in a ComponentType with schema-aware type checking.
+type embeddedTraitBinding struct {
+	Parameters         *runtime.RawExtension
+	EnvironmentConfigs *runtime.RawExtension
+}
+
+// ValidateComponentTypeResourcesWithSchema validates all resources and embedded trait bindings
+// in a ComponentType with schema-aware type checking.
 func ValidateComponentTypeResourcesWithSchema(
 	ct *v1alpha1.ComponentType,
 	parametersSchema *apiextschema.Structural,
 	environmentConfigsSchema *apiextschema.Structural,
 ) field.ErrorList {
-	//nolint:staticcheck // deprecated field still validated for backward compatibility
-	return ValidateResourcesWithSchema(ct.Spec.Resources, ct.Spec.Validations, ct.Spec.PreRenderValidations, ct.Spec.PostRenderValidations, parametersSchema, environmentConfigsSchema, field.NewPath("spec"))
+	return ValidateComponentTypeSpecWithSchema(ct.Spec, parametersSchema, environmentConfigsSchema, field.NewPath("spec"))
 }
 
-// ValidateClusterComponentTypeResourcesWithSchema validates all resources in a ClusterComponentType with schema-aware type checking.
+// ValidateComponentTypeSpecWithSchema validates resources, validation rules, and embedded trait bindings
+// of a ComponentTypeSpec under basePath.
+func ValidateComponentTypeSpecWithSchema(
+	spec v1alpha1.ComponentTypeSpec,
+	parametersSchema *apiextschema.Structural,
+	environmentConfigsSchema *apiextschema.Structural,
+	basePath *field.Path,
+) field.ErrorList {
+	traits := make([]embeddedTraitBinding, len(spec.Traits))
+	for i, tr := range spec.Traits {
+		traits[i] = embeddedTraitBinding{
+			Parameters:         tr.Parameters,
+			EnvironmentConfigs: tr.EnvironmentConfigs,
+		}
+	}
+	//nolint:staticcheck // deprecated field still validated for backward compatibility
+	return validateComponentResourcesAndTraitsWithSchema(
+		spec.Resources, spec.Validations, spec.PreRenderValidations, spec.PostRenderValidations,
+		traits, parametersSchema, environmentConfigsSchema, basePath,
+	)
+}
+
+// ValidateClusterComponentTypeResourcesWithSchema validates all resources and embedded trait bindings
+// in a ClusterComponentType with schema-aware type checking.
 func ValidateClusterComponentTypeResourcesWithSchema(
 	cct *v1alpha1.ClusterComponentType,
 	parametersSchema *apiextschema.Structural,
 	environmentConfigsSchema *apiextschema.Structural,
 ) field.ErrorList {
+	traits := make([]embeddedTraitBinding, len(cct.Spec.Traits))
+	for i, tr := range cct.Spec.Traits {
+		traits[i] = embeddedTraitBinding{
+			Parameters:         tr.Parameters,
+			EnvironmentConfigs: tr.EnvironmentConfigs,
+		}
+	}
 	//nolint:staticcheck // deprecated field still validated for backward compatibility
-	return ValidateResourcesWithSchema(cct.Spec.Resources, cct.Spec.Validations, cct.Spec.PreRenderValidations, cct.Spec.PostRenderValidations, parametersSchema, environmentConfigsSchema, field.NewPath("spec"))
+	return validateComponentResourcesAndTraitsWithSchema(
+		cct.Spec.Resources, cct.Spec.Validations, cct.Spec.PreRenderValidations, cct.Spec.PostRenderValidations,
+		traits, parametersSchema, environmentConfigsSchema, field.NewPath("spec"),
+	)
 }
 
 // ValidateResourcesWithSchema validates resource templates and validation rules with schema-aware CEL type checking.
@@ -45,6 +83,22 @@ func ValidateResourcesWithSchema(
 	validations []v1alpha1.ValidationRule,
 	preRenderValidations []v1alpha1.ValidationRule,
 	postRenderValidations []v1alpha1.PostRenderValidation,
+	parametersSchema *apiextschema.Structural,
+	environmentConfigsSchema *apiextschema.Structural,
+	basePath *field.Path,
+) field.ErrorList {
+	return validateComponentResourcesAndTraitsWithSchema(
+		resources, validations, preRenderValidations, postRenderValidations,
+		nil, parametersSchema, environmentConfigsSchema, basePath,
+	)
+}
+
+func validateComponentResourcesAndTraitsWithSchema(
+	resources []v1alpha1.ResourceTemplate,
+	validations []v1alpha1.ValidationRule,
+	preRenderValidations []v1alpha1.ValidationRule,
+	postRenderValidations []v1alpha1.PostRenderValidation,
+	embeddedTraits []embeddedTraitBinding,
 	parametersSchema *apiextschema.Structural,
 	environmentConfigsSchema *apiextschema.Structural,
 	basePath *field.Path,
@@ -85,6 +139,18 @@ func ValidateResourcesWithSchema(
 	for i, prv := range postRenderValidations {
 		prvPath := basePath.Child("postRenderValidations").Index(i)
 		allErrs = append(allErrs, validatePostRenderValidation(prv, validator, prvPath)...)
+	}
+
+	// Embedded trait parameters and environmentConfigs are rendered against the base component context.
+	baseEnv := validator.GetBaseEnv()
+	for i, tr := range embeddedTraits {
+		traitPath := basePath.Child("traits").Index(i)
+		if tr.Parameters != nil {
+			allErrs = append(allErrs, validateTemplateBody(*tr.Parameters, validator, baseEnv, traitPath.Child("parameters"))...)
+		}
+		if tr.EnvironmentConfigs != nil {
+			allErrs = append(allErrs, validateTemplateBody(*tr.EnvironmentConfigs, validator, baseEnv, traitPath.Child("environmentConfigs"))...)
+		}
 	}
 
 	return allErrs

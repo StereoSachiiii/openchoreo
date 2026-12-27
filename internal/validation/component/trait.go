@@ -381,11 +381,13 @@ func validatePatchOperation(
 			"invalid patch operation (valid: add, replace, remove)"))
 	}
 
-	// Validate path is present and looks valid
+	// Validate path is present and any embedded CEL expressions are valid.
 	if op.Path == "" {
 		allErrs = append(allErrs, field.Required(
 			basePath.Child("path"),
 			"patch path is required"))
+	} else {
+		allErrs = append(allErrs, walkAndValidateCEL(op.Path, basePath.Child("path"), validator, env)...)
 	}
 
 	// Validate value field if present

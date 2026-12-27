@@ -1007,3 +1007,73 @@ func TestWalkAndValidateCEL(t *testing.T) {
 		assert.Empty(t, errs)
 	})
 }
+
+func TestValidateEmbeddedTraitBindingsCEL(t *testing.T) {
+	paramSchema := &apiextschema.Structural{
+		Generic: apiextschema.Generic{Type: "object"},
+		Properties: map[string]apiextschema.Structural{
+			"mountPath": {Generic: apiextschema.Generic{Type: "string"}},
+		},
+	}
+	envSchema := &apiextschema.Structural{
+		Generic: apiextschema.Generic{Type: "object"},
+		Properties: map[string]apiextschema.Structural{
+			"size": {Generic: apiextschema.Generic{Type: "string"}},
+		},
+	}
+
+	t.Run("valid ComponentType embedded trait CEL bindings", func(t *testing.T) {
+		ct := &v1alpha1.ComponentType{
+			Spec: v1alpha1.ComponentTypeSpec{
+				Traits: []v1alpha1.ComponentTypeTrait{
+					{
+						Name:               "storage",
+						InstanceName:       "data",
+						Parameters:         &runtime.RawExtension{Raw: []byte(`{"path":"${parameters.mountPath}"}`)},
+						EnvironmentConfigs: &runtime.RawExtension{Raw: []byte(`{"size":"${environmentConfigs.size}"}`)},
+					},
+				},
+			},
+		}
+		errs := ValidateComponentTypeResourcesWithSchema(ct, paramSchema, envSchema)
+		assert.Empty(t, errs)
+	})
+
+	t.Run("invalid ComponentType embedded trait parameters and environmentConfigs CEL", func(t *testing.T) {
+		ct := &v1alpha1.ComponentType{
+			Spec: v1alpha1.ComponentTypeSpec{
+				Traits: []v1alpha1.ComponentTypeTrait{
+					{
+						Name:               "storage",
+						InstanceName:       "data",
+						Parameters:         &runtime.RawExtension{Raw: []byte(`{"path":"${parameters.missingField}"}`)},
+						EnvironmentConfigs: &runtime.RawExtension{Raw: []byte(`{"size":"${environmentConfigs.missingEnv}"}`)},
+					},
+				},
+			},
+		}
+		errs := ValidateComponentTypeResourcesWithSchema(ct, paramSchema, envSchema)
+		require.Len(t, errs, 2)
+		errStr := errs.ToAggregate().Error()
+		assert.Contains(t, errStr, "spec.traits[0].parameters")
+		assert.Contains(t, errStr, "spec.traits[0].environmentConfigs")
+	})
+
+	t.Run("invalid ClusterComponentType embedded trait CEL", func(t *testing.T) {
+		cct := &v1alpha1.ClusterComponentType{
+			Spec: v1alpha1.ClusterComponentTypeSpec{
+				Traits: []v1alpha1.ClusterComponentTypeTrait{
+					{
+						Kind:         v1alpha1.ClusterTraitRefKindClusterTrait,
+						Name:         "storage",
+						InstanceName: "data",
+						Parameters:   &runtime.RawExtension{Raw: []byte(`{"path":"${bad syntax !!!}"}`)},
+					},
+				},
+			},
+		}
+		errs := ValidateClusterComponentTypeResourcesWithSchema(cct, paramSchema, envSchema)
+		require.NotEmpty(t, errs)
+		assert.Contains(t, errs.ToAggregate().Error(), "spec.traits[0].parameters")
+	})
+}

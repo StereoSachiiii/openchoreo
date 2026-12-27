@@ -1018,6 +1018,24 @@ func TestValidatePatchOperation(t *testing.T) {
 		require.NotEmpty(t, errs)
 		assert.Contains(t, errs.ToAggregate().Error(), "invalid CEL expression")
 	})
+
+	t.Run("path with valid CEL expression", func(t *testing.T) {
+		op := v1alpha1.JSONPatchOperation{
+			Op: "add", Path: "/spec/template/spec/containers/[?(@.name=='${metadata.name}')]/env/-", Value: makeValue(`"ok"`),
+		}
+		errs := validatePatchOperation(op, validator, env, basePath)
+		assert.Empty(t, errs)
+	})
+
+	t.Run("path with invalid CEL expression", func(t *testing.T) {
+		op := v1alpha1.JSONPatchOperation{
+			Op: "add", Path: "/metadata/labels/${nonexistent.field}", Value: makeValue(`"ok"`),
+		}
+		errs := validatePatchOperation(op, validator, env, basePath)
+		require.NotEmpty(t, errs)
+		assert.Contains(t, errs.ToAggregate().Error(), "path")
+		assert.Contains(t, errs.ToAggregate().Error(), "undeclared reference")
+	})
 }
 
 func TestValidateTraitPatch_ForEachErrors(t *testing.T) {

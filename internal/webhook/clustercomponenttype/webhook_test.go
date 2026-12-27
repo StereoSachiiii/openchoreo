@@ -524,6 +524,11 @@ var _ = Describe("ClusterComponentType Webhook", func() {
 		})
 
 		It("should admit valid embedded traits", func() {
+			obj.Spec.Parameters = &openritidevv1alpha1.SchemaSection{
+				OpenAPIV3Schema: &runtime.RawExtension{
+					Raw: []byte(`{"type":"object","properties":{"storage":{"type":"object","properties":{"mountPath":{"type":"string","maxLength":256}}}}}`),
+				},
+			}
 			obj.Spec.Traits = []openritidevv1alpha1.ClusterComponentTypeTrait{
 				{
 					Kind:         openritidevv1alpha1.ClusterTraitRefKindClusterTrait,
