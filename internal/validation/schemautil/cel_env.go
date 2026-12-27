@@ -13,6 +13,7 @@ import (
 
 	"github.com/openriti-platform/openriti/internal/limits"
 	"github.com/openriti-platform/openriti/internal/template"
+	"github.com/openriti-platform/openriti/internal/validation/cost"
 	"github.com/openriti-platform/openriti/internal/validation/decltype"
 )
 
@@ -25,7 +26,7 @@ func BaseCELEnv(listsRangeLimit int64) (*cel.Env, error) {
 	if cached, ok := baseEnvCache.Load(resolved.ListsRangeLimit); ok {
 		return cached.(*cel.Env), nil
 	}
-	env, err := cel.NewEnv(template.BaseCELExtensions(template.WithListsRangeLimit(resolved.ListsRangeLimit))...)
+	env, err := cel.NewEnv(append(template.BaseCELExtensions(template.WithListsRangeLimit(resolved.ListsRangeLimit)), cost.EnvOptions())...)
 	if err != nil {
 		return nil, fmt.Errorf("create base CEL env: %w", err)
 	}
