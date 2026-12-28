@@ -801,3 +801,177 @@ func TestResolveRefs_RejectsExponentialDAGExpansion(t *testing.T) {
 		t.Fatalf("expected maximum size error, got: %v", err)
 	}
 }
+
+func TestResolveRefs_RejectsEnumPayloadAmplificationBomb(t *testing.T) {
+	// A large enum inside $defs referenced repeatedly must charge against MaxRefExpandedNodes
+	// even though enum is not a schema-bearing keyword walked by resolveNode.
+	largeEnum := make([]any, 1000)
+	for i := range largeEnum {
+		largeEnum[i] = fmt.Sprintf("val-%d", i)
+	}
+	props := make(map[string]any, 25)
+	for i := range 25 {
+		props[fmt.Sprintf("f%d", i)] = map[string]any{"$ref": "#/$defs/big"}
+	}
+	schema := map[string]any{
+		"$defs": map[string]any{
+			"big": map[string]any{
+				"type": "string",
+				"enum": largeEnum,
+			},
+		},
+		"type":       "object",
+		"properties": props,
+	}
+
+	_, err := ResolveRefs(schema)
+	if err == nil {
+		t.Fatal("expected enum payload amplification via $ref to be rejected")
+	}
+	if !strings.Contains(err.Error(), "exceeded maximum size") {
+		t.Fatalf("expected maximum size error, got: %v", err)
+	}
+}
+
+func TestResolveRefs_RejectsCycleThroughSiblingRef(t *testing.T) {
+	schema := map[string]any{
+		"$defs": map[string]any{
+			"node": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"child": map[string]any{
+						"$ref":        "#/$defs/leaf",
+						"description": "override",
+						"additionalProperties": map[string]any{
+							"$ref": "#/$defs/node",
+						},
+					},
+				},
+			},
+			"leaf": map[string]any{"type": "object"},
+		},
+		"type": "object",
+		"properties": map[string]any{
+			"root": map[string]any{"$ref": "#/$defs/node"},
+		},
+	}
+
+	_, err := ResolveRefs(schema)
+	if err == nil {
+		t.Fatal("expected circular $ref through sibling property to be rejected")
+	}
+	if !strings.Contains(err.Error(), "circular $ref") {
+		t.Fatalf("expected circular $ref error, got: %v", err)
+	}
+}
+
+func TestResolveRefs_NestedSiblingsDoNotDoubleCountExponentially(t *testing.T) {
+	// A 12-level linear chain of $ref + sibling keys is modest in size (~100 nodes)
+	// and must not blow up node accounting by re-walking already-resolved targets.
+	defs := map[string]any{
+		"d12": map[string]any{"type": "string"},
+	}
+	for i := 11; i >= 0; i-- {
+		defs[fmt.Sprintf("d%d", i)] = map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"next": map[string]any{
+					"$ref":        fmt.Sprintf("#/$defs/d%d", i+1),
+					"description": fmt.Sprintf("level %d", i),
+				},
+			},
+		}
+	}
+	schema := map[string]any{
+		"$defs": defs,
+		"type":  "object",
+		"properties": map[string]any{
+			"root": map[string]any{"$ref": "#/$defs/d0"},
+		},
+	}
+
+	resolved, err := ResolveRefs(schema)
+	if err != nil {
+		t.Fatalf("modest nested $ref with siblings should succeed, got: %v", err)
+	}
+	if resolved == nil {
+		t.Fatal("expected non-nil resolved schema")
+	}
+}
+
+func TestResolveRefs_AllowsValidSiblingReuseOfSameDef(t *testing.T) {
+	// JSON Schema 2020-12: a non-recursive $def referenced both at a node and in a sibling property is valid.
+	schema := map[string]any{
+		"$defs": map[string]any{
+			"Address": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"street": map[string]any{"type": "string"},
+				},
+			},
+		},
+		"type": "object",
+		"properties": map[string]any{
+			"primary": map[string]any{
+				"$ref": "#/$defs/Address",
+				"properties": map[string]any{
+					"backup": map[string]any{"$ref": "#/$defs/Address"},
+				},
+			},
+		},
+	}
+
+	resolved, err := ResolveRefs(schema)
+	if err != nil {
+		t.Fatalf("valid sibling reuse of same $def must succeed, got: %v", err)
+	}
+	primary := resolved["properties"].(map[string]any)["primary"].(map[string]any)
+	backup := primary["properties"].(map[string]any)["backup"].(map[string]any)
+	if backup["type"] != "object" {
+		t.Fatalf("expected backup to resolve to Address object, got: %v", backup)
+	}
+}
+
+func TestResolveRefs_RejectsDeeplyNestedDefaultPayload(t *testing.T) {
+	var nested any = "leaf"
+	for range 80 {
+		nested = []any{nested}
+	}
+	schema := map[string]any{
+		"type":    "array",
+		"default": nested,
+	}
+
+	_, err := ResolveRefs(schema)
+	if err == nil {
+		t.Fatal("expected deeply nested default payload to be rejected by depth limit")
+	}
+	if !strings.Contains(err.Error(), "exceeded maximum depth") {
+		t.Fatalf("expected maximum depth error, got: %v", err)
+	}
+}
+
+func TestResolveRefs_LargeRefFreeSchemaNotRejected(t *testing.T) {
+	// 5,000 properties x ~5 scalar entries = 25,000+ nodes with zero $ref expansion must pass.
+	props := make(map[string]any, 5000)
+	for i := range 5000 {
+		props[fmt.Sprintf("p%d", i)] = map[string]any{
+			"type":        "string",
+			"description": "field",
+			"default":     "x",
+			"minLength":   1,
+		}
+	}
+	schema := map[string]any{
+		"type":       "object",
+		"properties": props,
+	}
+
+	resolved, err := ResolveRefs(schema)
+	if err != nil {
+		t.Fatalf("large $ref-free schema should not trip $ref expansion limit: %v", err)
+	}
+	if len(resolved["properties"].(map[string]any)) != 5000 {
+		t.Fatal("expected all 5000 properties preserved")
+	}
+}

@@ -113,7 +113,7 @@ func (p *Pipeline) Render(ctx context.Context, input *RenderInput) (*RenderOutpu
 	ctx, cancel := template.WithRenderTimeout(ctx, p.renderTimeout)
 	defer cancel()
 
-	ctx = template.WithForEachBudget(ctx, p.celLimits.ForEachLimit)
+	ctx = p.templateEngine.WithForEachBudget(ctx)
 
 	// Validate input
 	if err := p.validateInput(input); err != nil {
@@ -211,7 +211,7 @@ func (p *Pipeline) Render(ctx context.Context, input *RenderInput) (*RenderOutpu
 	metadata.BaseResourceCount = len(renderedResources)
 
 	// Process traits
-	traitProcessor := trait.NewProcessor(p.templateEngine, p.celLimits.PatchLimit)
+	traitProcessor := trait.NewProcessor(p.templateEngine)
 
 	// Build trait map keyed by "Kind:Name" to support same-name Trait and ClusterTrait coexisting.
 	traitMap := make(map[string]*v1alpha1.Trait)

@@ -5,7 +5,7 @@
 // templates for a single ProjectReleaseBinding. It depends on
 // internal/template (the shared CEL engine), internal/schema (OpenAPI v3
 // helpers), and the exported control-flow helpers from
-// internal/pipeline/component/renderer (ShouldInclude, EvalForEach,
+// internal/pipeline/component/renderer (ShouldInclude,
 // EvaluateValidationRules); it does not import controller-runtime.
 //
 // The pipeline exposes one method:
@@ -88,7 +88,7 @@ func (p *Pipeline) Render(ctx context.Context, input *RenderInput) (*RenderOutpu
 	ctx, cancel := template.WithRenderTimeout(ctx, p.renderTimeout)
 	defer cancel()
 
-	ctx = template.WithForEachBudget(ctx, p.celLimits.ForEachLimit)
+	ctx = p.templateEngine.WithForEachBudget(ctx)
 
 	if err := validateInput(input); err != nil {
 		return nil, err
@@ -144,11 +144,11 @@ func (p *Pipeline) expandForEach(
 	tmpl *v1alpha1.ResourceTemplate,
 	celContext map[string]any,
 ) ([]RenderedEntry, error) {
-	itemContexts, err := p.templateEngine.RenderForEach(ctx, tmpl.ForEach, tmpl.Var, celContext)
+	iter, err := p.templateEngine.EvalForEach(ctx, tmpl.ForEach, tmpl.Var, celContext)
 	if err != nil {
 		return nil, fmt.Errorf("evaluate forEach for resource %q: %w", tmpl.ID, err)
 	}
-	if len(itemContexts) == 0 {
+	if iter.Len() == 0 {
 		return []RenderedEntry{}, nil
 	}
 	if tmpl.Template == nil || len(tmpl.Template.Raw) == 0 {
@@ -159,19 +159,20 @@ func (p *Pipeline) expandForEach(
 		return nil, fmt.Errorf("unmarshal template for resource %q: %w", tmpl.ID, err)
 	}
 
-	entries := make([]RenderedEntry, 0, len(itemContexts))
-	for idx, itemCtx := range itemContexts {
-		if err := ctx.Err(); err != nil {
-			return nil, fmt.Errorf("forEach interrupted for resource %q: %w", tmpl.ID, err)
-		}
+	entries := make([]RenderedEntry, 0, iter.Len())
+	err = iter.Range(ctx, func(idx int, _ any, itemCtx map[string]any) error {
 		object, err := p.renderParsedTemplate(ctx, tmpl.ID, data, itemCtx)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		entries = append(entries, RenderedEntry{
 			ID:     fmt.Sprintf("%s-%d", tmpl.ID, idx),
 			Object: object,
 		})
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return entries, nil
 }

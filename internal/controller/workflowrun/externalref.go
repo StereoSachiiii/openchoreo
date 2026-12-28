@@ -35,7 +35,7 @@ func (r *Reconciler) resolveExternalRefs(
 		return nil, nil
 	}
 
-	engine := r.getExternalRefEngine()
+	engine := r.externalRefEngine()
 	resolved := make(map[string]any, len(externalRefs))
 
 	for _, ref := range externalRefs {

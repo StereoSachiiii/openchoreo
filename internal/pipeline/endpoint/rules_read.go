@@ -11,7 +11,6 @@ import (
 	celast "github.com/google/cel-go/common/ast"
 
 	openritiv1alpha1 "github.com/openriti-platform/openriti/api/v1alpha1"
-	"github.com/openriti-platform/openriti/internal/limits"
 	"github.com/openriti-platform/openriti/internal/template"
 )
 
@@ -20,7 +19,7 @@ const rulesVariable = "rules"
 
 // parseEnv parses with the same syntax and macros rendering uses.
 var parseEnv = sync.OnceValues(func() (*cel.Env, error) {
-	return cel.NewEnv(template.BaseCELExtensions(limits.CELExecutionLimits{})...)
+	return cel.NewEnv(template.BaseCELExtensions()...)
 })
 
 // ReadsRules reports whether any of a type's resources reads ${rules}, in its

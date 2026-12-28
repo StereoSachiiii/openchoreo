@@ -98,16 +98,18 @@ func (r *Renderer) RenderResources(
 	return resources, nil
 }
 
-// renderWithForEach handles ResourceTemplate.forEach iteration.
-// Delegates to the shared EvalForEach helper for iteration logic.
+// renderWithForEach iterates ResourceTemplate.ForEach via template.Engine.EvalForEach.
 func (r *Renderer) renderWithForEach(
 	ctx context.Context,
 	tmpl v1alpha1.ResourceTemplate,
 	celContext map[string]any,
 ) ([]map[string]any, error) {
-	itemContexts, err := r.templateEngine.RenderForEach(ctx, tmpl.ForEach, tmpl.Var, celContext)
+	iter, err := r.templateEngine.EvalForEach(ctx, tmpl.ForEach, tmpl.Var, celContext)
 	if err != nil {
 		return nil, fmt.Errorf("failed to evaluate forEach for resource %s: %w", tmpl.ID, err)
+	}
+	if iter.Len() == 0 {
+		return []map[string]any{}, nil
 	}
 
 	var templateData any
@@ -115,15 +117,18 @@ func (r *Renderer) renderWithForEach(
 		return nil, fmt.Errorf("failed to unmarshal template for resource %s: %w", tmpl.ID, err)
 	}
 
-	resources := make([]map[string]any, 0, len(itemContexts))
-	for _, itemContext := range itemContexts {
+	resources := make([]map[string]any, 0, iter.Len())
+	err = iter.Range(ctx, func(_ int, _ any, itemContext map[string]any) error {
 		rendered, err := r.renderParsedResource(ctx, tmpl.ID, templateData, itemContext)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		resources = append(resources, rendered)
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
-
 	return resources, nil
 }
 

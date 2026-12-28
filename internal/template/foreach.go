@@ -15,101 +15,102 @@ import (
 )
 
 type forEachBudget struct {
-	mu        sync.Mutex
-	spent     int
-	limit     int
-	exhausted bool
+	mu          sync.Mutex
+	spent       int
+	itemLimit   int
+	renderLimit int
+	exhausted   bool
 }
 
 type forEachBudgetKey struct{}
 
-func resolveForEachLimit(limit uint64) int {
-	resolved := (limits.CELExecutionLimits{ForEachLimit: limit}).Resolve().ForEachLimit
-	if resolved >= math.MaxInt {
+func clampToInt(v uint64) int {
+	if v >= math.MaxInt {
 		return math.MaxInt
 	}
-	return int(resolved) //nolint:gosec // checked < math.MaxInt above
+	return int(v) //nolint:gosec // bounded by math.MaxInt above
 }
 
-// WithForEachBudget returns a context carrying a render-scoped cumulative expansion
-// budget capped at limit (0 selects limits.DefaultCELForEachLimit).
-// An existing budget is preserved so nested pipeline work shares the same total.
-func WithForEachBudget(ctx context.Context, limit uint64) context.Context {
+func resolveForEachBounds(cfg limits.CELExecutionLimits) (itemLimit, renderLimit int) {
+	r := cfg.Resolve()
+	return clampToInt(r.ForEachItemLimit), clampToInt(r.ForEachLimit)
+}
+
+// WithForEachBudget attaches a render-scoped forEach expansion budget (per-loop and cumulative).
+// Existing budgets on ctx are preserved so nested render work shares the same allowance.
+func WithForEachBudget(ctx context.Context, cfg limits.CELExecutionLimits) context.Context {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if _, ok := ctx.Value(forEachBudgetKey{}).(*forEachBudget); ok {
 		return ctx
 	}
-	return context.WithValue(ctx, forEachBudgetKey{}, &forEachBudget{limit: resolveForEachLimit(limit)})
+	itemLimit, renderLimit := resolveForEachBounds(cfg)
+	return context.WithValue(ctx, forEachBudgetKey{}, &forEachBudget{
+		itemLimit:   itemLimit,
+		renderLimit: renderLimit,
+	})
 }
 
-// CheckForEachLimit rejects a forEach result whose item count exceeds the cumulative render cap.
-// Callers must invoke it before copying the result or fanning out sub-renders over it, so
-// an oversized collection costs no more than the length check.
+// WithForEachBudget attaches a render-scoped forEach budget sized from the engine's limits.
+func (e *Engine) WithForEachBudget(ctx context.Context) context.Context {
+	return WithForEachBudget(ctx, e.limits)
+}
+
+// CheckForEachLimit enforces both the per-loop item cap and the cumulative per-render cap
+// before any copying or fan-out runs.
 func CheckForEachLimit(ctx context.Context, n int) error {
 	if n < 0 {
 		return fmt.Errorf("%w: forEach item count cannot be negative (%d)", ErrExpansionLimitExceeded, n)
 	}
-	limit := resolveForEachLimit(0)
+
 	var budget *forEachBudget
 	if ctx != nil {
-		if b, ok := ctx.Value(forEachBudgetKey{}).(*forEachBudget); ok && b != nil {
-			budget = b
-			if b.limit > 0 {
-				limit = b.limit
-			}
-		}
+		budget, _ = ctx.Value(forEachBudgetKey{}).(*forEachBudget)
 	}
-	if n > limit {
-		if budget != nil {
-			budget.mu.Lock()
-			budget.exhausted = true
-			budget.mu.Unlock()
-		}
-		return fmt.Errorf("%w: forEach expanded to %d items, exceeding the limit of %d",
-			ErrExpansionLimitExceeded, n, limit)
-	}
+
 	if budget == nil {
+		itemLimit, _ := resolveForEachBounds(limits.CELExecutionLimits{})
+		if n > itemLimit {
+			return fmt.Errorf("%w: forEach expanded to %d items, exceeding the limit of %d",
+				ErrExpansionLimitExceeded, n, itemLimit)
+		}
 		return nil
 	}
+
 	budget.mu.Lock()
 	defer budget.mu.Unlock()
-	if budget.exhausted || budget.spent > limit-n {
+
+	if budget.exhausted {
+		return fmt.Errorf("%w: forEach expansions would exceed the cumulative limit of %d items in one render",
+			ErrExpansionLimitExceeded, budget.renderLimit)
+	}
+	if n > budget.itemLimit {
+		budget.exhausted = true
+		return fmt.Errorf("%w: forEach expanded to %d items, exceeding the limit of %d",
+			ErrExpansionLimitExceeded, n, budget.itemLimit)
+	}
+	if budget.spent > budget.renderLimit-n {
 		budget.exhausted = true
 		return fmt.Errorf("%w: forEach expansions would exceed the cumulative limit of %d items in one render",
-			ErrExpansionLimitExceeded, limit)
+			ErrExpansionLimitExceeded, budget.renderLimit)
 	}
 	budget.spent += n
 	return nil
 }
 
-// ToIterableItems converts a forEach evaluation result to a slice of items.
-// Arrays are returned as-is. Maps are converted to sorted slice of {key, value} entries.
-//
-// Supported input types:
-//   - []any - returned as-is
-//   - []map[string]any - converted to []any
-//   - map[string]any - converted to sorted slice of {"key": k, "value": v} entries
-//
-// For maps, the keys are sorted alphabetically to ensure deterministic iteration order.
-//
-// Results exceeding the configured forEach limit (default: limits.DefaultCELForEachLimit) are rejected,
-// and contexts created by WithForEachBudget enforce the cumulative per-render cap across all loops.
+// ToIterableItems normalizes a forEach result ([]any, []map[string]any, or map[string]any)
+// into a slice of items after enforcing the per-loop and cumulative expansion caps.
+// Maps are converted to sorted {"key", "value"} entries for deterministic rendering.
 func ToIterableItems(ctx context.Context, result any) ([]any, error) {
-	// Count the items. Unsupported shapes are rejected here.
 	n, err := forEachLen(result)
 	if err != nil {
 		return nil, err
 	}
-
-	// Enforce the cumulative render cap BEFORE allocating anything,
-	// so an oversized collection costs no more than the length check.
 	if err := CheckForEachLimit(ctx, n); err != nil {
 		return nil, err
 	}
 
-	// Normalize to []any.
 	switch v := result.(type) {
 	case []any:
 		return v, nil
@@ -121,7 +122,6 @@ func ToIterableItems(ctx context.Context, result any) ([]any, error) {
 	return nil, nil // unreachable: forEachLen already rejected other types
 }
 
-// forEachLen returns the number of items a forEach result will expand to.
 func forEachLen(result any) (int, error) {
 	switch v := result.(type) {
 	case []any:
@@ -135,7 +135,6 @@ func forEachLen(result any) (int, error) {
 	}
 }
 
-// sliceOfMapsToItems widens []map[string]any to []any.
 func sliceOfMapsToItems(v []map[string]any) []any {
 	items := make([]any, len(v))
 	for i, m := range v {
@@ -144,8 +143,6 @@ func sliceOfMapsToItems(v []map[string]any) []any {
 	return items
 }
 
-// mapToSortedEntries turns a map into {"key", "value"} entries ordered by key,
-// so iteration (and therefore rendered output) is deterministic across runs.
 func mapToSortedEntries(v map[string]any) []any {
 	keys := make([]string, 0, len(v))
 	for k := range v {
@@ -160,17 +157,59 @@ func mapToSortedEntries(v map[string]any) []any {
 	return items
 }
 
-// RenderForEach evaluates a forEach CEL expression, bounds its size against the
-// cumulative render budget, and produces iteration contexts.
-// varName defaults to "item" if empty.
-func (e *Engine) RenderForEach(
+// ForEachIter yields lazily-cloned iteration contexts for a bounded forEach evaluation.
+type ForEachIter struct {
+	items      []any
+	varName    string
+	celContext map[string]any
+}
+
+// Len returns the number of items in the evaluated collection.
+func (it *ForEachIter) Len() int {
+	if it == nil {
+		return 0
+	}
+	return len(it.items)
+}
+
+// Range invokes fn once per item with a freshly cloned context binding varName.
+// Checks ctx.Err() before each iteration and returns fn's error unmodified.
+func (it *ForEachIter) Range(ctx context.Context, fn func(idx int, item any, itemCtx map[string]any) error) error {
+	if it == nil || len(it.items) == 0 {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	for i, item := range it.items {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("forEach interrupted: %w", err)
+		}
+		itemCtx := maps.Clone(it.celContext)
+		if itemCtx == nil {
+			itemCtx = make(map[string]any, 1)
+		}
+		itemCtx[it.varName] = item
+		if err := fn(i, item, itemCtx); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// EvalForEach evaluates a forEach CEL expression and enforces per-loop and cumulative caps,
+// returning a lazy ForEachIter so callers keep evaluation errors separate from loop-body errors.
+func (e *Engine) EvalForEach(
 	ctx context.Context,
 	forEach string,
 	varName string,
 	celContext map[string]any,
-) ([]map[string]any, error) {
-	if ctx == nil || ctx.Value(forEachBudgetKey{}) == nil {
-		ctx = WithForEachBudget(ctx, e.forEachLimit)
+) (*ForEachIter, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Value(forEachBudgetKey{}) == nil {
+		ctx = e.WithForEachBudget(ctx)
 	}
 	result, err := e.Render(ctx, forEach, celContext)
 	if err != nil {
@@ -185,13 +224,9 @@ func (e *Engine) RenderForEach(
 	if varName == "" {
 		varName = "item"
 	}
-
-	contexts := make([]map[string]any, len(items))
-	for i, item := range items {
-		itemContext := maps.Clone(celContext)
-		itemContext[varName] = item
-		contexts[i] = itemContext
-	}
-
-	return contexts, nil
+	return &ForEachIter{
+		items:      items,
+		varName:    varName,
+		celContext: celContext,
+	}, nil
 }

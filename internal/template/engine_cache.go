@@ -45,20 +45,15 @@ func DisableProgramCacheOnly() EngineOption {
 // interruptCheckFrequency controls how often ContextEval checks ctx. Not user-configurable.
 const interruptCheckFrequency uint = 100
 
-// renderBudgetDefault is the fallback budget used when the caller's context carries none.
-// It bounds a single Render rather than a whole reconcile, scaling from e.costLimit via
-// limits.ReconcileBudget (e.budgetFactor * e.costLimit, saturated on overflow).
+// renderBudgetDefault is the fallback per-Render budget when ctx carries none.
 func (e *Engine) renderBudgetDefault() uint64 {
-	return limits.ReconcileBudget(e.costLimit, e.budgetFactor)
+	return e.limits.RenderBudget()
 }
 
 // WithLimits applies all configurable CEL execution limits from cfg.
 func WithLimits(cfg limits.CELExecutionLimits) EngineOption {
 	return func(e *Engine) {
-		e.costLimit = cfg.ExpressionLimit
-		e.budgetFactor = cfg.BudgetFactor
-		e.forEachLimit = cfg.ForEachLimit
-		e.listsRangeLimit = cfg.ListsRangeLimit
+		e.limits = cfg
 	}
 }
 

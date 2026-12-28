@@ -113,23 +113,27 @@ func evaluateOnePostRender(
 		return evaluatePostRenderSelection(ctx, engine, resources, p.label, nil, p.context, v, collected)
 	}
 
-	itemContexts, err := engine.RenderForEach(ctx, v.ForEach, v.Var, p.context)
-	if err != nil {
-		return collected.add(fmt.Errorf("%q post-render validation: invalid forEach result: %w", p.label, err))
-	}
 	varName := v.Var
 	if varName == "" {
 		varName = "item"
 	}
-	for _, iterCtx := range itemContexts {
-		if err := ctx.Err(); err != nil {
-			return collected.add(fmt.Errorf("%q post-render validation interrupted: %w", p.label, err))
+	iter, err := engine.EvalForEach(ctx, v.ForEach, varName, p.context)
+	if err != nil {
+		return collected.add(fmt.Errorf("%q post-render validation: invalid forEach result: %w", p.label, err))
+	}
+	errStop := errors.New("stop")
+	err = iter.Range(ctx, func(_ int, item any, iterCtx map[string]any) error {
+		if evaluatePostRenderSelection(ctx, engine, resources, p.label,
+			iterationDescriber(varName, item), iterCtx, v, collected) {
+			return errStop
 		}
-		item := iterCtx[varName]
-		if stop := evaluatePostRenderSelection(ctx, engine, resources, p.label,
-			iterationDescriber(varName, item), iterCtx, v, collected); stop {
-			return true
-		}
+		return nil
+	})
+	if errors.Is(err, errStop) {
+		return true
+	}
+	if err != nil {
+		return collected.add(fmt.Errorf("%q post-render validation interrupted: %w", p.label, err))
 	}
 	return false
 }

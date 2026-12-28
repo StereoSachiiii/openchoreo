@@ -4,8 +4,13 @@
 package main
 
 import (
+	"flag"
+	"math"
+	"strconv"
 	"testing"
 	"time"
+
+	"github.com/openriti-platform/openriti/internal/limits"
 )
 
 func TestGetEnvDuration(t *testing.T) {
@@ -109,4 +114,85 @@ func TestValidateRequeueInterval(t *testing.T) {
 			t.Fatalf("validateRequeueInterval(%s) accepted a non-positive interval", interval)
 		}
 	}
+}
+
+func TestCELLimitFlags(t *testing.T) {
+	t.Run("defaults resolve to built-in constants", func(t *testing.T) {
+		var f celLimitFlags
+		fs := flag.NewFlagSet("test", flag.ContinueOnError)
+		f.bind(fs)
+		if err := fs.Parse(nil); err != nil {
+			t.Fatalf("parse failed: %v", err)
+		}
+		got, err := f.resolve()
+		if err != nil {
+			t.Fatalf("resolve failed: %v", err)
+		}
+		if got != (limits.CELExecutionLimits{}).Resolve() {
+			t.Fatalf("got %+v, want defaults %+v", got, (limits.CELExecutionLimits{}).Resolve())
+		}
+	})
+
+	t.Run("rejects item limit greater than cumulative limit", func(t *testing.T) {
+		var f celLimitFlags
+		fs := flag.NewFlagSet("test", flag.ContinueOnError)
+		f.bind(fs)
+		if err := fs.Parse([]string{"--cel-foreach-item-limit=200", "--cel-foreach-limit=100"}); err != nil {
+			t.Fatalf("parse failed: %v", err)
+		}
+		if _, err := f.resolve(); err == nil {
+			t.Fatal("expected error when item limit exceeds cumulative limit")
+		}
+	})
+
+	t.Run("rejects lists range limit above MaxInt64", func(t *testing.T) {
+		var f celLimitFlags
+		fs := flag.NewFlagSet("test", flag.ContinueOnError)
+		f.bind(fs)
+		over := strconv.FormatUint(uint64(math.MaxInt64)+1, 10)
+		if err := fs.Parse([]string{"--cel-lists-range-limit=" + over}); err != nil {
+			t.Fatalf("parse failed: %v", err)
+		}
+		if _, err := f.resolve(); err == nil {
+			t.Fatal("expected error when lists range limit exceeds MaxInt64")
+		}
+	})
+
+	t.Run("rejects item limit greater than default cumulative limit", func(t *testing.T) {
+		var f celLimitFlags
+		fs := flag.NewFlagSet("test", flag.ContinueOnError)
+		f.bind(fs)
+		if err := fs.Parse([]string{"--cel-foreach-item-limit=50000"}); err != nil {
+			t.Fatalf("parse failed: %v", err)
+		}
+		if _, err := f.resolve(); err == nil {
+			t.Fatal("expected error when explicit item limit exceeds default cumulative limit")
+		}
+	})
+
+	t.Run("rejects malformed env var even when flag is set", func(t *testing.T) {
+		t.Setenv("CEL_FOREACH_ITEM_LIMIT", "not-a-number")
+		var f celLimitFlags
+		fs := flag.NewFlagSet("test", flag.ContinueOnError)
+		f.bind(fs)
+		if err := fs.Parse([]string{"--cel-foreach-item-limit=50"}); err != nil {
+			t.Fatalf("parse failed: %v", err)
+		}
+		if _, err := f.resolve(); err == nil {
+			t.Fatal("expected malformed env var to fail resolution")
+		}
+	})
+
+	t.Run("rejects out-of-range CEL_LISTS_RANGE_LIMIT env var even when flag overrides", func(t *testing.T) {
+		t.Setenv("CEL_LISTS_RANGE_LIMIT", strconv.FormatUint(uint64(math.MaxInt64)+1, 10))
+		var f celLimitFlags
+		fs := flag.NewFlagSet("test", flag.ContinueOnError)
+		f.bind(fs)
+		if err := fs.Parse([]string{"--cel-lists-range-limit=100"}); err != nil {
+			t.Fatalf("parse failed: %v", err)
+		}
+		if _, err := f.resolve(); err == nil {
+			t.Fatal("expected out-of-range env var to fail resolution even when flag is passed")
+		}
+	})
 }

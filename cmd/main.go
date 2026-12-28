@@ -348,8 +348,7 @@ func main() {
 	var clusterGatewayInsecure bool
 	var deploymentPlane string
 	var maxConcurrentReconciles int
-	var celLimits limits.CELExecutionLimits
-	var celListsRangeLimit uint64
+	var celFlags celLimitFlags
 	var renderTimeout time.Duration
 	var secretRemoteKeyPrefix string
 	var secretRemoteKeySeparator string
@@ -360,11 +359,6 @@ func main() {
 	// is reported after flag.Parse rather than silently replaced by the built-in default.
 	// A bad environment value fails startup even when the matching flag is also passed: the
 	// operator's intent is ambiguous, and guessing is what this rejects.
-	celCostLimitDefault, celCostLimitEnvErr := getEnvUint("CEL_COST_LIMIT", 0)
-	celBudgetFactorDefault, celBudgetFactorEnvErr := getEnvUint("CEL_BUDGET_FACTOR", 0)
-	celForEachLimitDefault, celForEachLimitEnvErr := getEnvUint("CEL_FOREACH_LIMIT", 0)
-	celPatchLimitDefault, celPatchLimitEnvErr := getEnvUint("CEL_PATCH_LIMIT", 0)
-	celListsRangeLimitDefault, celListsRangeLimitEnvErr := getEnvUint("CEL_LISTS_RANGE_LIMIT", 0)
 	renderTimeoutDefault, renderTimeoutEnvErr := getEnvDuration("RENDER_TIMEOUT", 0)
 	referencedConfigRolloutDefault, referencedConfigRolloutEnvErr := getEnvBoolStrict("REFERENCED_CONFIG_ROLLOUT", false)
 	rrStableIntervalDefault, rrStableIntervalEnvErr := getEnvDuration(
@@ -401,21 +395,7 @@ func main() {
 		"The deployment plane this manager should serve. Supported values: controlplane, observabilityplane")
 	flag.IntVar(&maxConcurrentReconciles, "max-concurrent-reconciles", 1,
 		"Max concurrent reconciles per controller (manager-wide).")
-	flag.Uint64Var(&celLimits.ExpressionLimit, "cel-cost-limit", celCostLimitDefault,
-		"Maximum accumulated cost for a single CEL template expression. 0 uses the built-in safe default. "+
-			"Defaults to the CEL_COST_LIMIT environment variable when set.")
-	flag.Uint64Var(&celLimits.BudgetFactor, "cel-budget-factor", celBudgetFactorDefault,
-		"Multiplier scaling cel-cost-limit into the cumulative reconcile render budget. 0 uses the built-in default. "+
-			"Defaults to the CEL_BUDGET_FACTOR environment variable when set.")
-	flag.Uint64Var(&celLimits.ForEachLimit, "cel-foreach-limit", celForEachLimitDefault,
-		"Maximum cumulative forEach expansions across a single render pass. 0 uses the built-in safe default. "+
-			"Defaults to the CEL_FOREACH_LIMIT environment variable when set.")
-	flag.Uint64Var(&celLimits.PatchLimit, "cel-patch-limit", celPatchLimitDefault,
-		"Maximum cumulative trait JSON Patch operations applied across a single render pass. "+
-			"0 uses the built-in safe default. Defaults to the CEL_PATCH_LIMIT environment variable when set.")
-	flag.Uint64Var(&celListsRangeLimit, "cel-lists-range-limit", celListsRangeLimitDefault,
-		"Maximum slice size allowed in CEL lists.range(). 0 uses the built-in safe default. "+
-			"Defaults to the CEL_LISTS_RANGE_LIMIT environment variable when set.")
+	celFlags.bind(flag.CommandLine)
 	flag.DurationVar(&renderTimeout, "render-timeout", renderTimeoutDefault,
 		"Deadline for each rendering step of a reconcile, applied to every step separately. "+
 			"A reconcile that renders more than once (manifests, outputs, each readyWhen) may spend it at each. "+
@@ -453,27 +433,11 @@ func main() {
 		os.Exit(1)
 	}
 
-	for _, envCheck := range []struct {
-		name string
-		err  error
-	}{
-		{"CEL_COST_LIMIT", celCostLimitEnvErr},
-		{"CEL_BUDGET_FACTOR", celBudgetFactorEnvErr},
-		{"CEL_FOREACH_LIMIT", celForEachLimitEnvErr},
-		{"CEL_PATCH_LIMIT", celPatchLimitEnvErr},
-		{"CEL_LISTS_RANGE_LIMIT", celListsRangeLimitEnvErr},
-	} {
-		if envCheck.err != nil {
-			setupLog.Error(envCheck.err, "invalid "+envCheck.name)
-			os.Exit(1)
-		}
-	}
-	if celListsRangeLimit > math.MaxInt64 {
-		setupLog.Error(nil, "CEL lists range limit exceeds int64", "limit", celListsRangeLimit)
+	celLimits, err := celFlags.resolve()
+	if err != nil {
+		setupLog.Error(err, "invalid CEL execution limits")
 		os.Exit(1)
 	}
-	celLimits.ListsRangeLimit = int64(celListsRangeLimit)
-	celLimits = celLimits.Resolve()
 	if renderTimeoutEnvErr != nil {
 		setupLog.Error(renderTimeoutEnvErr, "invalid RENDER_TIMEOUT")
 		os.Exit(1)
@@ -772,4 +736,53 @@ func validateRequeueInterval(interval time.Duration) error {
 		return fmt.Errorf("requeue interval must be greater than zero: %s", interval)
 	}
 	return nil
+}
+
+// celLimitFlags binds CLI flags and environment defaults for runtime CEL execution limits.
+type celLimitFlags struct {
+	limits          limits.CELExecutionLimits
+	listsRangeLimit uint64
+	envErr          error
+}
+
+func (f *celLimitFlags) bind(fs *flag.FlagSet) {
+	readEnv := func(key string) uint64 {
+		v, err := getEnvUint(key, 0)
+		if err != nil && f.envErr == nil {
+			f.envErr = fmt.Errorf("invalid %s: %w", key, err)
+		}
+		return v
+	}
+
+	fs.Uint64Var(&f.limits.ExpressionLimit, "cel-cost-limit", readEnv("CEL_COST_LIMIT"),
+		"Max cost for a single CEL expression (0 = built-in default; env CEL_COST_LIMIT).")
+	fs.Uint64Var(&f.limits.BudgetFactor, "cel-budget-factor", readEnv("CEL_BUDGET_FACTOR"),
+		"Multiplier scaling cel-cost-limit into the reconcile budget (0 = built-in default; env CEL_BUDGET_FACTOR).")
+	fs.Uint64Var(&f.limits.ForEachItemLimit, "cel-foreach-item-limit", readEnv("CEL_FOREACH_ITEM_LIMIT"),
+		"Max items expanded by a single forEach loop (0 = built-in default; env CEL_FOREACH_ITEM_LIMIT).")
+	fs.Uint64Var(&f.limits.ForEachLimit, "cel-foreach-limit", readEnv("CEL_FOREACH_LIMIT"),
+		"Max cumulative forEach expansions per render pass (0 = built-in default; env CEL_FOREACH_LIMIT).")
+	fs.Uint64Var(&f.limits.PatchLimit, "cel-patch-limit", readEnv("CEL_PATCH_LIMIT"),
+		"Max cumulative trait JSON Patch operations per render pass (0 = built-in default; env CEL_PATCH_LIMIT).")
+	listsRangeDefault := readEnv("CEL_LISTS_RANGE_LIMIT")
+	if listsRangeDefault > math.MaxInt64 && f.envErr == nil {
+		f.envErr = fmt.Errorf("invalid CEL_LISTS_RANGE_LIMIT: exceeds int64: %d", listsRangeDefault)
+	}
+	fs.Uint64Var(&f.listsRangeLimit, "cel-lists-range-limit", listsRangeDefault,
+		"Max slice length in CEL lists.range() (0 = built-in default; env CEL_LISTS_RANGE_LIMIT).")
+}
+
+func (f *celLimitFlags) resolve() (limits.CELExecutionLimits, error) {
+	if f.envErr != nil {
+		return limits.CELExecutionLimits{}, f.envErr
+	}
+	if f.listsRangeLimit > math.MaxInt64 {
+		return limits.CELExecutionLimits{}, fmt.Errorf("CEL lists range limit exceeds int64: %d", f.listsRangeLimit)
+	}
+	cfg := f.limits
+	cfg.ListsRangeLimit = int64(f.listsRangeLimit)
+	if err := cfg.Validate(); err != nil {
+		return limits.CELExecutionLimits{}, err
+	}
+	return cfg.Resolve(), nil
 }

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 const (
@@ -106,12 +107,15 @@ func buildK8sName(limit int, hashInput string, names []string) string {
 	totalSeparatorLength += len(separator)
 
 	maxBaseNameLength := limit - hashLength - totalSeparatorLength
+	if maxBaseNameLength <= 0 {
+		return ensureDNSSubdomainCompliance(hashString)
+	}
 
 	// Calculate maximum length for each name part
 	maxPartLength := maxBaseNameLength / numberOfNames
 	extraChars := maxBaseNameLength % numberOfNames
 
-	// Truncate each name part to its maximum allowed length
+	// Truncate each name part to its maximum allowed length on a UTF-8 rune boundary
 	truncatedNames := make([]string, numberOfNames)
 	for i, name := range cleanedNames {
 		allocatedLength := maxPartLength
@@ -119,11 +123,7 @@ func buildK8sName(limit int, hashInput string, names []string) string {
 			// Distribute remaining characters among the first few names
 			allocatedLength++
 		}
-		if len(name) > allocatedLength {
-			truncatedNames[i] = name[:allocatedLength]
-		} else {
-			truncatedNames[i] = name
-		}
+		truncatedNames[i] = truncateUTF8Bytes(name, allocatedLength)
 	}
 	// Concatenate the truncated names with the separator
 	baseName := strings.Join(truncatedNames, separator)
@@ -172,4 +172,19 @@ func ensureDNSSubdomainCompliance(name string) string {
 	})
 
 	return name
+}
+
+// truncateUTF8Bytes returns the longest valid UTF-8 prefix of s whose byte length is <= maxBytes.
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	i := maxBytes
+	for i > 0 && !utf8.RuneStart(s[i]) {
+		i--
+	}
+	return s[:i]
 }

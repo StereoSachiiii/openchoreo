@@ -24,10 +24,7 @@ import (
 type Engine struct {
 	cache                *EngineCache
 	celExtensions        []cel.EnvOption
-	costLimit            uint64
-	budgetFactor         uint64
-	forEachLimit         uint64
-	listsRangeLimit      int64
+	limits               limits.CELExecutionLimits
 	cacheDisabled        bool
 	programCacheDisabled bool
 }
@@ -64,19 +61,15 @@ func NewEngineWithOptions(opts ...EngineOption) *Engine {
 	return e
 }
 
-// applyCostDefaults installs the built-in cost limits unless a caller supplied them.
-// Every engine is bounded: a zero limit selects the default, it never means "unlimited".
+// applyCostDefaults resolves any unset CEL limits to built-in defaults.
+// Every engine is bounded: zero never means unlimited.
 func (e *Engine) applyCostDefaults() {
-	resolved := (limits.CELExecutionLimits{
-		ExpressionLimit: e.costLimit,
-		BudgetFactor:    e.budgetFactor,
-		ForEachLimit:    e.forEachLimit,
-		ListsRangeLimit: e.listsRangeLimit,
-	}).Resolve()
-	e.costLimit = resolved.ExpressionLimit
-	e.budgetFactor = resolved.BudgetFactor
-	e.forEachLimit = resolved.ForEachLimit
-	e.listsRangeLimit = resolved.ListsRangeLimit
+	e.limits = e.limits.Resolve()
+}
+
+// Limits returns the resolved CEL execution limits owned by this engine.
+func (e *Engine) Limits() limits.CELExecutionLimits {
+	return e.limits
 }
 
 // WithCELExtensions adds custom CEL environment options to the engine.
@@ -436,11 +429,10 @@ func (e *Engine) evaluateCEL(rs *renderState, expression string, inputs map[stri
 			return nil, fmt.Errorf("CEL compilation error in expression '%s': %w", TruncateFragment(expression), issues.Err())
 		}
 
-		// The cost limit is frozen into the cached program; changing it requires a controller restart.
-		// CustomFunctionCostOptions feeds the same cost tracker the limit bounds, so our oc_*
-		// overloads are metered by the data they traverse instead of cel-go's O(1) default.
+		// CostLimit is frozen into the cached program; changing it requires a restart.
+		// CustomFunctionCostOptions meters riti_* overloads on the same cost tracker.
 		programOptions := append([]cel.ProgramOption{
-			cel.CostLimit(e.costLimit),
+			cel.CostLimit(e.limits.ExpressionLimit),
 			cel.InterruptCheckFrequency(interruptCheckFrequency),
 		}, CustomFunctionCostOptions()...)
 		program, err = env.Program(ast, programOptions...)
@@ -505,7 +497,7 @@ func (e *Engine) getOrCreateEnv(inputs map[string]any, cacheKey string) (*cel.En
 	}
 
 	// Build new environment
-	env, err := buildEnv(inputs, e.celExtensions, e.listsRangeLimit)
+	env, err := buildEnv(inputs, e.celExtensions, e.limits.ListsRangeLimit)
 	if err != nil {
 		return nil, err
 	}
@@ -518,7 +510,7 @@ func (e *Engine) getOrCreateEnv(inputs map[string]any, cacheKey string) (*cel.En
 // buildEnv wires up CEL with the helper surface area expected by our templating story so authors
 // can reuse common snippets like `omit`, `merge`, and `sanitizeK8sResourceName`.
 func buildEnv(inputs map[string]any, celExtensions []cel.EnvOption, listsRangeLimit int64) (*cel.Env, error) {
-	envOptions := BaseCELExtensions(limits.CELExecutionLimits{ListsRangeLimit: listsRangeLimit})
+	envOptions := BaseCELExtensions(WithListsRangeLimit(listsRangeLimit))
 
 	// Add variables for all inputs
 	for key := range inputs {

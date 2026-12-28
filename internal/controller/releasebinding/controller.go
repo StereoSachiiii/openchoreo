@@ -609,7 +609,7 @@ func (r *Reconciler) reconcileRelease(ctx context.Context, releaseBinding *openr
 
 	// Seed one cost budget for this reconcile's rendering. The budget is an inert context
 	// value carrying no deadline, so nothing else in the reconcile is affected by it.
-	ctx = template.WithReconcileBudget(ctx, r.CELLimits.ExpressionLimit, r.CELLimits.BudgetFactor)
+	ctx = template.WithReconcileBudget(ctx, r.CELLimits)
 
 	// Render resources using the shared pipeline instance. The pipeline derives its own
 	// render deadline, so it bounds this call alone: the status writes below run without

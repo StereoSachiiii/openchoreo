@@ -58,6 +58,12 @@ func NewPipeline(opts ...Option) *Pipeline {
 	return p
 }
 
+// TemplateEngine returns the pipeline's CEL template engine so callers such as externalRef
+// name resolution share its cache and execution limits.
+func (p *Pipeline) TemplateEngine() *template.Engine {
+	return p.templateEngine
+}
+
 // Render orchestrates the complete workflow rendering process.
 // It validates input, builds CEL context, renders the template, and validates output.
 func (p *Pipeline) Render(ctx context.Context, input *RenderInput) (*RenderOutput, error) {

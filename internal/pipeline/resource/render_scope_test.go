@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/openriti-platform/openriti/api/v1alpha1"
+	"github.com/openriti-platform/openriti/internal/limits"
 	"github.com/openriti-platform/openriti/internal/template"
 )
 
@@ -140,7 +141,7 @@ func TestAPIStallDoesNotConsumeTheRenderDeadline(t *testing.T) {
 
 	// The reconcile context: it carries the budget and no deadline. The caller never
 	// derives one - each entry point does that for itself.
-	renderCtx := template.WithReconcileBudget(t.Context(), 0, 0)
+	renderCtx := template.WithReconcileBudget(t.Context(), limits.CELExecutionLimits{})
 
 	_, err := p.RenderManifests(renderCtx, input)
 	require.NoError(t, err)

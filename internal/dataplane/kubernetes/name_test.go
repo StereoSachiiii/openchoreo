@@ -6,6 +6,7 @@ package kubernetes
 import (
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -92,5 +93,18 @@ var _ = Describe("DataPlaneNamespace", func() {
 		name := DataPlaneNamespace(long, long, long)
 		Expect(len(name)).To(BeNumerically("<=", MaxNamespaceNameLength))
 		Expect(name).To(HavePrefix("dp-"))
+	})
+})
+
+var _ = Describe("GenerateK8sNameWithLengthLimit edge cases", func() {
+	It("returns a hash without panicking when given no parts or tiny limits", func() {
+		Expect(GenerateK8sNameWithLengthLimit(63)).To(HaveLen(hashLength))
+		Expect(GenerateK8sNameWithLengthLimit(4, "app")).To(HaveLen(hashLength))
+	})
+
+	It("truncates multi-byte UTF-8 names on valid rune boundaries", func() {
+		name := GenerateK8sNameWithLengthLimit(14, strings.Repeat("α", 20))
+		Expect(utf8.ValidString(name)).To(BeTrue())
+		Expect(len(name)).To(BeNumerically("<=", 14))
 	})
 })

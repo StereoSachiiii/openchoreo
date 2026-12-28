@@ -132,19 +132,18 @@ func TestEvaluateValidationRules(t *testing.T) {
 	}
 }
 
-func TestEvalForEach_EvalError(t *testing.T) {
+func TestForEach_EvalError(t *testing.T) {
 	engine := template.NewEngine()
 
-	_, err := engine.RenderForEach(t.Context(), "${nonexistent.list}", "item", map[string]any{})
+	_, err := engine.EvalForEach(t.Context(), "${nonexistent.list}", "item", map[string]any{})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "nonexistent")
 }
 
-func TestEvalForEach_ConversionError(t *testing.T) {
+func TestForEach_ConversionError(t *testing.T) {
 	engine := template.NewEngine()
 
-	// forEach expression evaluates to an integer, which is not iterable
-	_, err := engine.RenderForEach(t.Context(), "${parameters.count}", "item", map[string]any{
+	_, err := engine.EvalForEach(t.Context(), "${parameters.count}", "item", map[string]any{
 		"parameters": map[string]any{
 			"count": 42,
 		},
@@ -153,18 +152,19 @@ func TestEvalForEach_ConversionError(t *testing.T) {
 	assert.Contains(t, err.Error(), "array or map", "error should mention expected types")
 }
 
-func TestEvalForEach_DefaultVarName(t *testing.T) {
+func TestForEach_DefaultVarName(t *testing.T) {
 	engine := template.NewEngine()
 
 	ctx := map[string]any{
 		"items": []any{"a", "b"},
 	}
-	// Pass empty varName to use the default "item"
-	contexts, err := engine.RenderForEach(t.Context(), "${items}", "", ctx)
+	iter, err := engine.EvalForEach(t.Context(), "${items}", "", ctx)
 	require.NoError(t, err)
-	require.Len(t, contexts, 2)
-
-	// Verify the default variable name "item" is used in the context
-	assert.Equal(t, "a", contexts[0]["item"])
-	assert.Equal(t, "b", contexts[1]["item"])
+	var got []any
+	err = iter.Range(t.Context(), func(_ int, _ any, itemCtx map[string]any) error {
+		got = append(got, itemCtx["item"])
+		return nil
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []any{"a", "b"}, got)
 }

@@ -242,4 +242,40 @@ func TestCustomFunctions_EmptyNamePartsAndMergeSafety(t *testing.T) {
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "requires string map keys")
 	})
+
+	t.Run("adversarial dyn non-string args return CEL error instead of panicking", func(t *testing.T) {
+		badInputs := map[string]any{
+			"num": 42,
+			"obj": map[string]any{"k": "v"},
+		}
+		for _, expr := range []string{
+			`${riti_hash(num)}`,
+			`${riti_generate_name(num)}`,
+			`${riti_generate_name(obj)}`,
+			`${riti_dns_label(num)}`,
+			`${riti_generate_name_limit(52, num)}`,
+			`${riti_generate_name_limit("bad", "app")}`,
+			`${riti_generate_name("!!!")}`,
+			`${riti_dns_label("!!!")}`,
+		} {
+			got, err := e.Render(t.Context(), expr, badInputs)
+			if expr == `${riti_generate_name("!!!")}` || expr == `${riti_dns_label("!!!")}` {
+				require.NoError(t, err, "punctuation-only input %s must produce hash fallback without panic", expr)
+				assert.NotEmpty(t, got)
+				continue
+			}
+			require.Error(t, err, "expr %s must error cleanly without panic", expr)
+		}
+	})
+
+	t.Run("custom ListsRangeLimit via WithLimits overrides default", func(t *testing.T) {
+		tight := NewEngineWithOptions(WithLimits(limits.CELExecutionLimits{ListsRangeLimit: 5}))
+		got, err := tight.Render(t.Context(), `${lists.range(5)}`, map[string]any{})
+		require.NoError(t, err)
+		require.Len(t, got, 5)
+
+		_, err = tight.Render(t.Context(), `${lists.range(6)}`, map[string]any{})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "exceeds maximum allowed")
+	})
 }

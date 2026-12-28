@@ -63,8 +63,8 @@ func TestCostLimitDefaultsOnEveryConstructor(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if tt.engine.costLimit != limits.DefaultCELExpressionLimit {
-				t.Fatalf("expected cost limit %d, got %d", limits.DefaultCELExpressionLimit, tt.engine.costLimit)
+			if tt.engine.Limits().ExpressionLimit != limits.DefaultCELExpressionLimit {
+				t.Fatalf("expected cost limit %d, got %d", limits.DefaultCELExpressionLimit, tt.engine.Limits().ExpressionLimit)
 			}
 		})
 	}
@@ -75,8 +75,8 @@ func TestCostLimitDefaultsOnEveryConstructor(t *testing.T) {
 // typed sentinel rather than merely failing.
 func TestNewEngineWithOptionsDefaultsCostLimit(t *testing.T) {
 	e := NewEngineWithOptions(WithCELExtensions())
-	if e.costLimit != limits.DefaultCELExpressionLimit {
-		t.Fatalf("expected the default cost limit %d, got %d", limits.DefaultCELExpressionLimit, e.costLimit)
+	if e.Limits().ExpressionLimit != limits.DefaultCELExpressionLimit {
+		t.Fatalf("expected the default cost limit %d, got %d", limits.DefaultCELExpressionLimit, e.Limits().ExpressionLimit)
 	}
 	_, err := e.Render(t.Context(), hostileExpr, map[string]any{"spec": map[string]any{}})
 	if !errors.Is(err, ErrCostLimitExceeded) {
@@ -86,8 +86,8 @@ func TestNewEngineWithOptionsDefaultsCostLimit(t *testing.T) {
 
 func TestWithLimitsOverridesDefault(t *testing.T) {
 	e := NewEngineWithOptions(WithLimits(limits.CELExecutionLimits{ExpressionLimit: 50}))
-	if e.costLimit != 50 {
-		t.Fatalf("expected cost limit 50, got %d", e.costLimit)
+	if e.Limits().ExpressionLimit != 50 {
+		t.Fatalf("expected cost limit 50, got %d", e.Limits().ExpressionLimit)
 	}
 	_, err := e.Render(t.Context(), "${size(lists.range(100).map(x, x + 1))}", map[string]any{"spec": map[string]any{}})
 	if !errors.Is(err, ErrCostLimitExceeded) {

@@ -1,163 +1,123 @@
 # CEL Cost Enforcement
 
-Templates are tenant-authored, and rendering runs in the controller. Without a bound, a
-single expression such as
+Templates are tenant-authored and rendered in the controller. Without bounds, a single
+expression such as
 
 ```cel
 ${size(lists.range(2000).map(x, lists.range(2000).map(y, x + y)))}
 ```
 
-(4M inner iterations, roughly a second of CPU) runs per evaluation, per expression, per
-reconcile. The guards below bound that work. They live in `internal/template`, the four
-rendering pipelines under `internal/pipeline`, and `internal/controller`.
-
-Three layers cover what the others cannot see, plus a wall-clock backstop:
+(4M inner iterations, ~1s CPU) runs per evaluation, per expression, per reconcile. The
+runtime guards below bound that work across `internal/limits`, `internal/template`,
+`internal/schema`, the five rendering pipelines under `internal/pipeline`, and
+`internal/controller`.
 
 | Guard | Scope | Default | Error |
 |---|---|---|---|
 | `cel.CostLimit` | One expression | 2,000,000 units | `ErrCostLimitExceeded` |
-| `CostBudget` | Attached: one reconcile; fallback: one `Render` | cost limit × 1 | `ErrCostBudgetExceeded` |
-| Custom-function estimator | `oc_*` data traversal | same tracker as the limit | (feeds the two above) |
-| forEach caps | Per loop / cumulative per render | 100 / 10,000 | `ErrExpansionLimitExceeded` |
-| Patch operations | Per component render | 10,000 | `ErrExpansionLimitExceeded` |
+| `CostBudget` | Reconcile (fallback: single `Render`) | cost limit × 1 | `ErrCostBudgetExceeded` |
+| Custom-function estimator | `riti_*` data traversal | feeds limit & budget | (feeds the two above) |
+| `forEach` item / render caps | Single loop / cumulative per render | 100 / 10,000 | `ErrExpansionLimitExceeded` |
+| Patch operations | Cumulative per component render | 10,000 | `ErrExpansionLimitExceeded` |
 | `lists.range` size | Elements per call | 10,000 | plain evaluation error |
+| Schema `$ref` expansion | Depth / total expanded nodes | 64 / 20,000 | plain schema error |
 | Render timeout | Wall clock per rendering step | disabled (`0`) | `context.DeadlineExceeded` |
+
+Defaults live in `internal/limits/limits.go`.
 
 ## Per-expression cost limit
 
-Every CEL program is compiled and run with `cel.CostLimit`. cel-go meters each evaluation
-and aborts once the accumulated cost passes the limit, so no single expression can run
-away regardless of how the inputs are shaped.
+Every CEL program compiles with `cel.CostLimit`. cel-go meters evaluation and aborts once
+accumulated cost crosses the limit, regardless of input shape.
 
-The 2,000,000 default was derived once, by measuring the most expensive expression in the
-shipped ComponentTypes, ProjectTypes, ResourceTypes and workflows (~36,000 units) and
-allowing two orders of magnitude of headroom, capped by what fits a controller's memory
-budget. No test re-derives it; if a legitimate template starts tripping the limit after an
-upgrade, raise it with `--cel-cost-limit` (below) and file the template as a data point.
+The 2,000,000 default leaves ~55× headroom over the heaviest shipped template expression
+(~36,000 units) while keeping per-evaluation memory bounded. Treat `--cel-cost-limit` as
+an escape hatch for a legitimate template, not a tuning knob.
 
 ## Cumulative cost budget
 
-A per-expression limit alone is bypassed by volume: a large CR of individually cheap
-expressions costs the same as one expensive one. `CostBudget` is a per-reconcile pool that
-every evaluation charges against, seeded on the reconcile context by each rendering
-reconciler and shared by everything that renders during that reconcile — manifests, outputs
-and each `readyWhen`.
+A per-expression limit alone is bypassed by volume (many cheap expressions in one CR).
+Each rendering reconciler attaches a per-reconcile `CostBudget` via
+`template.WithReconcileBudget`, shared across manifests, outputs, `readyWhen`, and
+WorkflowRun `externalRef` name evaluations. Outside a reconcile, `Engine.Render` falls
+back to a single-call budget so rendering is never unbounded.
 
-Because the budget is the cost limit × 1, it is the *tighter* of the two bounds: a
-reconcile gets, in total, what one expression is allowed. When rendering happens outside a
-reconcile (tests, tools), the pipeline falls back to a budget of its own so the bound is
-never simply absent.
-
-Once the budget is exhausted, further evaluations are refused before they run rather than
-after. A concrete failure is still named ahead of the breach: if an expression fails on its
-own terms, the operator sees that error, and the breach surfaces on the next evaluation.
+Once exhausted, further evaluations fail immediately before running. Concrete evaluation
+errors still report ahead of a budget breach while still charging the budget for work done.
 
 ## Custom-function cost accounting
 
-cel-go charges an unknown overload roughly O(1). The `oc_*` functions
-(`riti_hash`, `riti_generate_name`, `riti_dns_label`, `riti_generate_name_limit`, `riti_merge`) walk tenant data, so an
-`interpreter.ActualCostEstimator` charges them by bytes walked, feeding the same tracker as
-the limit and the budget.
+cel-go meters unknown overloads as O(1). `customFunctionCostEstimator` in
+`internal/template/custom_functions.go` meters `riti_hash`, `riti_generate_name`,
+`riti_dns_label`, `riti_generate_name_limit`, and `riti_merge` by traversed bytes/entries
+on the same cost tracker as built-ins.
 
-Dispatch is by function name, because `DynType` arguments block overload resolution.
-**A new `oc_*` function ships unmetered unless it is added to
-`customFunctionCostEstimator.CallCost` in `internal/template/custom_functions.go`.**
+Dispatch is by function name because `DynType` inputs can bypass overload resolution.
+**Any new `riti_*` function that walks input data must be added to
+`customFunctionCostEstimator.CallCost`.**
 
-Interpolation — the non-CEL string work that stitches `${...}` results back into a template
-string — is done in a single pass with a byte builder. That work is invisible to cel-go's
-meter, so it must stay linear in input and output size.
+String interpolation runs in a single pass with a byte builder so non-CEL string work
+stays linear in input and output size.
 
-## Expansion guards
+## Expansion and schema guards
 
-Fan-out happens *between* evaluations, where neither the limit nor the budget is metered:
-one cheap `forEach` expression can drive thousands of sub-renders.
+Fan-out happens between CEL evaluations where the cost meter cannot see it:
 
-- **forEach item cap (100 per loop).** Checked before any copying or fan-out, so an
-  oversized collection costs only the length check. It applies to every `forEach` —
-  resource-level, trait create, trait patch and trait remove alike — because all of them
-  funnel through `renderer.ToIterableItems`. 100 covers what templates actually iterate
-  over: a component's config files, mounts, routes and containers.
-- **Cumulative forEach cap (10,000 per render).** Many legal 100-item loops recreate the
-  same workload in total; this bounds their sum. The per-loop cap cannot stand in for it,
-  because the number of forEach sites is a product of nested arrays — a ComponentType's
-  `resources`, and the `creates` of each trait bound to the component — and bounding each
-  array on its own leaves their product free to grow.
-- **Patch operation cap (10,000 per component render).** Counts targets × operations, so a
-  trait patching many targets is bounded even when each patch is small. The error names the
-  running total the batch would have reached, which is what tells an operator whether they
-  are marginally or wildly over.
-- **`lists.range()` size cap (10,000 elements).** cel-go's own metering charges
-  `lists.range` only *after* it allocates the whole slice, so the cost limit cannot
-  interrupt the allocation. The cap is checked before it, and is therefore load-bearing.
-  cel-go raises it as an ordinary evaluation error, not a sentinel.
+- **`forEach` item cap (default 100 per loop) & render cap (default 10,000 per render).**
+  Enforced by `template.CheckForEachLimit` via `template.Engine.EvalForEach` and
+  `template.ToIterableItems` before any copying or sub-rendering runs. Applies uniformly
+  to ComponentType resources, trait creates/patches/removes, post-render validations,
+  EndpointTypes, and ProjectTypes. Iteration is lazy and checks `ctx.Err()` per item.
+- **Patch operation cap (default 10,000 per component render).** Enforced in
+  `trait.Processor` across all traits in one render, counting `targets × operations`
+  before evaluating patch operation CEL expressions.
+- **`lists.range()` size cap (default 10,000 elements).** Checked by `ext.ListsMaxRangeSize`
+  before slice allocation, because cel-go meters `lists.range` only after allocating.
+- **Schema `$ref` expansion cap (depth 64, 20,000 nodes).** Enforced in
+  `internal/schema/ref_resolver.go` during deep-copying and resolution (including `enum`,
+  `default`, and sibling payloads) to prevent exponential DAG or payload-amplification DoS.
 
 ## Render timeout
 
-A wall-clock backstop for work the cost model measures imperfectly (`split()` on very large
-strings is nonlinear, and whole-collection references charge roughly constant). It is
-**disabled by default**; the cost guards are the primary bound.
-
-It applies to each rendering *step*, not to the reconcile: a reconcile that renders more
-than once (manifests, outputs, each `readyWhen`) may spend it at each. The deadline is
-derived inside each render entry point and released when it returns, so nothing accumulates
-across a loop. Cluster reads are deliberately left outside it — a slow API server should not
-surface as a template failure.
+An opt-in wall-clock backstop (`0` = disabled) for work the cost model measures imperfectly
+(such as `split()` on very large strings). Derived inside each rendering entry point so
+cluster API reads interleaved with rendering never consume the render deadline.
 
 ## Failure surface
 
-A breach is reported on the object's conditions, not only in the logs: `Synced=False` /
-`ReleaseSynced=False` for manifest rendering, `OutputsResolved=False` for outputs,
-`ResourcesReady=False` for `readyWhen`, and `WorkflowCompleted=False` with reason
-`WorkflowRenderingFailed` for a WorkflowRun. Retries then follow each reconciler's
-pre-existing behavior — controller-runtime's per-key exponential backoff. Every retry is
-itself bounded by the same guards, so a repeating breach costs one cost-limited render.
+Breaches surface on object conditions (`Synced=False` / `ReleaseSynced=False`,
+`OutputsResolved=False`, `ResourcesReady=False`, or `WorkflowCompleted=False` with reason
+`WorkflowRenderingFailed`) and retry with controller-runtime's normal exponential backoff.
 
-Two properties make that safe:
-
-**Messages are deterministic.** The recursive render walks map keys in sorted order and
-stops at the first failing expression, so the expression named in the error does not follow
-Go's randomized map iteration, and the breach message carries no live spend. An unchanged
-object therefore produces a byte-identical condition on every reconcile, the status write
-no-ops, and no watch event is generated — a failing object does not self-trigger a loop.
-
-**Messages are bounded.** A tenant-authored expression may be hundreds of KB, and an
-oversized or invalid-UTF-8 condition is rejected by the API server, which would mean the
-breach is never recorded at all. Fragments are truncated at 256 bytes on a rune boundary,
-with the marker counted inside the bound. Every layer that re-quotes tenant input routes
-through the same helper (`template.TruncateFragment`), aggregated post-render failures are
-capped at 20 entries, and `controller.NewCondition` bounds whatever it is handed at 8192
-bytes as a backstop.
-
-```go
-// internal/controller/conditions.go
-const maxConditionMessageLen = 8192
-Message: template.TruncateTo(message, maxConditionMessageLen),
-```
+- **Deterministic messages:** map keys render in sorted order and stop at the first error,
+  and breach messages omit live spend, avoiding status-rewrite watch loops.
+- **Bounded messages:** quoted fragments truncate at 256 bytes on a UTF-8 rune boundary
+  (`template.TruncateFragment`), post-render failures cap at 20 entries, and
+  `controller.NewCondition` caps condition messages at 8192 bytes.
 
 ## Configuration
 
-Both settings are cluster-wide, applied to every rendering reconciler.
+All settings are cluster-wide and applied to every control-plane rendering reconciler.
 
-| Flag | Environment variable | Helm value | Flag default | Chart default |
-|---|---|---|---|---|
-| `--cel-cost-limit` | `CEL_COST_LIMIT` | `controllerManager.manager.celCostLimit` | `0` (built-in limit) | `2000000` |
-| `--render-timeout` | `RENDER_TIMEOUT` | `controllerManager.manager.renderTimeout` | `0` (disabled) | `"0"` |
+| Flag | Environment variable | Helm value (`controllerManager.manager.*`) | Built-in default |
+|---|---|---|---|
+| `--cel-cost-limit` | `CEL_COST_LIMIT` | `celCostLimit` | `2000000` |
+| `--cel-budget-factor` | `CEL_BUDGET_FACTOR` | `celBudgetFactor` | `1` |
+| `--cel-foreach-item-limit` | `CEL_FOREACH_ITEM_LIMIT` | `celForEachItemLimit` | `100` |
+| `--cel-foreach-limit` | `CEL_FOREACH_LIMIT` | `celForEachLimit` | `10000` |
+| `--cel-patch-limit` | `CEL_PATCH_LIMIT` | `celPatchLimit` | `10000` |
+| `--cel-lists-range-limit` | `CEL_LISTS_RANGE_LIMIT` | `celListsRangeLimit` | `10000` |
+| `--render-timeout` | `RENDER_TIMEOUT` | `renderTimeout` | `"0"` (disabled) |
 
-The two cost-limit defaults describe the same bound. `0` means "use the built-in limit",
-and the chart states that limit — `defaultCELCostLimit` in `internal/template/engine_cache.go`
-— outright, so an operator reading `values.yaml` sees the number rather than an indirection.
-The two therefore have to be changed together. The chart omits the flag entirely when the
-value is `0`, so an operator can still hand the decision back to the controller.
-
-A malformed environment value fails startup rather than being silently replaced by the
-default, and the Helm schema rejects an invalid duration at install time. Raising the cost
-limit weakens the bound proportionally — the budget is derived from it — so treat it as an
-escape hatch for a legitimate template, not a tuning knob.
+For all CEL limit knobs, Helm values default to `null` (flag omitted so env vars or
+built-in defaults apply); setting `0` explicitly passes `--flag=0` to select the built-in
+default and override any env var. Malformed environment values or invalid combinations
+(e.g. `cel-foreach-item-limit > cel-foreach-limit`) fail startup rather than falling back.
 
 ## Known gaps
 
-- Admission does not gate cost: a hostile ComponentType is accepted and fails at render
-  time. The runtime guards are the only defence.
+- Admission does not statically gate CEL cost yet; hostile templates are rejected at
+  render time.
 - The authorization CEL runtime (`internal/authz`) is not covered by these guards.
-- Whole-collection identifier references (`${parameters.foo}`, `riti_merge` arguments) charge
-  roughly constant regardless of the collection's size.
+- Whole-collection identifier references (`${parameters.foo}`) charge roughly constant
+  regardless of collection size.

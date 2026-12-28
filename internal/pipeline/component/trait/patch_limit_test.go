@@ -12,6 +12,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/openriti-platform/openriti/api/v1alpha1"
+	"github.com/openriti-platform/openriti/internal/limits"
 	"github.com/openriti-platform/openriti/internal/pipeline/component/renderer"
 	"github.com/openriti-platform/openriti/internal/template"
 )
@@ -168,5 +169,38 @@ func TestPatchOperationsAccumulateAcrossTraits(t *testing.T) {
 	}
 	if !errors.Is(err, template.ErrExpansionLimitExceeded) {
 		t.Fatalf("expected the error to wrap template.ErrExpansionLimitExceeded, got: %v", err)
+	}
+}
+
+func TestPatchLimitHonorsEngineLimitsAndRejectsBeforeCELRender(t *testing.T) {
+	// Custom PatchLimit on the engine must flow through NewProcessor without extra args,
+	// and an oversized batch must fail BEFORE evaluating an invalid/expensive op expression.
+	engine := template.NewEngineWithOptions(template.WithLimits(limits.CELExecutionLimits{
+		PatchLimit: 3,
+	}))
+	traitYAML := `
+apiVersion: openriti.dev/v1alpha1
+kind: Trait
+metadata:
+  name: hostile
+spec:
+  patches:
+    - target:
+        kind: ConfigMap
+      operations:
+        - op: add
+          path: /data/x
+          value: "${nonexistent.boom}"
+`
+	var tr v1alpha1.Trait
+	if err := yaml.Unmarshal([]byte(traitYAML), &tr); err != nil {
+		t.Fatalf("failed to parse trait YAML: %v", err)
+	}
+
+	// 4 targets x 1 op = 4 > PatchLimit(3): must trip expansion limit, NOT CEL error.
+	processor := NewProcessor(engine)
+	err := processor.ApplyTraitPatches(t.Context(), buildTargets(4), &tr, map[string]any{})
+	if !errors.Is(err, template.ErrExpansionLimitExceeded) {
+		t.Fatalf("expected ErrExpansionLimitExceeded before CEL evaluation, got: %v", err)
 	}
 }

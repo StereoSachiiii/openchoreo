@@ -86,12 +86,14 @@ spec:
         - --zap-log-level={{ .Values.controllerManager.manager.logLevel }}
         {{- end }}
         {{- if not (kindIs "invalid" .Values.controllerManager.manager.celCostLimit) }}
-        {{- /* int64: Helm decodes values.yaml numbers as float64, so a bare render emits
-               2e+06, which the controller's uint64 flag parser rejects at startup. */}}
+        {{- /* int64: Helm decodes YAML numbers as float64, so bare renders emit 2e+06. */}}
         - --cel-cost-limit={{ int64 .Values.controllerManager.manager.celCostLimit }}
         {{- end }}
         {{- if not (kindIs "invalid" .Values.controllerManager.manager.celBudgetFactor) }}
         - --cel-budget-factor={{ int64 .Values.controllerManager.manager.celBudgetFactor }}
+        {{- end }}
+        {{- if not (kindIs "invalid" .Values.controllerManager.manager.celForEachItemLimit) }}
+        - --cel-foreach-item-limit={{ int64 .Values.controllerManager.manager.celForEachItemLimit }}
         {{- end }}
         {{- if not (kindIs "invalid" .Values.controllerManager.manager.celForEachLimit) }}
         - --cel-foreach-limit={{ int64 .Values.controllerManager.manager.celForEachLimit }}

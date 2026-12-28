@@ -122,16 +122,10 @@ func WithCostBudget(ctx context.Context, b *CostBudget) context.Context {
 	return context.WithValue(ctx, budgetKey{}, b)
 }
 
-// WithReconcileBudget returns a context carrying a fresh cost budget sized for one
-// reconcile, derived from the reconciler's configured per-expression cost limit and budget
-// factor (zeros select the built-in defaults). Every Render performed under the returned context
-// draws from the same pool, so work split across many expressions is bounded in total.
-//
-// The budget is a plain context value with no deadline: attaching it does not affect the
-// API calls a reconcile interleaves with rendering. Deadlines come from WithRenderTimeout,
-// which each render entry point applies to itself.
-func WithReconcileBudget(ctx context.Context, exprLimit, factor uint64) context.Context {
-	return WithCostBudget(ctx, NewCostBudget(limits.ReconcileBudget(exprLimit, factor)))
+// WithReconcileBudget attaches a per-reconcile cost budget derived from cfg.
+// Zero fields in cfg resolve to built-in defaults.
+func WithReconcileBudget(ctx context.Context, cfg limits.CELExecutionLimits) context.Context {
+	return WithCostBudget(ctx, NewCostBudget(cfg.RenderBudget()))
 }
 
 // CostBudgetFrom returns the budget carried by the context, or nil when there is none.

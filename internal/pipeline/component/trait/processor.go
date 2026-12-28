@@ -42,12 +42,11 @@ type TargetSpec struct {
 	TargetPlane string
 }
 
-// NewProcessor creates a new trait processor with an optional patch operations limit.
-// Zero or omitted selects limits.DefaultCELPatchLimit.
-func NewProcessor(templateEngine *template.Engine, patchLimit ...uint64) *Processor {
+// NewProcessor creates a trait processor using templateEngine's configured PatchLimit.
+func NewProcessor(templateEngine *template.Engine) *Processor {
 	limit := limits.DefaultCELPatchLimit
-	if len(patchLimit) > 0 && patchLimit[0] > 0 {
-		limit = patchLimit[0]
+	if templateEngine != nil {
+		limit = templateEngine.Limits().PatchLimit
 	}
 	return &Processor{
 		templateEngine:     templateEngine,
@@ -112,22 +111,28 @@ func (p *Processor) ApplyTraitCreates(
 			continue
 		}
 
-		// Handle forEach or single render
 		if createTemplate.ForEach != "" {
-			itemContexts, err := p.templateEngine.RenderForEach(ctx, createTemplate.ForEach, createTemplate.Var, traitContext)
+			iter, err := p.templateEngine.EvalForEach(ctx, createTemplate.ForEach, createTemplate.Var, traitContext)
 			if err != nil {
 				return nil, fmt.Errorf("failed to evaluate forEach for %s: %w", createPath, err)
+			}
+			if iter.Len() == 0 {
+				continue
 			}
 			var templateData any
 			if err := json.Unmarshal(createTemplate.Template.Raw, &templateData); err != nil {
 				return nil, fmt.Errorf("failed to unmarshal create template for %s: %w", createPath, err)
 			}
-			for _, itemContext := range itemContexts {
+			err = iter.Range(ctx, func(_ int, _ any, itemContext map[string]any) error {
 				rendered, err := p.renderParsedCreate(ctx, createTemplate.TargetPlane, templateData, itemContext, createPath)
 				if err != nil {
-					return nil, err
+					return err
 				}
 				resources = append(resources, rendered)
+				return nil
+			})
+			if err != nil {
+				return nil, err
 			}
 		} else {
 			rendered, err := p.renderSingleCreate(ctx, createTemplate, traitContext, createPath)
@@ -241,24 +246,17 @@ func (p *Processor) applyPatchWithForEach(
 	traitPatch v1alpha1.TraitPatch,
 	baseContext map[string]any,
 ) error {
-	// Evaluate the forEach expression to get per-iteration contexts
-	itemContexts, err := p.templateEngine.RenderForEach(ctx, traitPatch.ForEach, traitPatch.Var, baseContext)
+	iter, err := p.templateEngine.EvalForEach(ctx, traitPatch.ForEach, traitPatch.Var, baseContext)
 	if err != nil {
-		return fmt.Errorf("failed to evaluate forEach expression '%s' for trait %s patch #%d: %w", template.TruncateFragment(traitPatch.ForEach), traitName, patchIndex, err)
+		return fmt.Errorf("failed to evaluate forEach expression '%s' for trait %s patch #%d: %w",
+			template.TruncateFragment(traitPatch.ForEach), traitName, patchIndex, err)
 	}
-
-	// Iterate through each item context
-	for i, iterContext := range itemContexts {
-		if err := ctx.Err(); err != nil {
-			return fmt.Errorf("trait %s patch #%d forEach interrupted: %w", traitName, patchIndex, err)
-		}
-		// Apply patch operations with this iteration's context
+	return iter.Range(ctx, func(i int, _ any, iterContext map[string]any) error {
 		if err := p.applyPatchOnce(ctx, resources, traitName, patchIndex, traitPatch, iterContext); err != nil {
 			return fmt.Errorf("forEach iteration %d failed: %w", i, err)
 		}
-	}
-
-	return nil
+		return nil
+	})
 }
 
 // applyPatchOnce applies a patch to all matching targets with a given context.
@@ -591,21 +589,17 @@ func (p *Processor) collectRemovalsForEntry(
 		return p.collectRemovalsOnce(ctx, resources, traitName, removeIndex, remove, baseContext, toRemove)
 	}
 
-	itemContexts, err := p.templateEngine.RenderForEach(ctx, remove.ForEach, remove.Var, baseContext)
+	iter, err := p.templateEngine.EvalForEach(ctx, remove.ForEach, remove.Var, baseContext)
 	if err != nil {
-		return fmt.Errorf("failed to evaluate forEach expression '%s' for trait %s remove #%d: %w", template.TruncateFragment(remove.ForEach), traitName, removeIndex, err)
+		return fmt.Errorf("failed to evaluate forEach expression '%s' for trait %s remove #%d: %w",
+			template.TruncateFragment(remove.ForEach), traitName, removeIndex, err)
 	}
-
-	for i, iterContext := range itemContexts {
-		if err := ctx.Err(); err != nil {
-			return fmt.Errorf("trait %s remove #%d forEach interrupted: %w", traitName, removeIndex, err)
-		}
+	return iter.Range(ctx, func(i int, _ any, iterContext map[string]any) error {
 		if err := p.collectRemovalsOnce(ctx, resources, traitName, removeIndex, remove, iterContext, toRemove); err != nil {
 			return fmt.Errorf("forEach iteration %d failed: %w", i, err)
 		}
-	}
-
-	return nil
+		return nil
+	})
 }
 
 // collectRemovalsOnce finds resources matching the remove's target+where and

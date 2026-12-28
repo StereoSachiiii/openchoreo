@@ -82,18 +82,3 @@ type ClusterTraitList struct {
 func init() {
 	SchemeBuilder.Register(&ClusterTrait{}, &ClusterTraitList{})
 }
-
-// ToTraitSpec converts a ClusterTraitSpec to the equivalent namespaced TraitSpec,
-// so cluster-scoped traits can reuse validation and cost-analysis code written for Trait.
-func (s *ClusterTraitSpec) ToTraitSpec() TraitSpec {
-	return TraitSpec{
-		Parameters:            s.Parameters,
-		EnvironmentConfigs:    s.EnvironmentConfigs,
-		Validations:           s.Validations,
-		PreRenderValidations:  s.PreRenderValidations,
-		PostRenderValidations: s.PostRenderValidations,
-		Creates:               s.Creates,
-		Patches:               s.Patches,
-		Removes:               s.Removes,
-	}
-}

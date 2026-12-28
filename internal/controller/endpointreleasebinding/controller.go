@@ -137,7 +137,7 @@ func (r *Reconciler) reconcile(ctx context.Context, old, binding *openritiv1alph
 	}
 
 	// One CEL cost budget per reconcile, shared by rendering and URLs.
-	ctx = template.WithReconcileBudget(ctx, r.CELLimits.ExpressionLimit, r.CELLimits.BudgetFactor)
+	ctx = template.WithReconcileBudget(ctx, r.CELLimits)
 	rules := endpointpipeline.BuildRules(in.release.Spec.BackendRefs, resolved.backends, resolved.matches, resolved.statuses)
 	input := buildRenderInput(binding, in, md, resolved.backends, rules)
 	policies, err := networkPolicyManifests(binding, in, md, resolved.policyTargets)

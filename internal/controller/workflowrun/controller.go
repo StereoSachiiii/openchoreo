@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
-	"sync"
 	"time"
 
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
@@ -46,22 +45,17 @@ type Reconciler struct {
 	// Zero fields select the built-in defaults.
 	CELLimits limits.CELExecutionLimits
 
-	// RenderTimeout bounds each rendering step of a reconcile separately, not the
-	// reconcile as a whole: a reconcile that renders more than once spends the
-	// timeout again at each step. Zero disables the deadline. It is handed to the
-	// pipeline at construction; this reconciler also applies it directly around the
-	// externalRef name evaluations, which run on the template engine, not the pipeline.
+	// RenderTimeout bounds each rendering step separately (zero disables the deadline).
 	RenderTimeout time.Duration
-
-	externalRefEngineOnce sync.Once
-	externalRefEngine     *template.Engine
 }
 
-func (r *Reconciler) getExternalRefEngine() *template.Engine {
-	r.externalRefEngineOnce.Do(func() {
-		r.externalRefEngine = template.NewEngineWithOptions(template.WithLimits(r.CELLimits))
-	})
-	return r.externalRefEngine
+// externalRefEngine reuses the pipeline's engine when configured and falls back to an
+// engine with r.CELLimits for callers/tests that omit SetupWithManager.
+func (r *Reconciler) externalRefEngine() *template.Engine {
+	if r.Pipeline != nil && r.Pipeline.TemplateEngine() != nil {
+		return r.Pipeline.TemplateEngine()
+	}
+	return template.NewEngineWithOptions(template.WithLimits(r.CELLimits))
 }
 
 // +kubebuilder:rbac:groups=openriti.dev,resources=workflowruns,verbs=get;list;watch;create;update;patch;delete
@@ -242,7 +236,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 	// those renders and the pipeline render below share a single pool. The budget is an
 	// inert context value carrying no deadline - each render derives its own - so it
 	// rides ctx and the cluster reads interleaved with rendering are unaffected.
-	ctx = template.WithReconcileBudget(ctx, r.CELLimits.ExpressionLimit, r.CELLimits.BudgetFactor)
+	ctx = template.WithReconcileBudget(ctx, r.CELLimits)
 
 	// Resolve externalRefs if declared in the Workflow spec.
 	if len(workflow.Spec.ExternalRefs) > 0 {

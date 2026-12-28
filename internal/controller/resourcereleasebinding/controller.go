@@ -222,7 +222,7 @@ func (r *Reconciler) reconcile(ctx context.Context, old, binding *openritiv1alph
 	// resolution and every readyWhen evaluation draw from the same pool. The budget is an
 	// inert context value carrying no deadline, so it rides ctx from here on rather than
 	// needing a second context threaded to whatever renders.
-	ctx = template.WithReconcileBudget(ctx, r.CELLimits.ExpressionLimit, r.CELLimits.BudgetFactor)
+	ctx = template.WithReconcileBudget(ctx, r.CELLimits)
 
 	rr, err := r.renderAndEmit(ctx, binding, release, environment, dataPlane, resource, project, dataPlaneNamespace)
 	if err != nil {

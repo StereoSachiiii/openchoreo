@@ -820,15 +820,15 @@ controllerManager:
     # type: ["integer", "null"]
     # minimum: 0
     # maximum: 9007199254740991
-    # description: Maximum accumulated cost for a single CEL template expression. Preserved from upstream (2000000); null omits the flag so the controller uses its built-in default (2000000) or CEL_COST_LIMIT env var, while 0 explicitly selects the built-in default (2000000). Raising it weakens the guard proportionally - the per-reconcile cost budget is derived from it - so treat it as an escape hatch for a legitimate template, not a tuning knob.
-    # default: 2000000
+    # description: Maximum accumulated cost for a single CEL expression; null uses controller default (2000000) or CEL_COST_LIMIT env var; 0 explicitly selects the built-in default.
+    # default: null
     # @schema
-    celCostLimit: 2000000
+    celCostLimit: null
     # @schema
     # type: ["integer", "null"]
     # minimum: 0
     # maximum: 9007199254740991
-    # description: Multiplier scaling celCostLimit into the cumulative reconcile render budget; when null, the controller uses its built-in default (1) or CEL_BUDGET_FACTOR env var; 0 explicitly selects the built-in default.
+    # description: Multiplier scaling celCostLimit into the cumulative reconcile budget; null uses controller default (1) or CEL_BUDGET_FACTOR env var; 0 explicitly selects the built-in default.
     # default: null
     # @schema
     celBudgetFactor: null
@@ -836,7 +836,15 @@ controllerManager:
     # type: ["integer", "null"]
     # minimum: 0
     # maximum: 9007199254740991
-    # description: Maximum cumulative forEach expansions across a single render pass; when null, the controller uses its built-in default (10000) or CEL_FOREACH_LIMIT env var; 0 explicitly selects the built-in default.
+    # description: Maximum items expanded by a single forEach loop; null uses controller default (100) or CEL_FOREACH_ITEM_LIMIT env var; 0 explicitly selects the built-in default.
+    # default: null
+    # @schema
+    celForEachItemLimit: null
+    # @schema
+    # type: ["integer", "null"]
+    # minimum: 0
+    # maximum: 9007199254740991
+    # description: Maximum cumulative forEach expansions across a single render pass; null uses controller default (10000) or CEL_FOREACH_LIMIT env var; 0 explicitly selects the built-in default.
     # default: null
     # @schema
     celForEachLimit: null
@@ -844,7 +852,7 @@ controllerManager:
     # type: ["integer", "null"]
     # minimum: 0
     # maximum: 9007199254740991
-    # description: Maximum cumulative trait JSON Patch operations applied across a single render pass; when null, the controller uses its built-in default (10000) or CEL_PATCH_LIMIT env var; 0 explicitly selects the built-in default.
+    # description: Maximum cumulative trait JSON Patch operations across a single component render; null uses controller default (10000) or CEL_PATCH_LIMIT env var; 0 explicitly selects the built-in default.
     # default: null
     # @schema
     celPatchLimit: null
@@ -852,7 +860,7 @@ controllerManager:
     # type: ["integer", "null"]
     # minimum: 0
     # maximum: 9007199254740991
-    # description: Maximum slice size allowed in CEL lists.range(); when null, the controller uses its built-in default (10000) or CEL_LISTS_RANGE_LIMIT env var; 0 explicitly selects the built-in default.
+    # description: Maximum slice size allowed in CEL lists.range(); null uses controller default (10000) or CEL_LISTS_RANGE_LIMIT env var; 0 explicitly selects the built-in default.
     # default: null
     # @schema
     celListsRangeLimit: null
