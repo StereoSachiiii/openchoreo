@@ -235,6 +235,82 @@ func (o *omitCELValue) Value() interface{} {
 //
 // Any new riti_* function that does size-proportional work must also get a CallCost case in
 // customFunctionCostEstimator below; otherwise cel-go meters it as O(1).
+// maxDirectNameArgs is the maximum number of string parts passed directly to fixed-arity
+// overloads of riti_generate_name, riti_dns_label, and riti_generate_name_limit without
+// macro list-packing. Avoiding list-packing lets cel-go's static cost estimator pass each
+// argument's ComputedSize directly to EstimateCallCost; calls with more than
+// maxDirectNameArgs parts fall back to the list-packing macro.
+const maxDirectNameArgs = 8
+
+func variadicNameOverloads(prefix string, singleFn func([]string) ref.Val, listFn func(ref.Val) ref.Val) []cel.FunctionOpt {
+	opts := make([]cel.FunctionOpt, 0, maxDirectNameArgs+1)
+	opts = append(opts,
+		cel.Overload(prefix+"_string",
+			[]*cel.Type{cel.StringType},
+			cel.StringType,
+			cel.UnaryBinding(listFn),
+		),
+		cel.Overload(prefix+"_list",
+			[]*cel.Type{cel.ListType(cel.StringType)},
+			cel.StringType,
+			cel.UnaryBinding(listFn),
+		),
+	)
+	for n := 2; n <= maxDirectNameArgs; n++ {
+		argTypes := make([]*cel.Type, n)
+		for i := range argTypes {
+			argTypes[i] = cel.StringType
+		}
+		opts = append(opts, cel.Overload(fmt.Sprintf("%s_%d", prefix, n),
+			argTypes,
+			cel.StringType,
+			cel.FunctionBinding(func(values ...ref.Val) ref.Val {
+				parts := make([]string, len(values))
+				for i, v := range values {
+					s, ok := v.Value().(string)
+					if !ok {
+						return types.MaybeNoSuchOverloadErr(v)
+					}
+					parts[i] = s
+				}
+				return singleFn(parts)
+			}),
+		))
+	}
+	return opts
+}
+
+func variadicNameLimitOverloads() []cel.FunctionOpt {
+	opts := make([]cel.FunctionOpt, 0, maxDirectNameArgs+1)
+	opts = append(opts,
+		cel.Overload("riti_generate_name_limit_int_string",
+			[]*cel.Type{cel.IntType, cel.StringType},
+			cel.StringType,
+			cel.BinaryBinding(generateK8sNameWithLimit),
+		),
+		cel.Overload("riti_generate_name_limit_int_list",
+			[]*cel.Type{cel.IntType, cel.ListType(cel.StringType)},
+			cel.StringType,
+			cel.BinaryBinding(generateK8sNameWithLimit),
+		),
+	)
+	for n := 2; n <= maxDirectNameArgs; n++ {
+		argTypes := make([]*cel.Type, 1+n)
+		argTypes[0] = cel.IntType
+		for i := 1; i < len(argTypes); i++ {
+			argTypes[i] = cel.StringType
+		}
+		opts = append(opts, cel.Overload(fmt.Sprintf("riti_generate_name_limit_int_%d", n),
+			argTypes,
+			cel.StringType,
+			cel.FunctionBinding(func(values ...ref.Val) ref.Val {
+				return generateK8sNameWithLimitVariadic(values[0], values[1:])
+			}),
+		))
+	}
+	return opts
+}
+
 func CustomFunctions() []cel.EnvOption {
 	return []cel.EnvOption{
 		cel.Macros(generateNameMacro, dnslabelMacro, generateNameLimitMacro, mergeMacro),
@@ -253,40 +329,13 @@ func CustomFunctions() []cel.EnvOption {
 			),
 		),
 		cel.Function("riti_generate_name",
-			cel.Overload("riti_generate_name_string",
-				[]*cel.Type{cel.StringType},
-				cel.StringType,
-				cel.UnaryBinding(generateK8sName),
-			),
-			cel.Overload("riti_generate_name_list",
-				[]*cel.Type{cel.ListType(cel.StringType)},
-				cel.StringType,
-				cel.UnaryBinding(generateK8sName),
-			),
+			variadicNameOverloads("riti_generate_name", generateK8sNameFromStrings, generateK8sName)...,
 		),
 		cel.Function("riti_dns_label",
-			cel.Overload("riti_dns_label_string",
-				[]*cel.Type{cel.StringType},
-				cel.StringType,
-				cel.UnaryBinding(generateK8sDNSLabel),
-			),
-			cel.Overload("riti_dns_label_list",
-				[]*cel.Type{cel.ListType(cel.StringType)},
-				cel.StringType,
-				cel.UnaryBinding(generateK8sDNSLabel),
-			),
+			variadicNameOverloads("riti_dns_label", generateK8sDNSLabelFromStrings, generateK8sDNSLabel)...,
 		),
 		cel.Function("riti_generate_name_limit",
-			cel.Overload("riti_generate_name_limit_int_string",
-				[]*cel.Type{cel.IntType, cel.StringType},
-				cel.StringType,
-				cel.BinaryBinding(generateK8sNameWithLimit),
-			),
-			cel.Overload("riti_generate_name_limit_int_list",
-				[]*cel.Type{cel.IntType, cel.ListType(cel.StringType)},
-				cel.StringType,
-				cel.BinaryBinding(generateK8sNameWithLimit),
-			),
+			variadicNameLimitOverloads()...,
 		),
 		cel.Function("riti_hash",
 			cel.Overload("riti_hash_string", []*cel.Type{cel.StringType}, cel.StringType,
@@ -415,6 +464,18 @@ func generateK8sNameWithLimit(limitArg, partsArg ref.Val) ref.Val {
 	return generateK8sNameWithLimitFromParts(limitArg, parts)
 }
 
+func generateK8sNameWithLimitVariadic(limitArg ref.Val, partArgs []ref.Val) ref.Val {
+	parts := make([]string, len(partArgs))
+	for i, v := range partArgs {
+		s, ok := v.Value().(string)
+		if !ok {
+			return types.MaybeNoSuchOverloadErr(v)
+		}
+		parts[i] = s
+	}
+	return generateK8sNameWithLimitFromParts(limitArg, parts)
+}
+
 func generateK8sNameWithLimitFromParts(limitArg ref.Val, parts []string) ref.Val {
 	limit, ok := limitArg.(types.Int)
 	if !ok {
@@ -470,41 +531,44 @@ func nameParts(arg ref.Val) ([]string, bool) {
 	}
 }
 
-// generateNameMacro packs 0 or 2+ arguments into a list for riti_generate_name.
+// generateNameMacro packs 0 or >maxDirectNameArgs arguments into a list for riti_generate_name.
+// Calls with 1..maxDirectNameArgs arguments pass directly to fixed-arity overloads.
 var generateNameMacro = cel.GlobalVarArgMacro("riti_generate_name",
 	func(eh parser.ExprHelper, target ast.Expr, args []ast.Expr) (ast.Expr, *common.Error) {
-		switch len(args) {
-		case 0:
+		switch {
+		case len(args) == 0:
 			return eh.NewCall("riti_generate_name", eh.NewList()), nil
-		case 1:
+		case len(args) <= maxDirectNameArgs:
 			return nil, nil
 		default:
 			return eh.NewCall("riti_generate_name", eh.NewList(args...)), nil
 		}
 	})
 
-// dnslabelMacro packs 0 or 2+ arguments into a list for riti_dns_label.
+// dnslabelMacro packs 0 or >maxDirectNameArgs arguments into a list for riti_dns_label.
+// Calls with 1..maxDirectNameArgs arguments pass directly to fixed-arity overloads.
 var dnslabelMacro = cel.GlobalVarArgMacro("riti_dns_label",
 	func(eh parser.ExprHelper, target ast.Expr, args []ast.Expr) (ast.Expr, *common.Error) {
-		switch len(args) {
-		case 0:
+		switch {
+		case len(args) == 0:
 			return eh.NewCall("riti_dns_label", eh.NewList()), nil
-		case 1:
+		case len(args) <= maxDirectNameArgs:
 			return nil, nil
 		default:
 			return eh.NewCall("riti_dns_label", eh.NewList(args...)), nil
 		}
 	})
 
-// generateNameLimitMacro packs 2+ name parts into a list after the length limit argument.
+// generateNameLimitMacro packs >maxDirectNameArgs name parts into a list after the length limit.
+// Calls with 1..maxDirectNameArgs name parts pass directly to fixed-arity overloads.
 var generateNameLimitMacro = cel.GlobalVarArgMacro("riti_generate_name_limit",
 	func(eh parser.ExprHelper, target ast.Expr, args []ast.Expr) (ast.Expr, *common.Error) {
-		switch len(args) {
-		case 0, 1:
+		switch {
+		case len(args) <= 1:
 			return nil, &common.Error{
 				Message: "riti_generate_name_limit requires a length limit and at least one name part",
 			}
-		case 2:
+		case len(args) <= 1+maxDirectNameArgs:
 			return nil, nil
 		default:
 			return eh.NewCall("riti_generate_name_limit", args[0], eh.NewList(args[1:]...)), nil
@@ -559,13 +623,17 @@ func (customFunctionCostEstimator) CallCost(function, _ string, args []ref.Val, 
 		}
 
 	case "riti_generate_name", "riti_dns_label":
-		if len(args) > 0 {
+		if len(args) == 1 {
 			cost = saturatingAdd(cost, nameInputCost(args[0]))
+		} else if len(args) > 1 {
+			cost = saturatingAdd(cost, nameSliceCost(args))
 		}
 
 	case "riti_generate_name_limit":
-		if len(args) > 1 {
+		if len(args) == 2 {
 			cost = saturatingAdd(cost, nameInputCost(args[1]))
+		} else if len(args) > 2 {
+			cost = saturatingAdd(cost, nameSliceCost(args[1:]))
 		}
 
 	case "riti_merge":
@@ -580,6 +648,11 @@ func (customFunctionCostEstimator) CallCost(function, _ string, args []ref.Val, 
 	return &cost
 }
 
+// CustomFunctionCostEstimator returns the runtime ActualCostEstimator for custom riti_* functions.
+func CustomFunctionCostEstimator() interpreter.ActualCostEstimator {
+	return customFunctionCostEstimator{}
+}
+
 // CustomFunctionCostOptions installs runtime cost metering for custom riti_* functions.
 func CustomFunctionCostOptions() []cel.ProgramOption {
 	return []cel.ProgramOption{cel.CostTracking(customFunctionCostEstimator{})}
@@ -587,6 +660,15 @@ func CustomFunctionCostOptions() []cel.ProgramOption {
 
 func traversalCost(size uint64) uint64 {
 	return uint64(math.Ceil(float64(size) * common.StringTraversalCostFactor))
+}
+
+// nameSliceCost charges direct multi-arg calls identically to list calls: entry count plus bytes.
+func nameSliceCost(args []ref.Val) uint64 {
+	var bytes uint64
+	for _, arg := range args {
+		bytes = saturatingAdd(bytes, stringBytes(arg))
+	}
+	return saturatingAdd(uint64(len(args)), traversalCost(bytes))
 }
 
 // Lists cost by both entry count and bytes: even empty strings require iteration and allocation.

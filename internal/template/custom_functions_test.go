@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/google/cel-go/cel"
+	"github.com/google/cel-go/common/ast"
 	"github.com/google/cel-go/common/types"
 	"github.com/google/cel-go/common/types/ref"
 	"github.com/stretchr/testify/assert"
@@ -252,9 +254,13 @@ func TestCustomFunctions_EmptyNamePartsAndMergeSafety(t *testing.T) {
 			`${riti_hash(num)}`,
 			`${riti_generate_name(num)}`,
 			`${riti_generate_name(obj)}`,
+			`${riti_generate_name("app", num)}`,
 			`${riti_dns_label(num)}`,
+			`${riti_dns_label("app", obj)}`,
 			`${riti_generate_name_limit(52, num)}`,
+			`${riti_generate_name_limit(52, "app", num)}`,
 			`${riti_generate_name_limit("bad", "app")}`,
+			`${riti_generate_name_limit("bad", "app", "two")}`,
 			`${riti_generate_name("!!!")}`,
 			`${riti_dns_label("!!!")}`,
 		} {
@@ -277,5 +283,33 @@ func TestCustomFunctions_EmptyNamePartsAndMergeSafety(t *testing.T) {
 		_, err = tight.Render(t.Context(), `${lists.range(6)}`, map[string]any{})
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "exceeds maximum allowed")
+	})
+
+	t.Run("direct fixed-arity overloads avoid list packing up to maxDirectNameArgs", func(t *testing.T) {
+		env, err := cel.NewEnv(BaseCELExtensions()...)
+		require.NoError(t, err)
+
+		for _, tc := range []struct {
+			expr     string
+			wantArgs int
+			listPack bool
+		}{
+			{`riti_generate_name("a", "b")`, 2, false},
+			{`riti_dns_label("a", "b", "c")`, 3, false},
+			{`riti_generate_name_limit(52, "a", "b")`, 3, false},
+			{`riti_generate_name("1", "2", "3", "4", "5", "6", "7", "8", "9")`, 1, true},
+		} {
+			parsed, issues := env.Compile(tc.expr)
+			require.NoError(t, issues.Err(), tc.expr)
+			call := parsed.NativeRep().Expr().AsCall()
+			require.Len(t, call.Args(), tc.wantArgs, tc.expr)
+			if tc.listPack {
+				assert.Equal(t, ast.ListKind, call.Args()[0].Kind(), tc.expr)
+			} else {
+				for _, arg := range call.Args() {
+					assert.NotEqual(t, ast.ListKind, arg.Kind(), tc.expr)
+				}
+			}
+		}
 	})
 }
